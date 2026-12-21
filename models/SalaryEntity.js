@@ -12,6 +12,16 @@ const salaryEntitySchema = new mongoose.Schema({
   replaces:      { type: String, default: null },                              // name of previous entity
   photo:         { type: String, default: '' },                                // base64 image or URL
   notes:         { type: String, default: '' },
-}, { timestamps: true });
+
+  // 🆕 वेतन का इतिहास — हर बदलाव "किस तारीख़ (वेतन-महीने) से" लागू. पुराने महीने
+  //     पुराने वेतन से ही गिने जाते हैं; ख़ाली हो तो हर महीना monthlyAmount से.
+  salaryHistory: [{ amount: { type: Number, default: 0 }, from: { type: String, default: '' }, note: { type: String, default: '' }, at: { type: String, default: '' } }],
+  // 🆕 बिना-वेतन छुट्टी — { 'YYYY-MM-DD' (वेतन-महीने की शुरुआत): दिन }
+  leaves:        { type: Object, default: {} },
+  // 🆕 हटाया हुआ (कहीं नहीं दिखता, पर पुराना हिसाब/भुगतान सुरक्षित)
+  hidden:        { type: Boolean, default: false },
+  phone:         { type: String, default: '' },
+  staffRef:      { type: String, default: '' },     // Staff (login) सूची का id — हाज़िरी मिलाने के लिए
+}, { timestamps: true, minimize: false });
 
 module.exports = mongoose.model('SalaryEntity', salaryEntitySchema);
