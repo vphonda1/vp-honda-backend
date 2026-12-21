@@ -1094,10 +1094,15 @@ router.get('/brief', limit('brief', 20, 60 * 1000), wrap(async (req, res) => {
     const own = new Set(tasks.filter(t => ids.includes(String(t.assignedTo))).map(t => String(t._id)));
     list.sort((a, b) => (own.has(b.id) - own.has(a.id)) || (b.overdue - a.overdue));
     list.forEach(t => { t.mine = own.has(t.id); });
+    // 🆕 SOP — आज की दैनिक रिपोर्ट भरी या नहीं (पॉप-अप में याद दिलाने के लिए)
+    const sopRep = await mongoose.models.SopEntry?.findOne({ kind: 'report', date: today, staffId: String(u.staffId) })
+      .select('status formKey data.checks').lean().catch(() => null);
     return res.json({
       role: 'staff', tier: req.tier, name: u.name, staffId: u.staffId, today,
       attendance: att ? { in: att.checkInTime, out: att.checkOutTime, late: !!att.isLate, status: att.status } : null,
       tasks: list, upcoming, reportSent: mine > 0,
+      sop: sopRep ? { status: sopRep.status, formKey: sopRep.formKey, checks: Object.values(sopRep.data?.checks || {}).filter(Boolean).length } : null,
+      sopRole: await require('./sop').roleOfStaff(u.staffId).catch(() => ''),
     });
   }
 
@@ -1138,6 +1143,8 @@ router.get('/brief', limit('brief', 20, 60 * 1000), wrap(async (req, res) => {
     staffTasks: Object.values(byPerson),
     staff: staff.map(s => ({ id: String(s.staffId ?? s._id), name: s.name, position: s.position || '' })),
     stock: stock ? { inStock: stock.totals.inStock, aged: stock.models.filter(m => m.inStock && m.ageDays > 60).reduce((t, m) => t + m.inStock, 0) } : null,
+    // 🆕 SOP — आज कितनी दैनिक रिपोर्ट जमा हुईं
+    sop: await require('./sop').todayCount().catch(() => null),
   });
 }));
 
