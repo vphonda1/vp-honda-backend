@@ -1,5 +1,7 @@
 const router = require('express').Router();
 const Customer = require('../models/Customer');
+// 🔗 🏍️ गाड़ी स्टॉक — ग्राहक जुड़ते/बदलते ही बिकी गाड़ी स्टॉक से हटे (जवाब रुके बिना)
+const { syncSoon: stockSyncSoon } = require('./vehicleStock');
 
 router.get('/', async (req, res) => {
   try {
@@ -25,10 +27,12 @@ router.post('/', async (req, res) => {
       if (existing) {
         Object.assign(existing, req.body);
         await existing.save();
+        stockSyncSoon();
         return res.json(existing);
       }
     }
     const customer = await Customer.create(withCodes([req.body])[0]);
+    stockSyncSoon();
     res.status(201).json(customer);
   } catch (err) {
     res.status(400).json({ error: err.message });
@@ -103,6 +107,7 @@ router.post('/sync', async (req, res) => {
       console.warn('⚠️ /sync partial insert:', insErr.message);
     }
     const finalCount = await Customer.countDocuments({});
+    stockSyncSoon();
     res.json({ success: true, count: finalCount, ...(finalCount < list.length ? { warning: `${list.length} में से ${finalCount} ही सेव हुए` } : {}) });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -125,6 +130,7 @@ router.post('/restore/:id', async (req, res) => {
     await takeBackup('before-restore');
     await Customer.deleteMany({});
     await Customer.insertMany(withCodes(b.customers), { ordered: false });
+    stockSyncSoon();
     res.json({ success: true, restored: b.customers.length });
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
@@ -132,6 +138,7 @@ router.post('/restore/:id', async (req, res) => {
 router.put('/:id', async (req, res) => {
   try {
     const customer = await Customer.findByIdAndUpdate(req.params.id, req.body, { new: true });
+    stockSyncSoon();
     res.json(customer);
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -141,6 +148,7 @@ router.put('/:id', async (req, res) => {
 router.delete('/:id', async (req, res) => {
   try {
     await Customer.findByIdAndDelete(req.params.id);
+    stockSyncSoon();
     res.json({ success: true });
   } catch (err) {
     res.status(500).json({ error: err.message });

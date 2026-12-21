@@ -35,6 +35,8 @@ const SalaryPayment  = require('../models/SalaryPayment');
 const VpDocument     = require('../models/VpDocument');
 const Visitor        = require('../models/Visitor');
 const Part           = require('../models/Part');
+const VehicleStock   = require('../models/VehicleStock');
+const { syncStockWithSales } = require('./vehicleStock');
 
 // ये तीन models दूसरे route files में बनते हैं — ज़रूरत पड़ने पर ही उठाओ
 const ServiceData = () => mongoose.models.ServiceData || null;
@@ -586,31 +588,52 @@ REPORTS.sales = async (req, p) => {
   };
 };
 
-// 📦 स्टॉक — नई गाड़ियों का स्टॉक ऐप में दर्ज नहीं; पुरानी गाड़ियाँ + पार्ट्स
+// 📦 स्टॉक — नई गाड़ियाँ (VehicleStock, Challan Excel से) + पुरानी गाड़ियाँ + पार्ट्स
 REPORTS.stock = async (req, p) => {
   const OB = OldBike();
-  const [old, parts] = await Promise.all([
-    OB ? OB.find({ $or: [{ status: 'Available' }, { status: { $exists: false } }, { status: '' }] }).select('veh mdl regNo color year psPrice exchangeDate').limit(500).lean() : [],
-    Part.find({}).select('partName partNumber stock quantity minStock').lean(),
+  await syncStockWithSales().catch(() => {});                 // बिकी गाड़ियाँ पहले हटें
+  const [newV, old, parts] = await Promise.all([
+    VehicleStock.find({ status: 'in_stock' }).select('chassisNo model variant color challanDate challanNo').lean(),
+    OB ? OB.find({ $or: [{ status: 'Available' }, { status: { $exists: false } }, { status: '' }] }).select('veh mdl regNo color year exchangeDate').limit(500).lean() : [],
+    p.model ? [] : Part.find({}).select('partName partNumber stock quantity minStock').lean(),
   ]);
+  // 🏍️ नई गाड़ियाँ — मॉडल × रंग
+  const nv = newV.filter(v => modelMatch(`${v.model} ${v.variant}`, p.model) && colorMatch(v.color, p.color));
+  const grid = {};
+  let aged = 0;
+  const nvRows = nv.map(v => {
+    const d = parseD(v.challanDate);
+    const age = d === null ? null : -daysFrom(d);
+    if (age !== null && age > 60) aged++;
+    const k = `${v.model || '—'} · ${v.color || '—'}`;
+    grid[k] = (grid[k] || 0) + 1;
+    return row({ name: `🏍️ ${[v.model, v.variant].filter(Boolean).join(' ') || 'गाड़ी'}`, sub: [v.color, `चेसिस ${last(v.chassisNo)}`, v.challanNo ? `चालान ${v.challanNo}` : ''].filter(Boolean).join(' · '),
+      right: age !== null ? `${age} दिन${age > 60 ? ' ⚠️' : ''}` : '', link: '/vehicle-stock', _a: age ?? 0 });
+  }).sort((a, z) => z._a - a._a);
+  nvRows.forEach(r => delete r._a);
+  // पुरानी गाड़ियाँ
   const oldRows = old.filter(o => modelMatch(`${o.veh} ${o.mdl}`, p.model) && colorMatch(o.color, p.color)).map(o => {
     const d = parseD(o.exchangeDate);
     const age = d === null ? null : -daysFrom(d);
-    return row({ name: `🏍️ ${[o.veh, o.mdl].filter(Boolean).join(' ') || 'पुरानी गाड़ी'}`, sub: [o.regNo, o.color, o.year].filter(Boolean).join(' · '),
-      right: age !== null ? `${age} दिन${age > 60 ? ' ⚠️' : ''}` : '', link: '/customers', _a: age ?? 0 });
-  }).sort((a, z) => z._a - a._a);
-  oldRows.forEach(r => delete r._a);
+    return row({ name: `♻️ ${[o.veh, o.mdl].filter(Boolean).join(' ') || 'पुरानी गाड़ी'} (पुरानी)`, sub: [o.regNo, o.color, o.year].filter(Boolean).join(' · '),
+      right: age !== null ? `${age} दिन${age > 60 ? ' ⚠️' : ''}` : '', link: '/customers' });
+  });
   const qty = (x) => Number(x.stock ?? x.quantity ?? 0);
   const low = parts.filter(x => qty(x) <= Number(x.minStock || 0));
-  const aged = oldRows.filter(r => r.right.includes('⚠️')).length;
-  const rows = p.model ? oldRows : [...oldRows, ...low.slice(0, 100).map(x => row({ name: `📦 ${x.partName || x.partNumber}`, sub: x.partNumber || '', right: `${qty(x)} बचे`, link: '/parts' }))];
+  const rows = [...nvRows, ...oldRows, ...low.slice(0, 100).map(x => row({ name: `📦 ${x.partName || x.partNumber}`, sub: x.partNumber || '', right: `${qty(x)} बचे`, link: '/parts' }))];
+  const top = Object.entries(grid).sort((a, z) => z[1] - a[1]).slice(0, 6);
+  const what = [p.model, p.color ? { red: 'लाल', black: 'काला', white: 'सफ़ेद', blue: 'नीला', grey: 'ग्रे', silver: 'सिल्वर', green: 'हरा', yellow: 'पीला', matte: 'मैट' }[p.color] || p.color : ''].filter(Boolean).join(' ');
+  const say = what
+    ? (nv.length ? `हाँ, ${what} की ${nv.length} नई गाड़ियाँ स्टॉक में हैं।` : `${what} की कोई नई गाड़ी स्टॉक में नहीं है।`) + (oldRows.length ? ` पुरानी ${oldRows.length}।` : '')
+    : `स्टॉक में ${nv.length} नई गाड़ियाँ हैं${aged ? `, ${aged} गाड़ियाँ 60 दिन से पुरानी` : ''}। पुरानी गाड़ियाँ ${oldRows.length}, कम स्टॉक वाले पार्ट ${low.length}।`;
   return {
-    type: 'stock', title: '📦 स्टॉक',
-    say: `नई गाड़ियों का स्टॉक ऐप में दर्ज नहीं होता। पुरानी गाड़ियाँ ${oldRows.length}${p.model ? ` (${p.model})` : ''}, कम स्टॉक वाले पार्ट ${low.length}।`,
-    tiles: [{ label: 'पुरानी गाड़ियाँ', value: oldRows.length }, { label: '60 दिन से पुरानी', value: aged },
-      { label: 'कुल पार्ट', value: parts.length, link: '/parts' }, { label: 'कम स्टॉक पार्ट', value: low.length, link: '/parts' }],
-    note: 'नई गाड़ियों (Shine, Activa…) का रंग-वार स्टॉक ऐप में कहीं दर्ज नहीं है — वह जोड़ना हो तो अलग पन्ना बनाना होगा।',
-    ...listOut(rows), link: '/parts',
+    type: 'stock', title: `📦 स्टॉक${what ? ` — ${what}` : ''}`,
+    say,
+    tiles: [{ label: 'नई गाड़ियाँ', value: nv.length, link: '/vehicle-stock' }, { label: '60 दिन से पुरानी', value: aged, link: '/vehicle-stock' },
+      ...top.map(([k, n]) => ({ label: k, value: n, link: '/vehicle-stock' })),
+      { label: 'पुरानी गाड़ियाँ', value: oldRows.length }, ...(p.model ? [] : [{ label: 'कम स्टॉक पार्ट', value: low.length, link: '/parts' }])],
+    note: newV.length ? '' : 'नई गाड़ियों का स्टॉक अभी import नहीं हुआ — 🏍️ गाड़ी स्टॉक पन्ने पर Challan Excel import करें।',
+    ...listOut(rows), link: '/vehicle-stock',
   };
 };
 
@@ -1029,7 +1052,7 @@ REPORTS.summary = async (req) => {
 //   • सिर्फ़ सवाल का पाठ जाता है (नंबर/ईमेल/PAN हटाकर). कोई ग्राहक डेटा नहीं.
 //   • AI से सिर्फ़ JSON के तय मान लिए जाते हैं — उसका लिखा पाठ कभी नहीं दिखता.
 // ════════════════════════════════════════════════════════════════════════════
-const GUIDE_KEYS = ['new-sale', 'customers', 'jobcard', 'payment-tracker', 'receipt', 'documents', 'reminders', 'enquiry', 'quotation',
+const GUIDE_KEYS = ['new-sale', 'vehicle-stock', 'customers', 'jobcard', 'payment-tracker', 'receipt', 'documents', 'reminders', 'enquiry', 'quotation',
   'price-list', 'attendance', 'incentive-penalty', 'salary', 'pnl', 'chat', 'parts', 'pickup', 'login-pin', 'offline'];
 
 async function callClaude(system, user) {
