@@ -955,7 +955,7 @@ function pnlNums(r) {
 }
 REPORTS.profit = async (req, p) => {
   if (req.tier !== 'owner') throw Object.assign(new Error('forbidden'), { code: 403 });
-  const rows = await PnlMonth.find({}).select('m y veh fin cash access rto ins service ew gift accesory rent other parts pft').lean();
+  const rows = await PnlMonth.find({ key: { $ne: '_meta' } }).select('m y veh fin cash access rto ins service ew gift accesory rent other parts pft').lean();
   const ord = (r) => r.y * 12 + MON.indexOf(r.m);
   rows.sort((a, z) => ord(a) - ord(z));
   const { y, m } = C.istParts();

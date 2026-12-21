@@ -6,11 +6,12 @@ const router = require('express').Router();
 const Pnl    = require('../models/PnlMonth');
 
 const MONTH_ORDER = { Jan:1,Feb:2,Mar:3,Apr:4,May:5,Jun:6,Jul:7,Aug:8,Sep:9,Oct:10,Nov:11,Dec:12 };
+const META_KEY = '_meta';   // 🆕 मॉडल-वार तालिका + नोट — इसी collection में एक अलग record (नया collection नहीं)
 
 // ── सारे महीने (पुराने से नए क्रम में) ───────────────────────────────────────
 router.get('/', async (req, res) => {
   try {
-    const rows = await Pnl.find().lean();
+    const rows = await Pnl.find({ key: { $ne: META_KEY } }).lean();
     rows.sort((a, b) => (a.y - b.y) || ((MONTH_ORDER[a.m] || 0) - (MONTH_ORDER[b.m] || 0)));
     res.json(rows);
   } catch (err) { res.status(500).json({ error: err.message }); }
@@ -34,6 +35,8 @@ router.post('/import', async (req, res) => {
       const key = `${r.y}-${r.m}`;
       const num = v => { const n = Number(v); return isFinite(n) ? n : 0; };
       const neg = v => -Math.abs(num(v));   // ख़र्च हमेशा ऋणात्मक
+      const numN = v => (v === null || v === undefined || v === '' ? null : num(v));
+      const str = v => String(v ?? '').slice(0, 400);
 
       const doc = {
         key, m: r.m, y: num(r.y),
@@ -43,6 +46,11 @@ router.post('/import', async (req, res) => {
         gift: neg(r.gift), accesory: neg(r.accesory), rent: neg(r.rent),
         other: neg(r.other), parts: neg(r.parts),
         source: r.source || 'excel',
+        // 🆕 Summary का बाक़ी हिसाब
+        dlxText: str(r.dlxText), stdText: str(r.stdText), vehSaleText: str(r.vehSaleText),
+        vehSaleQty: numN(r.vehSaleQty), vehPurchase: numN(r.vehPurchase), serviceQty: numN(r.serviceQty),
+        partsBuy: numN(r.partsBuy), servicePrice: numN(r.servicePrice), accBuy: numN(r.accBuy),
+        ewQty: numN(r.ewQty), ewCost: numN(r.ewCost), ewMargin: numN(r.ewMargin), accEwPft: numN(r.accEwPft),
         importedAt: new Date().toISOString(),
       };
       // pft भेजा हो तो वही, वरना खुद जोड़ लो
@@ -60,6 +68,31 @@ router.post('/import', async (req, res) => {
   } catch (err) { res.status(400).json({ error: err.message }); }
 });
 
+// ── 🆕 मॉडल-वार तालिका + नीचे के नोट (Total Profit, GST, Stock EW, Surana To PFT) ──
+router.get('/meta', async (req, res) => {
+  try {
+    const d = await Pnl.findOne({ key: META_KEY }).lean();
+    res.json(d ? { models: d.models || [], modelTotal: d.modelTotal || null, notes: d.notes || [], importedAt: d.importedAt } : { models: [], notes: [] });
+  } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
+router.post('/meta', async (req, res) => {
+  try {
+    const num = v => { const n = Number(v); return isFinite(n) ? n : 0; };
+    const models = (Array.isArray(req.body?.models) ? req.body.models : []).slice(0, 60)
+      .map(x => ({ model: String(x.model || '').slice(0, 60), std: num(x.std), dlx: num(x.dlx), qty: num(x.qty) }));
+    const t = req.body?.modelTotal;
+    const notes = (Array.isArray(req.body?.notes) ? req.body.notes : []).slice(0, 30)
+      .map(x => ({ label: String(x.label || '').slice(0, 80), value: num(x.value) }));
+    await Pnl.findOneAndUpdate({ key: META_KEY }, {
+      key: META_KEY, m: 'meta', y: 0, models, notes,
+      modelTotal: t ? { std: num(t.std), dlx: num(t.dlx), qty: num(t.qty) } : null,
+      importedAt: new Date().toISOString(),
+    }, { upsert: true, new: true, strict: false });
+    res.json({ ok: true, models: models.length, notes: notes.length });
+  } catch (err) { res.status(400).json({ error: err.message }); }
+});
+
 // ── एक महीना बदलो (Dashboard के expense boxes से) ────────────────────────────
 router.put('/:key', async (req, res) => {
   try {
@@ -70,6 +103,7 @@ router.put('/:key', async (req, res) => {
 
 router.delete('/:key', async (req, res) => {
   try {
+    if (req.params.key === META_KEY) return res.status(400).json({ error: 'meta नहीं हटता' });
     const out = await Pnl.deleteOne({ key: req.params.key });
     res.json({ ok: true, deleted: out.deletedCount });
   } catch (err) { res.status(400).json({ error: err.message }); }
