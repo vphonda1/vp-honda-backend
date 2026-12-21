@@ -35,8 +35,7 @@ const SalaryPayment  = require('../models/SalaryPayment');
 const VpDocument     = require('../models/VpDocument');
 const Visitor        = require('../models/Visitor');
 const Part           = require('../models/Part');
-const VehicleStock   = require('../models/VehicleStock');
-const { syncStockWithSales } = require('./vehicleStock');
+const { syncStockWithSales, modelStock, modelOf } = require('./vehicleStock');
 
 // ये तीन models दूसरे route files में बनते हैं — ज़रूरत पड़ने पर ही उठाओ
 const ServiceData = () => mongoose.models.ServiceData || null;
@@ -588,51 +587,53 @@ REPORTS.sales = async (req, p) => {
   };
 };
 
-// 📦 स्टॉक — नई गाड़ियाँ (VehicleStock, Challan Excel से) + पुरानी गाड़ियाँ + पार्ट्स
+// 📦 स्टॉक — नई गाड़ियाँ मॉडल-वार (Challan − बिक्री) + रंग (STOCK sheet) + पुरानी गाड़ियाँ + पार्ट्स
 REPORTS.stock = async (req, p) => {
   const OB = OldBike();
-  await syncStockWithSales().catch(() => {});                 // बिकी गाड़ियाँ पहले हटें
-  const [newV, old, parts] = await Promise.all([
-    VehicleStock.find({ status: 'in_stock' }).select('chassisNo model variant color challanDate challanNo').lean(),
+  await syncStockWithSales().catch(() => {});
+  const [ms, old, parts] = await Promise.all([
+    modelStock(),
     OB ? OB.find({ $or: [{ status: 'Available' }, { status: { $exists: false } }, { status: '' }] }).select('veh mdl regNo color year exchangeDate').limit(500).lean() : [],
     p.model ? [] : Part.find({}).select('partName partNumber stock quantity minStock').lean(),
   ]);
-  // 🏍️ नई गाड़ियाँ — मॉडल × रंग
-  const nv = newV.filter(v => modelMatch(`${v.model} ${v.variant}`, p.model) && colorMatch(v.color, p.color));
-  const grid = {};
-  let aged = 0;
-  const nvRows = nv.map(v => {
-    const d = parseD(v.challanDate);
-    const age = d === null ? null : -daysFrom(d);
-    if (age !== null && age > 60) aged++;
-    const k = `${v.model || '—'} · ${v.color || '—'}`;
-    grid[k] = (grid[k] || 0) + 1;
-    return row({ name: `🏍️ ${[v.model, v.variant].filter(Boolean).join(' ') || 'गाड़ी'}`, sub: [v.color, `चेसिस ${last(v.chassisNo)}`, v.challanNo ? `चालान ${v.challanNo}` : ''].filter(Boolean).join(' · '),
-      right: age !== null ? `${age} दिन${age > 60 ? ' ⚠️' : ''}` : '', link: '/vehicle-stock', _a: age ?? 0 });
-  }).sort((a, z) => z._a - a._a);
-  nvRows.forEach(r => delete r._a);
-  // पुरानी गाड़ियाँ
-  const oldRows = old.filter(o => modelMatch(`${o.veh} ${o.mdl}`, p.model) && colorMatch(o.color, p.color)).map(o => {
-    const d = parseD(o.exchangeDate);
-    const age = d === null ? null : -daysFrom(d);
-    return row({ name: `♻️ ${[o.veh, o.mdl].filter(Boolean).join(' ') || 'पुरानी गाड़ी'} (पुरानी)`, sub: [o.regNo, o.color, o.year].filter(Boolean).join(' · '),
-      right: age !== null ? `${age} दिन${age > 60 ? ' ⚠️' : ''}` : '', link: '/customers' });
-  });
+  const colorName = { red: 'लाल', black: 'काला', white: 'सफ़ेद', blue: 'नीला', grey: 'ग्रे', silver: 'सिल्वर', green: 'हरा', yellow: 'पीला', matte: 'मैट' }[p.color] || p.color;
+  // मॉडल filter — "Shine" पूछा, चालान में "SHINE 100" भी मिले
+  const wantKey = p.model ? modelOf(p.model).key : '';
+  const models = ms.models.filter(m => !wantKey || m.modelKey === wantKey || m.modelKey.replace(/[0-9].*$/, '') === wantKey.replace(/[0-9].*$/, ''));
+  let rows = [];
+  let count = 0;
+  for (const m of models) {
+    if (p.color) {
+      const c = m.colors.filter(x => colorMatch(x.color, p.color)).reduce((t, x) => t + x.n, 0);
+      count += c;
+      if (c) rows.push(row({ name: `🏍️ ${m.model}`, sub: m.colors.filter(x => colorMatch(x.color, p.color)).map(x => `${x.color} ${x.n}`).join(', '), right: `${c} ${colorName}`, link: '/vehicle-stock' }));
+    } else {
+      count += m.inStock;
+      if (m.inStock || p.model) rows.push(row({ name: `🏍️ ${m.model}`, sub: `आईं ${m.received} · बिकीं ${m.sold}${m.colors.length ? ' · ' + m.colors.map(x => `${x.color} ${x.n}`).join(', ') : ''}`,
+        right: `${m.inStock} स्टॉक${m.ageDays > 60 && m.inStock ? ' ⚠️' : ''}`, link: '/vehicle-stock' }));
+    }
+  }
+  const oldRows = old.filter(o => modelMatch(`${o.veh} ${o.mdl}`, p.model) && colorMatch(o.color, p.color)).map(o =>
+    row({ name: `♻️ ${[o.veh, o.mdl].filter(Boolean).join(' ') || 'पुरानी गाड़ी'} (पुरानी)`, sub: [o.regNo, o.color, o.year].filter(Boolean).join(' · '), link: '/customers' }));
   const qty = (x) => Number(x.stock ?? x.quantity ?? 0);
   const low = parts.filter(x => qty(x) <= Number(x.minStock || 0));
-  const rows = [...nvRows, ...oldRows, ...low.slice(0, 100).map(x => row({ name: `📦 ${x.partName || x.partNumber}`, sub: x.partNumber || '', right: `${qty(x)} बचे`, link: '/parts' }))];
-  const top = Object.entries(grid).sort((a, z) => z[1] - a[1]).slice(0, 6);
-  const what = [p.model, p.color ? { red: 'लाल', black: 'काला', white: 'सफ़ेद', blue: 'नीला', grey: 'ग्रे', silver: 'सिल्वर', green: 'हरा', yellow: 'पीला', matte: 'मैट' }[p.color] || p.color : ''].filter(Boolean).join(' ');
-  const say = what
-    ? (nv.length ? `हाँ, ${what} की ${nv.length} नई गाड़ियाँ स्टॉक में हैं।` : `${what} की कोई नई गाड़ी स्टॉक में नहीं है।`) + (oldRows.length ? ` पुरानी ${oldRows.length}।` : '')
-    : `स्टॉक में ${nv.length} नई गाड़ियाँ हैं${aged ? `, ${aged} गाड़ियाँ 60 दिन से पुरानी` : ''}। पुरानी गाड़ियाँ ${oldRows.length}, कम स्टॉक वाले पार्ट ${low.length}।`;
+  rows = [...rows, ...oldRows, ...low.slice(0, 100).map(x => row({ name: `📦 ${x.partName || x.partNumber}`, sub: x.partNumber || '', right: `${qty(x)} बचे`, link: '/parts' }))];
+  const what = [p.model, colorName].filter(Boolean).join(' ');
+  const noColorData = p.color && !models.some(m => m.colors.length);
+  let say;
+  if (!ms.hasChallan) say = 'नई गाड़ियों का स्टॉक अभी import नहीं हुआ — 🚚 गाड़ी स्टॉक पन्ने पर Excel import करें।';
+  else if (noColorData) {
+    const n = models.reduce((t, m) => t + m.inStock, 0);
+    say = `${p.model || 'नई'} की ${n} गाड़ियाँ स्टॉक में हैं — रंग-वार जानकारी चालान में नहीं होती (STOCK sheet import करें)।`;
+  } else if (what) say = count ? `हाँ, ${what} की ${count} नई गाड़ियाँ स्टॉक में हैं।` : `${what} की कोई नई गाड़ी स्टॉक में नहीं है।`;
+  else say = `स्टॉक में ${ms.totals.inStock} नई गाड़ियाँ हैं (आईं ${ms.totals.received}, बिकीं ${ms.totals.sold})। पुरानी गाड़ियाँ ${oldRows.length}, कम स्टॉक वाले पार्ट ${low.length}।`;
+  if (oldRows.length && what) say += ` पुरानी ${oldRows.length}।`;
   return {
-    type: 'stock', title: `📦 स्टॉक${what ? ` — ${what}` : ''}`,
-    say,
-    tiles: [{ label: 'नई गाड़ियाँ', value: nv.length, link: '/vehicle-stock' }, { label: '60 दिन से पुरानी', value: aged, link: '/vehicle-stock' },
-      ...top.map(([k, n]) => ({ label: k, value: n, link: '/vehicle-stock' })),
+    type: 'stock', title: `📦 स्टॉक${what ? ` — ${what}` : ''}`, say,
+    tiles: [{ label: 'नई गाड़ियाँ', value: noColorData || !p.color ? models.reduce((t, m) => t + m.inStock, 0) : count, link: '/vehicle-stock' },
+      ...models.filter(m => m.inStock).slice(0, 6).map(m => ({ label: m.model, value: m.inStock, link: '/vehicle-stock' })),
       { label: 'पुरानी गाड़ियाँ', value: oldRows.length }, ...(p.model ? [] : [{ label: 'कम स्टॉक पार्ट', value: low.length, link: '/parts' }])],
-    note: newV.length ? '' : 'नई गाड़ियों का स्टॉक अभी import नहीं हुआ — 🏍️ गाड़ी स्टॉक पन्ने पर Challan Excel import करें।',
+    note: 'स्टॉक = चालान में आईं − Vehicle Sales में बिकीं (मॉडल-वार)।',
     ...listOut(rows), link: '/vehicle-stock',
   };
 };
@@ -1046,6 +1047,129 @@ REPORTS.summary = async (req) => {
     tiles, rows: [], total: 0, link: '/dashboard',
   };
 };
+
+// ════════════════════════════════════════════════════════════════════════════
+// 📋 रोज़ का पॉप-अप (DailyBrief) — ऐप खुलते ही
+//   स्टाफ़: हाज़िरी → आज का काम (मालिक ने जो दिया) → फ़ीडबैक
+//   मालिक: आज का हाल · हाज़िरी · स्टाफ़ का फ़ीडबैक · स्टाफ़ के बाक़ी काम · स्टॉक
+// कोई नई collection नहीं — काम/फ़ीडबैक Reminder में ही (followUps + type:'feedback').
+// ════════════════════════════════════════════════════════════════════════════
+const NOBODY = ['', 'undefined', 'null'];
+const myIds = (u) => [String(u.staffId), u.uid, `staff-${u.staffId}`].filter(x => x && x !== 'undefined' && x !== 'null');
+const utcDay = () => new Date().toISOString().slice(0, 10);              // attendance route इसी से तारीख़ लिखता है
+
+function taskOut(r, today) {
+  const d = r.dueDate ? String(r.dueDate).slice(0, 10) : '';
+  const last = (r.followUps || []).slice(-1)[0] || null;
+  return {
+    id: String(r._id), title: r.title || '📌 काम', notes: r.notes || '', customerName: r.customerName || '',
+    phone: phone10(r.phone), vehicle: r.vehicle || '', priority: r.priority || 'normal',
+    due: d, overdue: !!(d && d < today), from: r.createdBy || '', to: r.assignedToName || '',
+    lastUpdate: last ? { at: last.date, text: last.notes, by: last.calledBy } : null,
+  };
+}
+
+router.get('/brief', limit('brief', 20, 60 * 1000), wrap(async (req, res) => {
+  const today = C.isoDay(Date.now());
+  const days = [today, utcDay()];
+  const u = req.user;
+
+  if (req.tier !== 'owner') {
+    // ── स्टाफ़ ───────────────────────────────────────────────────────────────
+    const ids = myIds(u);
+    const [att, tasks, upcoming, mine] = await Promise.all([
+      Attendance.findOne({ staffId: String(u.staffId), date: { $in: days } }).select('checkInTime checkOutTime isLate status date').lean(),
+      Reminder.find({
+        status: 'pending', type: { $ne: 'feedback' },
+        $and: [
+          { $or: [{ assignedTo: { $in: ids } }, { assignedTo: { $in: NOBODY } }, { assignedTo: { $exists: false } }] },
+          { $or: [{ dueDate: { $lte: today } }, { dueDate: '' }, { dueDate: { $exists: false } }] },
+        ],
+      }).select('title notes customerName phone vehicle priority dueDate createdBy assignedToName followUps snoozeUntil').sort({ dueDate: 1 }).limit(40).lean(),
+      Reminder.countDocuments({ status: 'pending', type: { $ne: 'feedback' }, assignedTo: { $in: ids }, dueDate: { $gt: today, $lte: C.isoDay(Date.now() + 3 * DAY) } }),
+      Reminder.countDocuments({ type: 'feedback', createdBy: u.name, dueDate: today }),
+    ]);
+    const list = tasks.filter(t => !(t.snoozeUntil && String(t.snoozeUntil) > today)).map(t => taskOut(t, today));
+    // अपना काम पहले, फिर "सबके लिए"
+    const own = new Set(tasks.filter(t => ids.includes(String(t.assignedTo))).map(t => String(t._id)));
+    list.sort((a, b) => (own.has(b.id) - own.has(a.id)) || (b.overdue - a.overdue));
+    list.forEach(t => { t.mine = own.has(t.id); });
+    return res.json({
+      role: 'staff', tier: req.tier, name: u.name, staffId: u.staffId, today,
+      attendance: att ? { in: att.checkInTime, out: att.checkOutTime, late: !!att.isLate, status: att.status } : null,
+      tasks: list, upcoming, reportSent: mine > 0,
+    });
+  }
+
+  // ── मालिक ─────────────────────────────────────────────────────────────────
+  const S = Staff();
+  const [summary, staff, att, reports, updates, staffTasks, stock] = await Promise.all([
+    (async () => { const k = `r:owner:${u.uid}:summary:today:::`; let r = C.cacheGet(k); if (r === undefined) { r = await REPORTS.summary(req, { type: 'summary', range: 'today' }); C.cacheSet(k, r, PUBLIC_REPORT_MS); } return r; })(),
+    S ? S.find({ active: { $ne: false } }).select('staffId name position').lean() : [],
+    Attendance.find({ date: { $in: days } }).select('staffId staffName checkInTime checkOutTime isLate status').lean(),
+    Reminder.find({ type: 'feedback', status: 'pending' }).select('title notes createdBy dueDate createdAt').sort({ createdAt: -1 }).limit(20).lean(),
+    Reminder.find({ 'followUps.date': { $gte: new Date(C.istDay(Date.now())).toISOString() } }).select('title assignedToName followUps status').limit(60).lean(),
+    Reminder.find({ status: 'pending', type: { $ne: 'feedback' }, assignedTo: { $nin: [...NOBODY, 'admin-1'], $exists: true }, dueDate: { $lte: today } })
+      .select('title assignedTo assignedToName dueDate priority').sort({ dueDate: 1 }).limit(60).lean(),
+    modelStock().catch(() => null),
+  ]);
+  const seen = new Set(att.filter(a => a.checkInTime).map(a => String(a.staffId)));
+  const present = att.filter(a => a.checkInTime).map(a => ({ name: a.staffName || a.staffId, in: a.checkInTime, out: a.checkOutTime, late: !!a.isLate }));
+  const absent = staff.filter(s => !seen.has(String(s.staffId ?? s._id))).map(s => ({ name: s.name, position: s.position || '' }));
+  const since = new Date(C.istDay(Date.now())).toISOString();
+  const taskUpdates = [];
+  for (const r of updates) for (const f of (r.followUps || [])) {
+    if (String(f.date || '') >= since) taskUpdates.push({ id: String(r._id), title: r.title, by: f.calledBy || r.assignedToName || '', text: f.notes || '', at: f.date, done: r.status === 'completed' });
+  }
+  taskUpdates.sort((a, b) => String(b.at).localeCompare(String(a.at)));
+  const byPerson = {};
+  for (const t of staffTasks) {
+    const k = t.assignedToName || t.assignedTo;
+    (byPerson[k] = byPerson[k] || { name: k, count: 0, overdue: 0, items: [] }).count++;
+    if (t.dueDate && t.dueDate < today) byPerson[k].overdue++;
+    if (byPerson[k].items.length < 4) byPerson[k].items.push({ title: t.title, due: t.dueDate, overdue: !!(t.dueDate && t.dueDate < today) });
+  }
+  res.json({
+    role: 'owner', tier: 'owner', name: u.name, today,
+    tiles: summary.tiles || [],
+    attendance: { present, absent },
+    reports: reports.map(r => ({ id: String(r._id), by: r.createdBy || '', text: r.notes || '', at: r.createdAt })),
+    taskUpdates: taskUpdates.slice(0, 30),
+    staffTasks: Object.values(byPerson),
+    staff: staff.map(s => ({ id: String(s.staffId ?? s._id), name: s.name, position: s.position || '' })),
+    stock: stock ? { inStock: stock.totals.inStock, aged: stock.models.filter(m => m.inStock && m.ageDays > 60).reduce((t, m) => t + m.inStock, 0) } : null,
+  });
+}));
+
+// ── POST /feedback — काम पर जवाब, या दिन की रिपोर्ट ───────────────────────────
+//   { taskId, status:'done'|'doing'|'problem', note }   → उस काम में दर्ज (done = पूरा)
+//   { note }                                             → मालिक के लिए रिपोर्ट (Reminder type:'feedback')
+const FB_LABEL = { done: '✅ हो गया', doing: '⏳ चल रहा है', problem: '⚠️ दिक़्क़त' };
+router.post('/feedback', limit('feedback', 30, 60 * 1000), wrap(async (req, res) => {
+  const b = req.body || {};
+  const note = String(b.note || '').trim().slice(0, 500);
+  const u = req.user;
+  const now = new Date().toISOString();
+  if (b.taskId) {
+    if (!mongoose.isValidObjectId(String(b.taskId))) return sendErr(res, 400, 'ग़लत काम');
+    const st = FB_LABEL[b.status] ? b.status : 'doing';
+    const t = await Reminder.findById(b.taskId).select('assignedTo status').lean();
+    if (!t) return sendErr(res, 404, 'यह काम अब नहीं मिला।');
+    // स्टाफ़ सिर्फ़ अपना या "सबके लिए" वाला काम अपडेट कर सकता है
+    if (req.tier !== 'owner' && !(myIds(u).includes(String(t.assignedTo)) || NOBODY.includes(String(t.assignedTo ?? '')))) {
+      return sendErr(res, 403, '🔒 यह काम आपको नहीं दिया गया।');
+    }
+    const set = st === 'done' ? { status: 'completed', completedAt: now, completedBy: u.name } : {};
+    await Reminder.updateOne({ _id: b.taskId }, { $push: { followUps: { date: now, notes: `${FB_LABEL[st]}${note ? ' — ' + note : ''}`, calledBy: u.name } }, ...(st === 'done' ? { $set: set } : {}) });
+    return res.json({ ok: true, status: st });
+  }
+  if (!note) return sendErr(res, 400, 'कुछ लिखें।');
+  const r = await Reminder.create({
+    title: `📝 ${u.name} की रिपोर्ट`, notes: note, type: 'feedback', priority: 'normal',
+    dueDate: C.isoDay(Date.now()), assignedTo: 'admin-1', assignedToName: 'मालिक', createdBy: u.name, status: 'pending',
+  });
+  res.json({ ok: true, id: String(r._id) });
+}));
 
 // ════════════════════════════════════════════════════════════════════════════
 // वैकल्पिक AI (सिर्फ़ ANTHROPIC_API_KEY हो तो)
