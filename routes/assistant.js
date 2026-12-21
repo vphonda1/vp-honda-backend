@@ -1097,12 +1097,16 @@ router.get('/brief', limit('brief', 20, 60 * 1000), wrap(async (req, res) => {
     // 🆕 SOP — आज की दैनिक रिपोर्ट भरी या नहीं (पॉप-अप में याद दिलाने के लिए)
     const sopRep = await mongoose.models.SopEntry?.findOne({ kind: 'report', date: today, staffId: String(u.staffId) })
       .select('status formKey data.checks').lean().catch(() => null);
+    const sopRole = await require('./sop').roleOfStaff(u.staffId).catch(() => '');
+    // 🆕 🚗 RTO की याद — सेल्स / रिसेप्शन / मैनेजर को (मैकेनिक को नहीं)
+    const rto = (['sales', 'reception'].includes(sopRole) || req.tier === 'manager')
+      ? await require('./rto').dueList(15).catch(() => []) : [];
     return res.json({
       role: 'staff', tier: req.tier, name: u.name, staffId: u.staffId, today,
       attendance: att ? { in: att.checkInTime, out: att.checkOutTime, late: !!att.isLate, status: att.status } : null,
       tasks: list, upcoming, reportSent: mine > 0,
       sop: sopRep ? { status: sopRep.status, formKey: sopRep.formKey, checks: Object.values(sopRep.data?.checks || {}).filter(Boolean).length } : null,
-      sopRole: await require('./sop').roleOfStaff(u.staffId).catch(() => ''),
+      sopRole, rto,
     });
   }
 
@@ -1145,6 +1149,8 @@ router.get('/brief', limit('brief', 20, 60 * 1000), wrap(async (req, res) => {
     stock: stock ? { inStock: stock.totals.inStock, aged: stock.models.filter(m => m.inStock && m.ageDays > 60).reduce((t, m) => t + m.inStock, 0) } : null,
     // 🆕 SOP — आज कितनी दैनिक रिपोर्ट जमा हुईं
     sop: await require('./sop').todayCount().catch(() => null),
+    // 🆕 🚗 RTO की याद (insurance + 3 दिन से रोज़; 7वें दिन के बाद पेनल्टी)
+    rto: await require('./rto').dueList(20).catch(() => []),
   });
 }));
 

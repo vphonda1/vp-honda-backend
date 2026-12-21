@@ -54,8 +54,13 @@ router.post('/sync', async (req, res) => {
     const staffList = req.body.staffList || req.body;
     if (!Array.isArray(staffList)) return res.status(400).json({ error: 'staffList array required' });
 
-    await Staff.deleteMany({});
-    const docs = staffList.map(s => ({
+    // 🆕 जिन्हें "काम छोड़ा" से बंद किया है वे बंद ही रहें — किसी पुराने फ़ोन की
+    //    सूची से sync होकर फिर से चालू न हो जाएँ
+    const off = await Staff.find({ active: false }).select('staffId name').lean();
+    const offIds = new Set(off.map(o => String(o.staffId)));
+    const offNames = new Set(off.map(o => String(o.name || '').trim().toLowerCase()));
+    await Staff.deleteMany({ active: { $ne: false } });
+    const docs = staffList.filter(s => !offIds.has(String(s.id)) && !offNames.has(String(s.name || '').trim().toLowerCase())).map(s => ({
       staffId: s.id,
       name: s.name || '',
       father: s.father || '',
@@ -64,6 +69,7 @@ router.post('/sync', async (req, res) => {
       aadharNo: s.aadharNo || '',
       panNo: s.panNo || '',
       position: s.position || 'Mechanic',
+      department: s.department || '',         // 🆕 पहले यह sync में छूट जाता था
       monthlySalary: s.monthlySalary || 0,
       joinDate: s.joinDate || '',
       bankAccount: s.bankAccount || '',
@@ -100,6 +106,18 @@ router.put('/reset-pin', async (req, res) => {
     staff.pin = newPin || '1234';
     await staff.save();
     res.json({ success: true, newPin: staff.pin });
+  } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
+// 🆕 कर्मचारी बंद / चालू — { staffId, active }
+router.put('/active', async (req, res) => {
+  try {
+    if (!Staff) return res.status(500).json({ error: 'DB not available' });
+    const { staffId, active } = req.body || {};
+    const or = [{ staffId: Number(staffId) }];
+    if (mongoose.isValidObjectId(String(staffId))) or.push({ _id: String(staffId) });
+    const r = await Staff.updateMany({ $or: or }, { $set: { active: active !== false } });
+    res.json({ success: true, changed: r.modifiedCount || 0 });
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
 

@@ -4,6 +4,24 @@ const express = require('express');
 const router = express.Router();
 const SalaryEntity = require('../models/SalaryEntity');
 const SalaryPayment = require('../models/SalaryPayment');
+const mongoose = require('mongoose');
+const isDay = s => /^\d{4}-\d{2}-\d{2}$/.test(String(s || ''));
+const istToday = () => new Date(Date.now() + 330 * 60000).toISOString().slice(0, 10);
+/** इतिहास: पहली बार बदलने पर पुराना वेतन शुरुआत की तारीख़ से दर्ज करो */
+const historyOf = e => (e.salaryHistory && e.salaryHistory.length
+  ? e.salaryHistory.map(h => ({ amount: h.amount, from: h.from, note: h.note || '', at: h.at || '' }))
+  : [{ amount: e.monthlyAmount || 0, from: e.startDate, note: 'शुरुआती वेतन', at: '' }]);
+/** आज लागू वेतन */
+const rateOn = (hist, day) => { let r = hist[0]?.amount || 0; for (const h of hist) if (h.from <= day) r = h.amount; return r; };
+/** Staff (login) सूची में भी बंद करो — ताकि हाज़िरी/पॉप-अप/लॉगिन में न दिखे */
+async function deactivateStaff(e) {
+  const S = mongoose.models.Staff;
+  if (!S) return 0;
+  const or = [{ name: new RegExp(`^\\s*${String(e.name).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*$`, 'i') }];
+  if (e.staffRef) { if (Number.isFinite(Number(e.staffRef))) or.push({ staffId: Number(e.staffRef) }); if (mongoose.isValidObjectId(e.staffRef)) or.push({ _id: e.staffRef }); }
+  const r = await S.updateMany({ $or: or }, { $set: { active: false } });
+  return r.modifiedCount || r.nModified || 0;
+}
 
 // GET all entities
 router.get('/', async (req, res) => {
@@ -110,7 +128,7 @@ router.post('/seed', async (req, res) => {
 // POST create new entity
 router.post('/', async (req, res) => {
   try {
-    const { name, type, monthlyAmount, startDate, endDate, replaces, photo, notes } = req.body;
+    const { name, type, monthlyAmount, startDate, endDate, replaces, photo, notes, phone, staffRef } = req.body;
     if (!name || !type || !startDate) return res.status(400).json({ error: 'name, type, startDate required' });
 
     const existing = await SalaryEntity.findOne({ name });
@@ -120,6 +138,7 @@ router.post('/', async (req, res) => {
       name, type, monthlyAmount: monthlyAmount || 0, startDate,
       endDate: endDate || null, replaces: replaces || null,
       photo: photo || '', notes: notes || '',
+      phone: phone || '', staffRef: staffRef ? String(staffRef) : '',
       active: !endDate,
     });
     await entity.save();
@@ -141,10 +160,111 @@ router.post('/', async (req, res) => {
 // PARAMETERIZED ROUTES — must come LAST
 // ═══════════════════════════════════════════════════════════════════════════
 
+// ── 🆕 📈 वेतन बदलें — { amount, from:'YYYY-MM-DD' (किस वेतन-महीने से), note } ──
+//    पुराने महीने पुराने वेतन से ही रहते हैं; यही तारीख़ फिर से दें तो वह बदलाव सुधरता है.
+router.post('/:id/revise', async (req, res) => {
+  try {
+    const e = await SalaryEntity.findById(req.params.id);
+    if (!e) return res.status(404).json({ error: 'Not found' });
+    const amount = Math.round(Number(req.body.amount));
+    const from = String(req.body.from || '');
+    if (!(amount >= 0) || !isDay(from)) return res.status(400).json({ error: 'नया वेतन और "किस तारीख़ से" दोनों भरें' });
+    if (from < e.startDate) return res.status(400).json({ error: 'काम शुरू होने से पहले की तारीख़ नहीं हो सकती' });
+    const hist = historyOf(e).filter(h => h.from !== from);
+    hist.push({ amount, from, note: String(req.body.note || '').slice(0, 200), at: new Date().toISOString() });
+    hist.sort((a, b) => a.from.localeCompare(b.from));
+    e.salaryHistory = hist;
+    e.monthlyAmount = rateOn(hist, istToday());
+    await e.save();
+    res.json(e);
+  } catch (err) { res.status(500).json({ error: err.message }); }
+});
+// इतिहास की एक पंक्ति हटाएँ (ग़लती से जोड़ी) — पहली (शुरुआती) नहीं हटती
+router.post('/:id/revise/remove', async (req, res) => {
+  try {
+    const e = await SalaryEntity.findById(req.params.id);
+    if (!e) return res.status(404).json({ error: 'Not found' });
+    const hist = historyOf(e);
+    if (hist.length < 2 || hist[0].from === req.body.from) return res.status(400).json({ error: 'शुरुआती वेतन नहीं हटता — उसे "सुधारें" से बदलें' });
+    e.salaryHistory = hist.filter(h => h.from !== req.body.from);
+    e.monthlyAmount = rateOn(e.salaryHistory, istToday());
+    await e.save();
+    res.json(e);
+  } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
+// ── 🆕 🌴 बिना-वेतन छुट्टी — { cycle:'YYYY-MM-DD' (वेतन-महीने की शुरुआत), days } ──
+router.post('/:id/leave', async (req, res) => {
+  try {
+    const e = await SalaryEntity.findById(req.params.id);
+    if (!e) return res.status(404).json({ error: 'Not found' });
+    const cycle = String(req.body.cycle || '');
+    const days = Math.max(0, Math.min(31, Number(req.body.days) || 0));
+    if (!isDay(cycle)) return res.status(400).json({ error: 'महीना चुनें' });
+    const leaves = { ...(e.leaves || {}) };
+    if (days) leaves[cycle] = days; else delete leaves[cycle];
+    e.leaves = leaves;
+    e.markModified('leaves');
+    await e.save();
+    res.json(e);
+  } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
+// ── 🆕 🚪 काम छोड़ दिया — { endDate } — Staff (login) सूची से भी बंद ──────────
+router.post('/:id/left', async (req, res) => {
+  try {
+    const e = await SalaryEntity.findById(req.params.id);
+    if (!e) return res.status(404).json({ error: 'Not found' });
+    const endDate = isDay(req.body.endDate) ? req.body.endDate : istToday();
+    if (endDate < e.startDate) return res.status(400).json({ error: 'छोड़ने की तारीख़ शुरुआत से पहले नहीं हो सकती' });
+    e.endDate = endDate; e.active = false;
+    await e.save();
+    const staffOff = e.type === 'staff' ? await deactivateStaff(e) : 0;
+    res.json({ entity: e, staffOff });
+  } catch (err) { res.status(500).json({ error: err.message }); }
+});
+// वापस काम पर
+router.post('/:id/rejoin', async (req, res) => {
+  try {
+    const e = await SalaryEntity.findByIdAndUpdate(req.params.id, { $set: { endDate: null, active: true, hidden: false } }, { new: true });
+    if (!e) return res.status(404).json({ error: 'Not found' });
+    res.json(e);
+  } catch (err) { res.status(500).json({ error: err.message }); }
+});
+// ── 🆕 🗑️ छिपाएँ (हटाएँ) / वापस लाएँ — भुगतान का रिकॉर्ड सुरक्षित रहता है ────
+router.post('/:id/hide', async (req, res) => {
+  try {
+    const e = await SalaryEntity.findById(req.params.id);
+    if (!e) return res.status(404).json({ error: 'Not found' });
+    const hide = req.body.hidden !== false;
+    e.hidden = hide;
+    if (hide) { e.active = false; if (!e.endDate) e.endDate = istToday(); }
+    await e.save();
+    const staffOff = hide && e.type === 'staff' ? await deactivateStaff(e) : 0;
+    res.json({ entity: e, staffOff });
+  } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
 router.put('/:id', async (req, res) => {
   try {
     const updates = { ...req.body };
+    delete updates.salaryHistory; delete updates.leaves;          // इनके अलग रास्ते हैं (ऊपर)
     if (updates.endDate) updates.active = false;
+    const old = await SalaryEntity.findById(req.params.id).lean();
+    if (!old) return res.status(404).json({ error: 'Not found' });
+    // 🆕 नाम बदला → उसके सारे भुगतान भी नए नाम पर (वरना खाता टूट जाता था)
+    if (updates.name && updates.name.trim() && updates.name.trim() !== old.name) {
+      updates.name = updates.name.trim();
+      if (await SalaryEntity.findOne({ name: updates.name, _id: { $ne: old._id } })) return res.status(400).json({ error: 'इस नाम का खाता पहले से है' });
+      await SalaryPayment.updateMany({ staffName: old.name }, { $set: { staffName: updates.name } });
+    }
+    // शुरुआती वेतन सुधारा (इतिहास न हो) — monthlyAmount ही इतिहास की पहली पंक्ति है
+    if (updates.monthlyAmount !== undefined && old.salaryHistory && old.salaryHistory.length) {
+      const hist = old.salaryHistory.map(h => ({ ...h }));
+      hist[0].amount = Number(updates.monthlyAmount) || 0;
+      updates.salaryHistory = hist;
+      updates.monthlyAmount = rateOn(hist, istToday());
+    }
     const entity = await SalaryEntity.findByIdAndUpdate(req.params.id, updates, { new: true });
     res.json(entity);
   } catch (err) {
@@ -152,11 +272,19 @@ router.put('/:id', async (req, res) => {
   }
 });
 
+// ⚠️ पहले यहाँ खाते के साथ उसके सारे भुगतान भी मिट जाते थे. अब: भुगतान हों तो
+//    सिर्फ़ छिपाया जाता है (पुराना हिसाब सुरक्षित); बिना भुगतान वाला ही मिटता है.
 router.delete('/:id', async (req, res) => {
   try {
     const entity = await SalaryEntity.findById(req.params.id);
     if (!entity) return res.status(404).json({ error: 'Not found' });
-    await SalaryPayment.deleteMany({ staffName: entity.name });
+    const n = await SalaryPayment.countDocuments({ staffName: entity.name, cancelled: { $ne: true } });
+    if (n > 0) {
+      entity.hidden = true; entity.active = false;
+      if (!entity.endDate) entity.endDate = istToday();
+      await entity.save();
+      return res.json({ success: true, archived: true, payments: n });
+    }
     await SalaryEntity.findByIdAndDelete(req.params.id);
     res.json({ success: true });
   } catch (err) {
