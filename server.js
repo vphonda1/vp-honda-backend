@@ -391,6 +391,8 @@ app.use('/api/documents',        require('./routes/documents'));    // ✅ Docum
 app.use('/api/price-list',       require('./routes/priceList'));
 // 🆕 "कुछ भी मदद" सहायक — token, रिपोर्ट, ग्राहक कार्ड (staff/service/oldbike models ऊपर बन चुके)
 app.use('/api/assistant',        require('./routes/assistant'));
+// 🆕 🏍️ नई गाड़ियों का स्टॉक — Challan Excel से; बिकी गाड़ी अपने-आप हटती है
+app.use('/api/vehicle-stock',    require('./routes/vehicleStock'));
 
 // ── DB Cleanup (admin only) ───────────────────────────────────────────────
 app.post('/api/admin/cleanup', async (req, res) => {
