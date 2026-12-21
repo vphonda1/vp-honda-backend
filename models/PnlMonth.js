@@ -33,6 +33,22 @@ const pnlSchema = new mongoose.Schema({
   parts:    { type: Number, default: 0 },       // Parts खरीद
 
   pft:      { type: Number, default: 0 },       // महीने का शुद्ध लाभ
+
+  // 🆕 Summary sheet से और — ऊपर वाली तालिका का मॉडल ब्योरा
+  dlxText:  { type: String, default: '' },      // "01 x SP-125 … Total = 04"
+  stdText:  { type: String, default: '' },
+  // 🆕 Summary की नीचे वाली तालिका (पंक्ति ~38) — खाली हो तो null
+  vehSaleText: { type: String, default: '' },   // "02 (F)+00(C)= 02"
+  vehSaleQty:  { type: Number, default: null },
+  vehPurchase: { type: Number, default: null }, // VEH PRCS — कितनी गाड़ियाँ ख़रीदीं
+  serviceQty:  { type: Number, default: null }, // Veh Servic — कितनी सर्विस
+  partsBuy:    { type: Number, default: null }, // Parts Purcs
+  servicePrice:{ type: Number, default: null }, // Service Price
+  accBuy:      { type: Number, default: null }, // Acessories (ख़रीद)
+  ewQty:       { type: Number, default: null }, // EW संख्या
+  ewCost:      { type: Number, default: null }, // EW (लागत)
+  ewMargin:    { type: Number, default: null }, // Margine (Acc + EW वसूली)
+  accEwPft:    { type: Number, default: null }, // Month Wise PFT = Margine − EW − Acessories
   source:   { type: String, default: 'excel' }, // excel | manual
   importedAt: { type: String, default: () => new Date().toISOString() },
 }, { timestamps: true, strict: false });
