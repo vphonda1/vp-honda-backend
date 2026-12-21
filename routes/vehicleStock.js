@@ -444,6 +444,8 @@ router.post('/import', async (req, res) => {
       added += r.upsertedCount || 0;
       updated += r.matchedCount || 0;
     }
+    // पुराने import की बेकार पंक्तियाँ (महीने का जोड़ — मॉडल ख़ाली) साफ़ करो
+    await VehicleStock.deleteMany({ status: 'in_stock', $or: [{ model: '' }, { model: null }, { model: { $exists: false } }] }).catch(() => {});
     const sync = await syncStockWithSales({ force: true });
     modelCache = null;
     res.json({ ok: true, added, updated, skipped, returned, soldNow: sync.sold || 0, ...(await stockSummary()) });
