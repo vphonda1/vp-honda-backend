@@ -393,6 +393,7 @@ app.use('/api/price-list',       require('./routes/priceList'));
 app.use('/api/assistant',        require('./routes/assistant'));
 // 🆕 🏍️ नई गाड़ियों का स्टॉक — Challan Excel से; बिकी गाड़ी अपने-आप हटती है
 app.use('/api/vehicle-stock',    require('./routes/vehicleStock'));
+app.use('/api/sop',              require('./routes/sop'));            // 🆕 SOP v1.2 — दैनिक रिपोर्ट, बैठक, स्टॉक मिलान
 
 // ── DB Cleanup (admin only) ───────────────────────────────────────────────
 app.post('/api/admin/cleanup', async (req, res) => {
