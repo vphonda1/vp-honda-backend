@@ -389,6 +389,8 @@ app.use('/api/staff-modules',    require('./routes/staffModules'));
 app.use('/api/documents',        require('./routes/documents'));    // ✅ DocumentVault
 // ⭐ Honda Price List — Excel की "Rate List" sheet (A1:L31) यहीं import होती है
 app.use('/api/price-list',       require('./routes/priceList'));
+// 🆕 "कुछ भी मदद" सहायक — token, रिपोर्ट, ग्राहक कार्ड (staff/service/oldbike models ऊपर बन चुके)
+app.use('/api/assistant',        require('./routes/assistant'));
 
 // ── DB Cleanup (admin only) ───────────────────────────────────────────────
 app.post('/api/admin/cleanup', async (req, res) => {
