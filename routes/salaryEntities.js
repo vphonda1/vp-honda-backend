@@ -167,10 +167,13 @@ router.post('/:id/revise', async (req, res) => {
     const e = await SalaryEntity.findById(req.params.id);
     if (!e) return res.status(404).json({ error: 'Not found' });
     const amount = Math.round(Number(req.body.amount));
-    const from = String(req.body.from || '');
-    if (!(amount >= 0) || !isDay(from)) return res.status(400).json({ error: 'नया वेतन और "किस तारीख़ से" दोनों भरें' });
-    if (from < e.startDate) return res.status(400).json({ error: 'काम शुरू होने से पहले की तारीख़ नहीं हो सकती' });
-    const hist = historyOf(e).filter(h => h.from !== from);
+    // "किस महीने से" — महीने की पहली तारीख़ (शुरुआत वाले महीने में शुरुआत की तारीख़)
+    let from = String(req.body.from || '');
+    if (/^\d{4}-\d{2}$/.test(from)) from = `${from}-01`;
+    if (!(amount >= 0) || !isDay(from)) return res.status(400).json({ error: 'नया वेतन और "किस महीने से" दोनों भरें' });
+    if (from.slice(0, 7) < String(e.startDate).slice(0, 7)) return res.status(400).json({ error: 'काम शुरू होने से पहले का महीना नहीं हो सकता' });
+    if (from < e.startDate) from = e.startDate;
+    const hist = historyOf(e).filter(h => String(h.from).slice(0, 7) !== from.slice(0, 7));   // उसी महीने का पुराना बदलाव — सुधार
     hist.push({ amount, from, note: String(req.body.note || '').slice(0, 200), at: new Date().toISOString() });
     hist.sort((a, b) => a.from.localeCompare(b.from));
     e.salaryHistory = hist;
@@ -193,16 +196,20 @@ router.post('/:id/revise/remove', async (req, res) => {
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
-// ── 🆕 🌴 बिना-वेतन छुट्टी — { cycle:'YYYY-MM-DD' (वेतन-महीने की शुरुआत), days } ──
+// ── 🆕 🌴 किसी महीने की छुट्टी / देरी गिनती बदलें या माफ़ करें ─────────────────
+//    { month:'YYYY-MM', absent?: दिन, late?: बार }  — दोनों null = वापस "हाज़िरी से अपने-आप"
 router.post('/:id/leave', async (req, res) => {
   try {
     const e = await SalaryEntity.findById(req.params.id);
     if (!e) return res.status(404).json({ error: 'Not found' });
-    const cycle = String(req.body.cycle || '');
-    const days = Math.max(0, Math.min(31, Number(req.body.days) || 0));
-    if (!isDay(cycle)) return res.status(400).json({ error: 'महीना चुनें' });
+    const month = String(req.body.month || req.body.cycle || '').slice(0, 7);
+    if (!/^\d{4}-\d{2}$/.test(month)) return res.status(400).json({ error: 'महीना चुनें' });
+    const num = v => (v === null || v === undefined || v === '' ? undefined : Math.max(0, Math.min(31, Number(v) || 0)));
+    const absent = num(req.body.absent ?? req.body.days), late = num(req.body.late);
     const leaves = { ...(e.leaves || {}) };
-    if (days) leaves[cycle] = days; else delete leaves[cycle];
+    Object.keys(leaves).forEach(k => { if (k.length === 10 && k.slice(0, 7) === month) delete leaves[k]; });   // पुरानी तारीख़ वाली कुंजी
+    if (absent === undefined && late === undefined) delete leaves[month];
+    else leaves[month] = { ...(absent !== undefined ? { absent } : {}), ...(late !== undefined ? { late } : {}) };
     e.leaves = leaves;
     e.markModified('leaves');
     await e.save();
