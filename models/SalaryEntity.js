@@ -18,6 +18,8 @@ const salaryEntitySchema = new mongoose.Schema({
   salaryHistory: [{ amount: { type: Number, default: 0 }, from: { type: String, default: '' }, note: { type: String, default: '' }, at: { type: String, default: '' } }],
   // 🆕 बिना-वेतन छुट्टी — { 'YYYY-MM-DD' (वेतन-महीने की शुरुआत): दिन }
   leaves:        { type: Object, default: {} },
+  // 🆕 वेतन ढाँचा: { basic, da, hra, other (₹), pf:bool, esi:bool, pt:'auto'|'off', pan, uan, esic, at }
+  structure:     { type: Object, default: null },
   // 🆕 हटाया हुआ (कहीं नहीं दिखता, पर पुराना हिसाब/भुगतान सुरक्षित)
   hidden:        { type: Boolean, default: false },
   phone:         { type: String, default: '' },
