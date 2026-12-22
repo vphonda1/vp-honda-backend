@@ -24,11 +24,34 @@ try {
   Staff = mongoose.models.Staff || mongoose.model('Staff', staffSchema);
 } catch(e) { console.error('Staff model error:', e.message); }
 
+// 🆕 सैलरी खाते में जिसे "काम छोड़ा" / "हटाया" किया है, वह Staff सूची में भी बंद हो —
+//    (बशर्ते उसी नाम का कोई चालू खाता न हो). इससे हाज़िरी, पॉप-अप, सहायक — हर जगह से हटता है.
+async function closeLeftStaff() {
+  try {
+    const SE = mongoose.models.SalaryEntity;
+    if (!SE || !Staff) return;
+    const ents = await SE.find({ type: 'staff' }).select('name endDate hidden active staffRef').lean();
+    const key = n => String(n || '').trim().toLowerCase();
+    const live = new Set(ents.filter(e => !e.endDate && !e.hidden && e.active !== false).map(e => key(e.name)));
+    const gone = ents.filter(e => (e.endDate || e.hidden || e.active === false) && !live.has(key(e.name)));
+    if (!gone.length) return;
+    const or = [];
+    for (const e of gone) {
+      or.push({ name: { $regex: `^\\s*${key(e.name).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*$`, $options: 'i' } });
+      if (e.staffRef && !isNaN(Number(e.staffRef))) or.push({ staffId: Number(e.staffRef) });
+    }
+    await Staff.updateMany({ active: { $ne: false }, $or: or }, { $set: { active: false } });
+  } catch (e) { console.error('closeLeftStaff:', e.message); }
+}
+
 router.get('/', async (req, res) => {
   try {
     if (!Staff) return res.json([]);
-    const staff = await Staff.find({ active: { $ne: false } }).sort({ createdAt: -1 });
+    await closeLeftStaff();
+    const all = req.query.all === '1';                    // ?all=1 → बंद कर्मचारी भी (active:false के साथ)
+    const staff = await Staff.find(all ? {} : { active: { $ne: false } }).sort({ createdAt: -1 });
     res.json(staff.map(s => ({
+      active: s.active !== false,
       id: s.staffId || s._id,
       name: s.name,
       father: s.father,
@@ -122,3 +145,4 @@ router.put('/active', async (req, res) => {
 });
 
 module.exports = router;
+module.exports.closeLeftStaff = closeLeftStaff;

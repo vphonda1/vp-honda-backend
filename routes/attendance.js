@@ -25,6 +25,17 @@ function istNow() {
 // 📏 कम से कम 100 मीटर का दायरा (GPS अक्सर 30–60 मीटर तक भटकता है)
 const MIN_RADIUS = 100;
 const radiusOf = (shop) => Math.max(Number(shop && shop.allowedRadius) || 0, MIN_RADIUS);
+// 📡 GPS की ग़लती की छूट: फ़ोन बताता है "±X मीटर" — उतनी (अधिकतम 50m) छूट दूरी में देते हैं.
+//    फ़ोन की location बहुत मोटी हो (±150m से ज़्यादा) तो मना नहीं, "दोबारा कोशिश" कहते हैं.
+const MAX_SLACK = 50, BAD_ACC = 150;
+function gpsCheck(lat, lng, accuracy, shop) {
+  const distance = calcDistance(lat, lng, shop.shopLat, shop.shopLng);
+  const acc = Math.round(Number(accuracy) || 0);
+  const radius = radiusOf(shop);
+  const slack = Math.min(acc, MAX_SLACK);
+  const ok = distance - slack <= radius;
+  return { distance, acc, radius, ok, weak: !ok && acc > BAD_ACC };
+}
 const isLateAt = (h, m, shop) => {
   const [lh, lm] = String((shop && shop.lateAfter) || '09:30').split(':').map(Number);
   return h > lh || (h === lh && m > (lm || 0));
@@ -108,15 +119,14 @@ router.post('/check-in', async (req, res) => {
       return res.status(400).json({ error: 'Shop location not set. Admin को पहले shop GPS set करना होगा।' });
     }
 
-    const distance = calcDistance(lat, lng, shop.shopLat, shop.shopLng);
-    const radius = radiusOf(shop);
-    const valid = distance <= radius;
-
-    if (!valid) {
-      return res.status(403).json({
-        error: `❌ आप showroom से ${distance}m दूर हैं। Check-in सिर्फ शोरूम के ${radius}m के अंदर हो सकती है।`,
-        distance,
-        allowedRadius: radius,
+    const g = gpsCheck(lat, lng, req.body.accuracy, shop);
+    const { distance, radius } = g;
+    if (!g.ok) {
+      return res.status(g.weak ? 422 : 403).json({
+        error: g.weak
+          ? `📡 GPS कमज़ोर है (±${g.acc}m) — दरवाज़े/खुली जगह पर आकर 10 सेकंड बाद दोबारा दबाएँ। फ़ोन में "Precise / सटीक location" चालू रखें।`
+          : `❌ आप showroom से ${distance}m दूर हैं (GPS ±${g.acc}m)। Check-in शोरूम के ${radius}m के अंदर होती है।`,
+        distance, accuracy: g.acc, allowedRadius: radius, weak: g.weak,
       });
     }
 
@@ -135,7 +145,7 @@ router.post('/check-in', async (req, res) => {
     const data = {
       staffId, staffName: staffName || '', date: today, tz: 'IST',
       checkInTime: time, status: 'Present', isLate,
-      checkInLat: lat, checkInLng: lng, checkInDistance: distance, checkInValid: true,
+      checkInLat: lat, checkInLng: lng, checkInDistance: distance, checkInAccuracy: g.acc, checkInValid: true,
     };
 
     let result;
@@ -150,6 +160,7 @@ router.post('/check-in', async (req, res) => {
       attendance: result,
       message: `✅ Check-in सफल! समय: ${time}${isLate ? ' ⚠️ (लेट)' : ''}`,
       distance,
+      accuracy: g.acc,
       isLate,
     });
   } catch (err) {
@@ -172,14 +183,14 @@ router.post('/check-out', async (req, res) => {
     if (existing.checkOutTime) return res.status(400).json({ error: 'Check-out पहले से हो चुकी है' });
 
     const shop = await ShopSettings.findOne({ key: 'main' }) || { shopLat: null, shopLng: null, allowedRadius: 100 };
-    const distance = shop.shopLat ? calcDistance(lat, lng, shop.shopLat, shop.shopLng) : 0;
-    const radius = radiusOf(shop);
-    const valid = distance <= radius;
-
-    if (!valid && shop.shopLat) {
-      return res.status(403).json({
-        error: `❌ Check-out भी showroom से होगी। आप ${distance}m दूर हैं (${radius}m तक चलेगा)।`,
-        distance, allowedRadius: radius,
+    const g = shop.shopLat ? gpsCheck(lat, lng, req.body.accuracy, shop) : { distance: 0, acc: 0, radius: radiusOf(shop), ok: true };
+    const { distance, radius } = g;
+    if (!g.ok) {
+      return res.status(g.weak ? 422 : 403).json({
+        error: g.weak
+          ? `📡 GPS कमज़ोर है (±${g.acc}m) — खुली जगह पर आकर दोबारा दबाएँ।`
+          : `❌ Check-out भी showroom से होगी। आप ${distance}m दूर हैं (${radius}m तक चलेगा)।`,
+        distance, accuracy: g.acc, allowedRadius: radius, weak: g.weak,
       });
     }
 
@@ -194,7 +205,7 @@ router.post('/check-out', async (req, res) => {
     const result = await Attendance.findByIdAndUpdate(existing._id, {
       checkOutTime: time,
       checkOutLat: lat, checkOutLng: lng,
-      checkOutDistance: distance, checkOutValid: true,
+      checkOutDistance: distance, checkOutAccuracy: g.acc, checkOutValid: true,
       hoursWorked: parseFloat(hoursWorked),
     }, { new: true });
 
