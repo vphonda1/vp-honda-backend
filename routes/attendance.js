@@ -15,6 +15,55 @@ function calcDistance(lat1, lng1, lat2, lng2) {
   return Math.round(2 * R * Math.asin(Math.sqrt(a)));
 }
 
+// ⏰ भारत का समय (IST) — Render server UTC पर चलता है, इसलिए new Date().getHours() 5:30 घंटे पीछे देता था
+const IST_OFFSET = 330 * 60000;
+function istNow() {
+  const d = new Date(Date.now() + IST_OFFSET);                      // UTC getters = IST
+  const iso = d.toISOString();
+  return { date: iso.slice(0, 10), time: iso.slice(11, 19), h: d.getUTCHours(), m: d.getUTCMinutes() };
+}
+// 📏 कम से कम 100 मीटर का दायरा (GPS अक्सर 30–60 मीटर तक भटकता है)
+const MIN_RADIUS = 100;
+const radiusOf = (shop) => Math.max(Number(shop && shop.allowedRadius) || 0, MIN_RADIUS);
+const isLateAt = (h, m, shop) => {
+  const [lh, lm] = String((shop && shop.lateAfter) || '09:30').split(':').map(Number);
+  return h > lh || (h === lh && m > (lm || 0));
+};
+
+// 🔧 पुरानी GPS check-in (UTC में लिखी) को एक बार IST में बदलो — tz:'IST' लगते ही दोबारा नहीं छूती
+let istFixRunning = null;
+async function fixOldUtcTimes() {
+  if (istFixRunning) return istFixRunning;
+  istFixRunning = (async () => {
+    const shop = await ShopSettings.findOne({ key: 'main' }).lean();
+    const old = await Attendance.find({ checkInValid: true, tz: { $ne: 'IST' } }).lean();
+    const add = (t) => {                                            // 'HH:MM:SS' + 5:30 → [नया समय, अगला दिन?]
+      const [h, m, sec] = String(t).split(':').map(Number);
+      let mins = h * 60 + m + 330;
+      const next = mins >= 1440; mins %= 1440;
+      return [`${String(Math.floor(mins / 60)).padStart(2, '0')}:${String(mins % 60).padStart(2, '0')}:${String(sec || 0).padStart(2, '0')}`, next];
+    };
+    for (const a of old) {
+      const upd = { tz: 'IST' };
+      if (a.checkInTime && /^\d{1,2}:\d{2}/.test(a.checkInTime)) {
+        const [t, next] = add(a.checkInTime);
+        upd.checkInTime = t;
+        const [h, m] = t.split(':').map(Number);
+        upd.isLate = isLateAt(h, m, shop);
+        if (next) {                                                 // रात 6:30 के बाद की UTC तारीख़ = भारत में अगला दिन
+          const d = new Date(a.date + 'T12:00:00Z'); d.setUTCDate(d.getUTCDate() + 1);
+          const nd = d.toISOString().slice(0, 10);
+          if (!(await Attendance.findOne({ staffId: a.staffId, date: nd }).lean())) upd.date = nd;
+        }
+      }
+      if (a.checkOutTime && a.checkOutValid && /^\d{1,2}:\d{2}/.test(a.checkOutTime)) upd.checkOutTime = add(a.checkOutTime)[0];
+      await Attendance.updateOne({ _id: a._id }, { $set: upd });
+    }
+    if (old.length) console.log(`⏰ attendance: ${old.length} पुरानी entries UTC → IST`);
+  })().catch(e => { console.error('IST fix:', e.message); istFixRunning = null; });
+  return istFixRunning;
+}
+
 // GET all attendance (with filters)
 router.get('/', async (req, res) => {
   try {
@@ -27,6 +76,7 @@ router.get('/', async (req, res) => {
       const mm = String(month).padStart(2,'0');
       query.date = { $regex: `^${year}-${mm}` };
     }
+    await fixOldUtcTimes();
     const records = await Attendance.find(query).sort({ date: -1 });
     res.json(records);
   } catch (err) {
@@ -37,7 +87,7 @@ router.get('/', async (req, res) => {
 // GET today's attendance for a staff
 router.get('/today/:staffId', async (req, res) => {
   try {
-    const today = new Date().toISOString().split('T')[0];
+    const today = istNow().date;
     const att = await Attendance.findOne({ staffId: req.params.staffId, date: today });
     res.json(att || null);
   } catch (err) {
@@ -59,32 +109,31 @@ router.post('/check-in', async (req, res) => {
     }
 
     const distance = calcDistance(lat, lng, shop.shopLat, shop.shopLng);
-    const valid = distance <= (shop.allowedRadius || 100);
+    const radius = radiusOf(shop);
+    const valid = distance <= radius;
 
     if (!valid) {
       return res.status(403).json({
-        error: `❌ आप showroom से ${distance}m दूर हैं। Check-in सिर्फ शोरूम के ${shop.allowedRadius}m के अंदर हो सकती है।`,
+        error: `❌ आप showroom से ${distance}m दूर हैं। Check-in सिर्फ शोरूम के ${radius}m के अंदर हो सकती है।`,
         distance,
-        allowedRadius: shop.allowedRadius,
+        allowedRadius: radius,
       });
     }
 
-    // Check if already checked-in today
-    const today = new Date().toISOString().split('T')[0];
+    // Check if already checked-in today (भारत की तारीख़)
+    const ist = istNow();
+    const today = ist.date;
     const existing = await Attendance.findOne({ staffId, date: today });
     if (existing?.checkInTime) {
       return res.status(400).json({ error: 'आज की check-in पहले से हो चुकी है' });
     }
 
     // Create/update check-in
-    const now = new Date();
-    const time = now.toTimeString().slice(0, 8); // HH:MM:SS
-    const lateAfter = (shop.lateAfter || '09:30').split(':');
-    const lateH = parseInt(lateAfter[0]); const lateM = parseInt(lateAfter[1]);
-    const isLate = now.getHours() > lateH || (now.getHours() === lateH && now.getMinutes() > lateM);
+    const time = ist.time;                         // HH:MM:SS — भारत का समय
+    const isLate = isLateAt(ist.h, ist.m, shop);
 
     const data = {
-      staffId, staffName: staffName || '', date: today,
+      staffId, staffName: staffName || '', date: today, tz: 'IST',
       checkInTime: time, status: 'Present', isLate,
       checkInLat: lat, checkInLng: lng, checkInDistance: distance, checkInValid: true,
     };
@@ -115,29 +164,31 @@ router.post('/check-out', async (req, res) => {
     if (!staffId) return res.status(400).json({ error: 'staffId required' });
     if (lat == null || lng == null) return res.status(400).json({ error: 'GPS location required' });
 
-    const today = new Date().toISOString().split('T')[0];
+    await fixOldUtcTimes();
+    const ist = istNow();
+    const today = ist.date;
     const existing = await Attendance.findOne({ staffId, date: today });
     if (!existing?.checkInTime) return res.status(400).json({ error: 'पहले Check-in करें' });
     if (existing.checkOutTime) return res.status(400).json({ error: 'Check-out पहले से हो चुकी है' });
 
     const shop = await ShopSettings.findOne({ key: 'main' }) || { shopLat: null, shopLng: null, allowedRadius: 100 };
     const distance = shop.shopLat ? calcDistance(lat, lng, shop.shopLat, shop.shopLng) : 0;
-    const valid = distance <= (shop.allowedRadius || 100);
+    const radius = radiusOf(shop);
+    const valid = distance <= radius;
 
     if (!valid && shop.shopLat) {
       return res.status(403).json({
-        error: `❌ Check-out भी showroom से होगी। आप ${distance}m दूर हैं।`,
-        distance, allowedRadius: shop.allowedRadius,
+        error: `❌ Check-out भी showroom से होगी। आप ${distance}m दूर हैं (${radius}m तक चलेगा)।`,
+        distance, allowedRadius: radius,
       });
     }
 
-    const now = new Date();
-    const time = now.toTimeString().slice(0, 8);
+    const time = ist.time;
 
     // Calculate hours worked
     const [ih, im, is] = existing.checkInTime.split(':').map(Number);
     const inMinutes = ih * 60 + im;
-    const outMinutes = now.getHours() * 60 + now.getMinutes();
+    const outMinutes = ist.h * 60 + ist.m;
     const hoursWorked = ((outMinutes - inMinutes) / 60).toFixed(2);
 
     const result = await Attendance.findByIdAndUpdate(existing._id, {
@@ -164,6 +215,8 @@ router.get('/shop/settings', async (req, res) => {
   try {
     let shop = await ShopSettings.findOne({ key: 'main' });
     if (!shop) shop = await ShopSettings.create({ key: 'main' });
+    // 📏 दायरा कम से कम 100 मीटर (पुराना 50 सेव हो तो एक बार ठीक)
+    if (!(Number(shop.allowedRadius) >= MIN_RADIUS)) { await ShopSettings.updateOne({ key: 'main' }, { $set: { allowedRadius: MIN_RADIUS } }); shop.allowedRadius = MIN_RADIUS; }
     res.json(shop);
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -174,7 +227,7 @@ router.put('/shop/settings', async (req, res) => {
   try {
     const shop = await ShopSettings.findOneAndUpdate(
       { key: 'main' },
-      { ...req.body, key: 'main' },
+      { ...req.body, key: 'main', ...(req.body.allowedRadius != null ? { allowedRadius: Math.max(Number(req.body.allowedRadius) || 0, MIN_RADIUS) } : {}) },
       { new: true, upsert: true }
     );
     res.json(shop);
