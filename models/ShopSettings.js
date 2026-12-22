@@ -9,7 +9,7 @@ const shopSettingsSchema = new mongoose.Schema({
   // ⭐ GPS coordinates of shop (owner sets this)
   shopLat:        { type: Number, default: null },
   shopLng:        { type: Number, default: null },
-  allowedRadius:  { type: Number, default: 100 },            // meters
+  allowedRadius:  { type: Number, default: 100 },            // meters — route में कम से कम 100
 
   // Work hours
   workStartTime:  { type: String, default: '09:00' },        // HH:MM
