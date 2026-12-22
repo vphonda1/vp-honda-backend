@@ -7,7 +7,7 @@ const salaryPaymentSchema = new mongoose.Schema({
   staffPosition: { type: String, default: '' },
   // 🆕 'insurance' (Staff पेज "🛡️ Insurance (कटेगा)" — पहले यहाँ मना हो जाता था और सिर्फ़ फ़ोन में रह जाता था)
   // 🆕 'tds' (वेतन से काटा टैक्स — Form 16 / Form 130 में)
-  type:          { type: String, default: 'salary', enum: ['salary', 'advance', 'bonus', 'incentive', 'deduction', 'insurance', 'tds'] },
+  type:          { type: String, default: 'salary', enum: ['salary', 'advance', 'bonus', 'incentive', 'deduction', 'insurance', 'tds', 'deposit', 'deposit_back', 'deposit_adjust'] },   // deposit* = किराये की सिक्योरिटी जमा
   amount:        { type: Number, default: 0 },
   paymentDate:   { type: String, default: '' },         // YYYY-MM-DD
   forMonth:      { type: Number, default: 0 },          // 1-12 (which month this salary is for)
