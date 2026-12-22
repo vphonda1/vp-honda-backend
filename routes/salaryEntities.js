@@ -207,7 +207,9 @@ router.post('/:id/structure', async (req, res) => {
       const n = v => Math.max(0, Math.round(Number(v) || 0));
       const t = v => String(v || '').trim().slice(0, 30);
       structure = { basic: n(b.basic), da: n(b.da), hra: n(b.hra), other: n(b.other), pf: !!b.pf, esi: !!b.esi,
-        pt: b.pt === 'off' ? 'off' : 'auto', pan: t(b.pan).toUpperCase(), uan: t(b.uan), esic: t(b.esic), at: new Date().toISOString() };
+        pt: b.pt === 'off' ? 'off' : 'auto', pan: t(b.pan).toUpperCase(), uan: t(b.uan), esic: t(b.esic),
+        dedFrom: /^\d{4}-\d{2}$/.test(String(b.dedFrom || '')) ? b.dedFrom : '',      // PF/ESI/PT किस महीने से कटें
+        at: new Date().toISOString() };
     }
     const e = await SalaryEntity.findByIdAndUpdate(req.params.id, { $set: { structure } }, { new: true });
     if (!e) return res.status(404).json({ error: 'खाता नहीं मिला' });
