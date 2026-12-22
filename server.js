@@ -22,8 +22,8 @@ mongoose.connect(mongoUri, { serverSelectionTimeoutMS:5000, socketTimeoutMS:4500
   .catch(err => { console.error('MongoDB Error:', err.message); process.exit(1); });
 
 // VAPID
-const VAPID_PUBLIC  = 'BKwecIw_aOdebFYVONRm-ZF3au68bNWU1uHPSXkwr1LvV7dIS-b-v614SMT6UgjHbcqigskmSAhFBWHxV9a__TM';
-const VAPID_PRIVATE = 'BphjFle5WwJGYAMWYMIF2bFT1BypFyCmT35JFXsGYYI';
+const VAPID_PUBLIC  = process.env.VAPID_PUBLIC_KEY  || 'BKwecIw_aOdebFYVONRm-ZF3au68bNWU1uHPSXkwr1LvV7dIS-b-v614SMT6UgjHbcqigskmSAhFBWHxV9a__TM';
+const VAPID_PRIVATE = process.env.VAPID_PRIVATE_KEY || 'BphjFle5WwJGYAMWYMIF2bFT1BypFyCmT35JFXsGYYI';
 webpush.setVapidDetails('mailto:admin@vphonda.com', VAPID_PUBLIC, VAPID_PRIVATE);
 
 // PushSubscription Model — deviceId-based dedupe (1 device = 1 subscription)
@@ -54,7 +54,7 @@ async function sendToUser(userId, title, body, url, extra = {}) {
   });
   let sent = 0;
   await Promise.allSettled(subs.map(async sub => {
-    try { await webpush.sendNotification(sub, payload); sent++; }
+    try { await webpush.sendNotification(sub, payload, { TTL: 12 * 3600, urgency: 'high', timeout: 10000 }); sent++; }
     catch (err) {
       if (err.statusCode === 410 || err.statusCode === 404) {
         await PushSub.deleteOne({ endpoint: sub.endpoint }).catch(() => {});
@@ -69,11 +69,12 @@ async function sendToAll(title, body, url) {
   const subs = await PushSub.find().lean();
   console.log('[Push] Sending to', subs.length, 'devices:', title);
   const payload = JSON.stringify({ title, body, url: url || '/', icon:'/icons/icon-192x192.png', badge:'/icons/icon-96x96.png' });
+  // 🆕 साथ-साथ और "urgent" — फ़ोन सोया हो तब भी तुरंत; एक ख़राब फ़ोन बाक़ी को न रोके
   let sent = 0;
-  for (const sub of subs) {
-    try { await webpush.sendNotification(sub, payload); sent++; }
+  await Promise.allSettled(subs.map(async sub => {
+    try { await webpush.sendNotification(sub, payload, { TTL: 12 * 3600, urgency: 'high', timeout: 10000 }); sent++; }
     catch (err) { if (err.statusCode === 410 || err.statusCode === 404) await PushSub.deleteOne({ endpoint: sub.endpoint }).catch(()=>{}); }
-  }
+  }));
   return sent;
 }
 
@@ -84,6 +85,21 @@ app.post('/api/push/save-push-subscription', async (req, res) => {
   try {
     const sub = req.body;
     if (!sub || !sub.endpoint) return res.status(400).json({ error: 'Invalid' });
+
+    // 🆕 browser ने पता (endpoint) ख़ुद बदला → पुराने वाले की पहचान नए में ले जाओ
+    if (sub.oldEndpoint && sub.oldEndpoint !== sub.endpoint) {
+      const old = await PushSub.findOne({ endpoint: sub.oldEndpoint }).lean();
+      if (old) {
+        for (const k of ['deviceId', 'userId', 'userName', 'userAgent']) if (!sub[k]) sub[k] = old[k];
+        await PushSub.deleteOne({ endpoint: sub.oldEndpoint });
+      }
+    }
+    // 🆕 काम छोड़ चुके स्टाफ़ का फ़ोन न जुड़े — ग्राहकों की जानकारी बाहर न जाए
+    if (sub.userId && /^\d+$/.test(String(sub.userId))) {
+      const St = mongoose.models.Staff;
+      const st = St ? await St.find({ staffId: Number(sub.userId) }).select('active').lean() : [];
+      if (st.length && st.every(x => x.active === false)) return res.status(403).json({ error: 'यह खाता बंद है' });
+    }
 
     // ✅ FIX: अगर deviceId भेजा है, उसी device की पुरानी subscriptions delete करें
     // ताकि एक device = एक subscription हमेशा
@@ -99,11 +115,13 @@ app.post('/api/push/save-push-subscription', async (req, res) => {
       {
         endpoint:  sub.endpoint,
         keys:      { p256dh: sub.keys?.p256dh, auth: sub.keys?.auth },
-        deviceId:  sub.deviceId || '',
         // ⭐ किस user का device — assigned reminder इसी से सही आदमी को जाता है
-        userId:    sub.userId   || '',
-        userName:  sub.userName || '',
-        userAgent: sub.userAgent || '',
+        //    🆕 ख़ाली आए तो पुरानी पहचान मत मिटाओ
+        ...(sub.deviceId  ? { deviceId:  sub.deviceId }  : {}),
+        ...(sub.userId    ? { userId:    sub.userId }    : {}),
+        ...(sub.userName  ? { userName:  sub.userName }  : {}),
+        ...(sub.userAgent ? { userAgent: sub.userAgent } : {}),
+        savedAt: new Date(),
       },
       { upsert: true, new: true }
     );
@@ -156,148 +174,11 @@ app.post('/api/push/send-push', async (req, res) => {
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
-// ✅ BULLETPROOF: Direct Customer query (no internal fetch) + smart filter + top 5 pushes
+// 🆕 पुराना सार वाला पता (GitHub Action) — अब नया इंजन ही चलाता है. पहले यहाँ अलग और ग़लत
+//    नियम थे (हर बक़ाया = "30 दिन overdue"), और रिमाइंडर होते हुए भी "सब clear" चला जाता था.
 app.post('/api/push/send-reminder-summary', async (req, res) => {
-  console.log('[Cron] 🔔 send-reminder-summary called at', new Date().toISOString());
-  try {
-    const total = await PushSub.countDocuments();
-    console.log(`[Cron] Push subscriptions: ${total}`);
-    // ⚠️ FIX: पहले यहाँ 400 return होता था. GitHub Action इसे failure मानकर
-    // 3 बार retry करता और आखिर में लाल cross के साथ fail हो जाता था.
-    // कोई device subscribe न होना error नहीं है — इसलिए अब 200 भेजते हैं.
-    if (total === 0) {
-      return res.json({
-        ok: true, sent: 0, mode: 'no-subscribers',
-        hint: 'किसी phone पर app खोलकर notification permission दें',
-      });
-    }
-
-    // ── Direct Customer query (NO internal fetch) ──
-    // Try multiple naming conventions
-    const Customer = mongoose.models.Customer
-                  || mongoose.models.customer
-                  || mongoose.models.Customers
-                  || mongoose.models.customers;
-    if (!Customer) {
-      const available = Object.keys(mongoose.models).join(', ');
-      console.warn('[Cron] ❌ Customer model not found. Available models:', available);
-      return res.status(500).json({
-        error: 'Customer model not found in mongoose',
-        availableModels: Object.keys(mongoose.models),
-        hint: 'Check model name in your code - share with developer',
-      });
-    }
-
-    const customers = await Customer.find({}).lean();
-    console.log(`[Cron] Loaded ${customers.length} customers from DB`);
-
-    // ── Compute reminders inline ──
-    const today    = new Date(); today.setHours(0,0,0,0);
-    const todayMs  = today.getTime();
-    const dayMs    = 24 * 60 * 60 * 1000;
-    const reminders = [];
-
-    for (const c of customers) {
-      const name    = c.name || c.customerName || 'Unknown';
-      const phone   = c.phone || c.mobile || (c.linkedVehicle && c.linkedVehicle.phone) || '';
-      const v       = c.linkedVehicle || c;
-      const vehicle = v.vehicleModel || v.model || c.vehicleModel || '';
-      const regNo   = v.regNo || v.registrationNo || c.regNo || '';
-
-      // Payment overdue
-      const due = +(c.paymentDue || c.balanceAmount || c.balance || 0);
-      if (due > 0) {
-        reminders.push({ customerName: name, phone, vehicleModel: vehicle, regNo, type: 'payment', title: '💳 Payment Due', daysRemaining: -30, amount: due });
-      }
-
-      // Insurance expired/expiring
-      const insRaw = c.insuranceDate || v.insuranceDate;
-      if (insRaw) {
-        const ins  = new Date(insRaw); ins.setHours(0,0,0,0);
-        const days = Math.floor((ins.getTime() - todayMs) / dayMs);
-        if (days >= -60 && days <= 30) {
-          reminders.push({ customerName: name, phone, vehicleModel: vehicle, regNo, type: 'insurance', title: days < 0 ? '🛡️ Insurance Expired' : '🛡️ Insurance Expiring', daysRemaining: days });
-        }
-      }
-
-      // Service due (basic check via purchaseDate + 90/180/270/365 days)
-      const purRaw = v.purchaseDate || c.purchaseDate;
-      if (purRaw) {
-        const pur = new Date(purRaw); pur.setHours(0,0,0,0);
-        const svc = c.serviceData || c.services || {};
-        const checks = [
-          { key: 'service1DoneDate', label: '1st Service Due', dueDays: 30 },
-          { key: 'service2DoneDate', label: '2nd Service Due', dueDays: 90 },
-          { key: 'service3DoneDate', label: '3rd Service Due', dueDays: 180 },
-          { key: 'service4DoneDate', label: '4th Service Due', dueDays: 270 },
-        ];
-        for (const ch of checks) {
-          if (svc[ch.key]) continue; // already done
-          const dueDate = pur.getTime() + ch.dueDays * dayMs;
-          const days = Math.floor((dueDate - todayMs) / dayMs);
-          if (days >= -7 && days <= 5) {
-            reminders.push({ customerName: name, phone, vehicleModel: vehicle, regNo, type: 'service', title: `🔧 ${ch.label}`, daysRemaining: days });
-            break; // only one service reminder per customer
-          }
-        }
-      }
-    }
-
-    console.log(`[Cron] Computed ${reminders.length} urgent reminders`);
-
-    if (reminders.length === 0) {
-      const sent = await sendToAll('✅ VP Honda', 'आज कोई urgent reminder नहीं — सब clear!', '/reminders');
-      return res.json({ ok: true, sent, mode: 'all-clear', customers: customers.length });
-    }
-
-    // Priority sort: overdue first (most days), then by type
-    const typePri = { payment: 3, service: 2, insurance: 1 };
-    reminders.sort((a, b) => {
-      const aOver = a.daysRemaining < 0;
-      const bOver = b.daysRemaining < 0;
-      if (aOver !== bOver) return aOver ? -1 : 1;
-      const aDays = Math.abs(a.daysRemaining);
-      const bDays = Math.abs(b.daysRemaining);
-      if (aDays !== bDays) return bDays - aDays;
-      return (typePri[b.type] || 0) - (typePri[a.type] || 0);
-    });
-
-    const top          = reminders.slice(0, 5);
-    const overdueCount = reminders.filter(r => r.daysRemaining < 0).length;
-    const upcomingCount= reminders.length - overdueCount;
-    let pushCount      = 0;
-
-    // 1. Summary push
-    const summaryBody = `🚨 ${overdueCount} overdue · ⏰ ${upcomingCount} upcoming\n📋 ${reminders.length} urgent reminders आज`;
-    pushCount += await sendToAll('🔔 VP Honda Reminders', summaryBody, '/reminders');
-
-    // 2. Top 5 individual — हर एक में unique URL with reminder ID
-    for (const r of top) {
-      const days    = Math.abs(r.daysRemaining);
-      const overdue = r.daysRemaining < 0;
-      const icon    = overdue ? '🚨' : '⏰';
-      const regTxt  = r.regNo ? ` (${r.regNo})` : '';
-      const title   = `${icon} ${r.customerName} — ${r.title}`;
-      const body    = `${r.vehicleModel || ''}${regTxt} — ${days}d ${overdue ? 'overdue' : 'remaining'}\n📞 ${r.phone || ''}`;
-      // ✅ Unique URL per reminder — phone पर click करने पर सीधे यही reminder open होगा
-      const phoneClean = (r.phone || '').replace(/[^0-9]/g, '').slice(0, 10);
-      const reminderUrl = `/reminders?focus=${encodeURIComponent(r.customerName)}&phone=${phoneClean}&type=${r.type}`;
-      pushCount += await sendToAll(title, body, reminderUrl);
-      await new Promise(rs => setTimeout(rs, 500));
-    }
-
-    console.log(`[Cron] ✅ Sent ${pushCount} pushes successfully`);
-    res.json({
-      ok: true, sent: pushCount,
-      customers: customers.length,
-      totalReminders: reminders.length,
-      top5Sent: top.length,
-      breakdown: { overdue: overdueCount, upcoming: upcomingCount },
-    });
-  } catch (err) {
-    console.error('[Cron] ❌ Error:', err.message, err.stack);
-    res.status(500).json({ error: err.message });
-  }
+  try { res.json(await require('./routes/reminderPush').run({})); }
+  catch (err) { res.status(503).json({ error: err.message }); }
 });
 
 // ── SHOP SETTINGS alias ────────────────────────────────────────────────────────
@@ -395,6 +276,11 @@ app.use('/api/assistant',        require('./routes/assistant'));
 app.use('/api/vehicle-stock',    require('./routes/vehicleStock'));
 app.use('/api/sop',              require('./routes/sop'));            // 🆕 SOP v1.2 — दैनिक रिपोर्ट, बैठक, स्टॉक मिलान
 app.use('/api/rto',              require('./routes/rto'));            // 🆕 🚗 RTO बाक़ी — insurance + 3 दिन से रोज़ याद
+
+// 🆕 🔔 रिमाइंडर का सहारा — Vercel चूके तो यहाँ से; हालत और जाँच भी
+const reminderPush = require('./routes/reminderPush');
+app.use('/api/reminder-push', reminderPush.router);
+reminderPush.start();
 
 // ── DB Cleanup (admin only) ───────────────────────────────────────────────
 app.post('/api/admin/cleanup', async (req, res) => {
