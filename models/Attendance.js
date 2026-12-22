@@ -22,6 +22,8 @@ const attendanceSchema = new mongoose.Schema({
 
   // Work calculation
   hoursWorked:    { type: Number, default: 0 },
+  checkInAccuracy:  { type: Number, default: null },        // GPS ±मीटर
+  checkOutAccuracy: { type: Number, default: null },
   tz:             { type: String, default: '' },              // 'IST' = भारत के समय में लिखा
   isLate:         { type: Boolean, default: false },
 
