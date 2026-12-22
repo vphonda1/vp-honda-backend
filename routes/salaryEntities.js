@@ -198,6 +198,23 @@ router.post('/:id/revise/remove', async (req, res) => {
 
 // ── 🆕 🌴 किसी महीने की छुट्टी / देरी गिनती बदलें या माफ़ करें ─────────────────
 //    { month:'YYYY-MM', absent?: दिन, late?: बार }  — दोनों null = वापस "हाज़िरी से अपने-आप"
+// 🆕 वेतन ढाँचा (Basic / DA / HRA / भत्ता, PF / ESI / PT, PAN / UAN) — null भेजें तो हटे
+router.post('/:id/structure', async (req, res) => {
+  try {
+    const b = req.body || {};
+    let structure = null;
+    if (b.structure !== null) {
+      const n = v => Math.max(0, Math.round(Number(v) || 0));
+      const t = v => String(v || '').trim().slice(0, 30);
+      structure = { basic: n(b.basic), da: n(b.da), hra: n(b.hra), other: n(b.other), pf: !!b.pf, esi: !!b.esi,
+        pt: b.pt === 'off' ? 'off' : 'auto', pan: t(b.pan).toUpperCase(), uan: t(b.uan), esic: t(b.esic), at: new Date().toISOString() };
+    }
+    const e = await SalaryEntity.findByIdAndUpdate(req.params.id, { $set: { structure } }, { new: true });
+    if (!e) return res.status(404).json({ error: 'खाता नहीं मिला' });
+    res.json(e);
+  } catch (err) { res.status(400).json({ error: err.message }); }
+});
+
 router.post('/:id/leave', async (req, res) => {
   try {
     const e = await SalaryEntity.findById(req.params.id);
