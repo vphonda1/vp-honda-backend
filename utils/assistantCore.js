@@ -75,15 +75,15 @@ function tierOf(user) {
 }
 
 const ALL_TYPES = ['summary', 'sales', 'stock', 'jobcard', 'servicedue', 'pending', 'payments', 'insurance',
-  'rto', 'enquiry', 'docs', 'staff', 'salary', 'profit', 'reminders', 'customers', 'parts', 'bills', 'sop', 'leave', 'expense'];      // expense = सिर्फ़ मालिक
+  'rto', 'enquiry', 'docs', 'staff', 'salary', 'profit', 'reminders', 'customers', 'parts', 'bills', 'sop', 'leave', 'birthday', 'expense'];      // expense = सिर्फ़ मालिक
 
 /** हर tier को कौन सी रिपोर्ट. salary: owner = सबकी, बाक़ी = सिर्फ़ अपनी */
 const ALLOWED = {
   owner:   ALL_TYPES,
   manager: ['summary', 'sales', 'stock', 'jobcard', 'servicedue', 'pending', 'payments', 'insurance', 'rto',
-            'enquiry', 'docs', 'staff', 'salary', 'reminders', 'customers', 'parts', 'bills', 'sop', 'leave'],
+            'enquiry', 'docs', 'staff', 'salary', 'reminders', 'customers', 'parts', 'bills', 'sop', 'leave', 'birthday'],
   staff:   ['summary', 'sales', 'stock', 'servicedue', 'pending', 'payments', 'insurance', 'rto', 'enquiry',
-            'docs', 'salary', 'reminders', 'customers', 'parts', 'sop', 'leave'],
+            'docs', 'salary', 'reminders', 'customers', 'parts', 'sop', 'leave', 'birthday'],
   service: ['summary', 'stock', 'jobcard', 'servicedue', 'salary', 'reminders', 'parts', 'sop', 'leave'],
   viewer:  ['summary'],
 };

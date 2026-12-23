@@ -23,12 +23,13 @@ const PARTS = {
   ins:   ['🛡️', 'बीमा ख़त्म', 'नया बीमा बेचने के लिए फ़ोन'],
   rto:   ['🚗', 'RTO कटवाना', 'पेनल्टी से पहले'],
   pick:  ['🛵', 'Pickup / Drop', 'गाड़ी लानी या छोड़नी है'],
+  bday:  ['🎂', 'आज के जन्मदिन', 'ग्राहक और नॉमिनी को WhatsApp पर बधाई'],
 };
 /** पद वही जो SOP में हैं; '' = पद नहीं पहचाना गया */
 const ROLES = { sales: 'सेल्स', reception: 'रिसेप्शन / कॉलिंग', service: 'सर्विस मैनेजर', parts: 'पार्ट्स', mechanic: 'मैकेनिक', other: 'बाक़ी स्टाफ़' };
 const DEFAULT = {
-  sales:     ['goal', 'lead', 'stock', 'rto', 'month'],
-  reception: ['svc', 'call', 'lead', 'ins', 'rto', 'pick', 'month'],
+  sales:     ['goal', 'lead', 'bday', 'stock', 'rto', 'month'],
+  reception: ['bday', 'svc', 'call', 'lead', 'ins', 'rto', 'pick', 'month'],
   service:   ['svc', 'kit', 'call', 'pick', 'month'],
   parts:     ['kit', 'order', 'month'],
   mechanic:  ['svc', 'kit', 'month'],
@@ -53,6 +54,7 @@ const MAKE = {
   pay: d => { const p = d.brief?.payment; return p ? { n: p.overdue + p.today, line: p.overdue + p.today ? `आज ${p.today} · तारीख़ निकली ${p.overdue}` : 'आज किसी से नहीं लेना ✅', bad: p.overdue > 0, rows: [...p.top, ...p.late].filter((x, i, a) => a.findIndex(y => y.id === x.id) === i).slice(0, 5).map(x => ({ ...who(x), right: C.rs(x.amount) })), to: '/reminders?type=payment' } : null; },
   ins: d => { const i = d.brief?.insurance; return i ? { n: i.overdue + i.week, line: `ख़त्म हो चुके ${i.overdue} · 7 दिन में ${i.week}`, rows: (i.top.length ? i.top : i.late).slice(0, 5).map(who), to: '/reminders?type=insurance-renewal' } : null; },
   rto: d => { const r = d.legal.rto; return r?.has ? { n: r.penalty + r.last + (r.noins || 0), line: r.penalty ? `${r.penalty} पर पेनल्टी लग रही है` : r.noins ? `${r.noins} का बीमा ही नहीं हुआ` : r.last ? 'जल्दी कराने हैं' : 'कोई जल्दी वाला नहीं ✅', bad: r.penalty > 0, rows: r.top.filter(x => x.stage === 'penalty' || x.stage === 'last' || x.stage === 'due' || x.stage === 'noins').slice(0, 5).map(x => ({ name: x.name, sub: x.sub, right: x.stage === 'penalty' ? 'पेनल्टी' : x.stage === 'noins' ? 'बीमा बाक़ी' : x.left <= 0 ? 'आज ही' : `${x.left} दिन बचे`, bad: x.stage === 'penalty', phone: x.phone })), to: '/rto' } : null; },
+  bday: d => { const l = d.bday, w = l.filter(x => !x.done); return l.length ? { n: w.length, line: w.length ? 'WhatsApp पर बधाई भेजें' : 'सबको बधाई भेज दी ✅', rows: w.slice(0, 5).map(x => ({ name: x.name, sub: x.of ? `${x.rel || 'नॉमिनी'} · ग्राहक ${x.of}` : x.veh, phone: x.ph })), to: '/birthdays' } : null; },
   pick: d => { const p = d.work.pick; return { n: p.n, line: p.n ? 'गाड़ी लानी या छोड़नी है' : 'आज कोई नहीं ✅', rows: p.top.slice(0, 5).map(x => ({ name: x.name, sub: x.sub, right: x.st === 'in-transit' ? 'रास्ते में' : 'जाना है', phone: x.phone })), to: '/pickup-drop' }; },
 };
 /** इस कर्मचारी के popup के हिस्से, तैयार */
@@ -63,7 +65,8 @@ async function cardsFor(auth, role, isMgr) {
     me: lazy('me', () => S.me(B, P, me)), staff: lazy('staff', () => S.staff(B, P, all)), sales: lazy('sales', () => S.sales(B, P, { ...all, owner: true })), service: lazy('service', () => S.service(B, P, all)),
     parts: lazy('parts', () => S.parts(B, P, all)), cust: lazy('cust', () => S.cust(B, P, all)), legal: lazy('legal', () => S.legal(B, P, all)), work: lazy('work', () => S.work(B, P, all)),
   });
-  const out = [];
+  d.bday = keys.includes('bday') ? await require('./birthday').todays().catch(() => []) : [];
+  const out = (await require('../routes/meetings').forMe(me.id, false).catch(() => [])).filter(m => m.live || m.day === B.today).map(m => ({ k: 'meet', ic: '🎥', t: m.live ? 'मीटिंग चल रही है' : `आज ${m.t} मीटिंग`, line: `${m.title}${m.by ? ` · ${m.by}` : ''}`, bad: m.live, to: `/meeting?id=${m.id}` }));      // 🆕 बुलाई गई मीटिंग हमेशा सबसे ऊपर
   for (const k of keys) { try { const c = MAKE[k](d); if (c) out.push({ k, ic: PARTS[k][0], t: PARTS[k][1], ...c }); } catch (e) { console.error('[popup]', k, e.message); } }
   const n = B.shop?.popup || {}, notice = n.notice && (!n.noticeTill || n.noticeTill >= B.today) ? n.notice : '';
   return { cards: out, notice };

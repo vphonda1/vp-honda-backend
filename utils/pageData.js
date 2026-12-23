@@ -143,7 +143,7 @@ async function customer(auth, id) {
   const todo = (B.remind?.reminders || []).filter(r => !r.closed && !r.snoozed && ((r.customerId && String(r.customerId) === String(id)) || (car && r.regNo === car.regNo))).map(r => ({ id: r.id, type: r.type, need: r.need || '', t: r.title, d: d10(r.dueDate), left: r.daysRemaining ?? null, amt: r0(r.amount) }));
   const FU = M('FollowUp'), talk = FU && phones.length ? await FU.find({ phone: new RegExp(phones.join('|')) }).sort({ date: -1 }).limit(8).lean() : [], hide = s => (me.owner ? String(s || '') : s ? `•••• ${String(s).slice(-4)}` : '');
   return {
-    today: T, kind, id: String(id), name, father: c.fatherName || '', phones, address: [c.address, c.district, c.pinCode].filter(x => String(x || '').trim()).join(', '), dob: c.dob || '', aadhar: hide(c.aadhar || c.aadharNo), pan: hide(c.pan || c.panNo), nominee: c.nomineeName || '', sNo: c.sNo || '',
+    today: T, kind, id: String(id), name, father: c.fatherName || '', phones, address: [c.address, c.district, c.pinCode].filter(x => String(x || '').trim()).join(', '), dob: c.dob || '', aadhar: hide(c.aadhar || c.aadharNo), pan: hide(c.pan || c.panNo), nominee: c.nomineeName || '', bday: bdOf(c), sNo: c.sNo || '',
     car: { model: c.vehicleModel || v.name || c.vehicleName || car?.vehicle || '', variant: c.variant || v.model || '', color: c.vehicleColor || c.color || v.color || '', reg, chassis, engine: c.engineNo || v.engineNo || '', key: c.keyNo || v.keyNo || '', battery: c.batteryNo || '', sold: d10(c.invoiceDate || v.purchaseDate) || d10(car?.purchaseDate), fin: c.financeCompany || c.financerName || '', ...(me.owner && n0(c.price) ? { price: n0(c.price) } : {}) },
     sdKey: car?.regNo || '', svc: { n: visits.length, list: [...visits, ...loose].sort((a, b) => b.d.localeCompare(a.d)), last: car?.lastVisit || null, next: car?.next ? { d: car.next.date, n: car.next.n, km: car.next.km, kind: car.next.kind || '', kmNow: car.next.kmNow || 0, kit: (car.next.kit || []).slice(0, 8).map(p => ({ t: p.name, q: p.qty, s: p.stock })) } : null, spent: money ? r0(sum(svc, b => b._a)) : null },
     ins: { start: d10(car?.insuranceStartDate) || d10(c.insDate), end: exp === null ? '' : iso(exp), left: exp === null ? null : Math.round((exp - parseD(T)) / DAY), done: isDay(c.insDate) || isDay(rto?.insDate) },
@@ -153,9 +153,13 @@ async function customer(auth, id) {
   };
 }
 
-/** DOB '1995-05-12' या '12/05/1995' या '12-05-1995' → 'MM-DD' */
-const bday = s => { const t = String(s || ''), a = /^(\d{4})-(\d{2})-(\d{2})/.exec(t), b = a ? null : /^(\d{1,2})[/.-](\d{1,2})[/.-](\d{2,4})$/.exec(t.trim()), m = a ? a[2] : b?.[2], d = a ? a[3] : b?.[1]; return m && d && +m >= 1 && +m <= 12 && +d >= 1 && +d <= 31 && !(a && a[1] === '1970' && m === '01' && d === '01') ? `${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}` : ''; };
+const BD = require('./birthday');
 const BOOK = { Service: 'सर्विस', Delivery: 'गाड़ी देनी है', 'Test Drive': 'Test Drive', 'Follow-up': 'बात करनी है', Other: '' };
+/** ग्राहक के पन्ने पर 🎂: ग्राहक और नॉमिनी का जन्मदिन कब */
+function bdOf(c) {
+  const n = BD.nominee(c.nomineeName), one = (w, name, raw, real, rel) => { const d = BD.dateOf(real) || BD.dateOf(raw); return { w, name, rel, ...(d ? { md: d.md, ...BD.when(d.md), jan1: d.md === '01-01' && !real } : {}) }; };
+  return [one('c', c.customerName || c.name || '', c.dob, c.wishDob, ''), ...(n ? [one('n', n.name, c.nomineeName, c.wishNomDob, n.rel)] : [])];
+}
 // ── 3) 📅 कैलेंडर ──────────────────────────────────────────────────────────────
 async function calendar(auth, month) {
   const T = today(), key = /^\d{4}-(0[1-9]|1[0-2])$/.test(String(month || '')) ? month : T.slice(0, 7), B = await H.base(), me = await H.meOf(auth), ev = [], inM = d => d.slice(0, 7) === key;
@@ -180,7 +184,13 @@ async function calendar(auth, month) {
     else if (r.source === 'manual' && r.type !== 'feedback') { const mine = me.owner || me.tier === 'manager' || [me.id, me.uid, `staff-${me.id}`].includes(String(r.assignedTo)); if (mine) put('task', d, { t: String(r.title || '').replace(/^(📅|📞|👤|📌)\s*/u, ''), s: [r.customerName, r.assignedToName].filter(Boolean).join(' · '), ph: ph(r.customerPhone), to: '/reminders?type=call' }); }
   }
   // 🎂 जन्मदिन (ग्राहक फ़ॉर्म / Excel की DOB) — पुराने Customer Hub से यहाँ आया
-  if (me.can('customers')) for (const c of await M('Customer').find({ dob: { $nin: ['', null] } }).select('customerName name phone dob').lean()) { const m2 = bday(c.dob); if (m2) put('bday', `${key.slice(0, 4)}-${m2}`, { t: c.customerName || c.name, s: 'जन्मदिन', ph: ph(c.phone), to: `/customer-profile/${c._id}` }); }
+  if (me.can('customers')) {
+    let jan = 0;                                                                 // आधार में सिर्फ़ साल वाले (01-01) एक ही पंक्ति में, वरना 1 जनवरी पर सैकड़ों झूठे जन्मदिन दिखते
+    for (const x of (await BD.people()).list) { if (x.jan1) { jan++; continue; } const w = BD.when(x.md, `${key}-15`), d = x.md.slice(0, 2) === key.slice(5) ? (x.md === '02-29' ? w.d : `${key.slice(0, 4)}-${x.md}`) : ''; if (d) put('bday', d, { t: x.name, s: x.of ? `${x.rel || 'नॉमिनी'} · ग्राहक ${x.of}` : 'जन्मदिन', ph: x.ph, to: `/birthdays?m=${key.slice(5)}` }); }
+    if (jan && key.slice(5) === '01') put('bday', `${key}-01`, { t: 'नए साल की बधाई', s: `${jan} लोगों की तारीख़ आधार में 1 जनवरी है, असली जन्मदिन अलग हो सकता है`, to: '/birthdays?m=ny' });
+  }
+  // 🎥 मीटिंग
+  for (const x of await require('../routes/meetings').forMe(me.owner ? 'admin-1' : me.id, me.owner)) put('meet', x.day, { t: x.title, s: `${x.t}${x.by ? ` · ${x.by} ने रखी` : ''} · ${x.n} लोग`, time: x.t, to: `/meeting?id=${x.id}`, hot: 1 });
   // 📋 Quotation दी थी, आगे call करनी है
   const QT = M('Quotation'); if (QT && me.can('enquiry')) for (const q of await QT.find({ followupDate: { $gte: `${key}-01`, $lte: `${key}-31` } }).select('customerName mobile model followupDate').lean()) put('call', q.followupDate, { t: q.customerName, s: `Quotation दी थी: ${q.model || ''}`, ph: ph(q.mobile), to: '/quotation' });
   const A = M('Appointment'), PD = M('PickupDrop'), LV = M('Leave');
