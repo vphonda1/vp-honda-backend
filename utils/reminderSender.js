@@ -321,8 +321,29 @@ function buildReminders(sdMap, custs = [], followUps = {}, manual = [], leads = 
       });
     }
     const R = data.rto, rtoOk = (d) => d && d >= "2024-06-01" && num(d) <= num(today) + 1;
-    const rtoBase = R ? rtoOk(istDay(R.insDate)) ? istDay(R.insDate) : rtoOk(istDay(R.saleDate)) ? istDay(R.saleDate) : "" : istDay(data.insuranceDate) || (opts.book && data.ours && istDay(data.purchaseDate) && left(istDay(data.purchaseDate)) >= -45 ? istDay(data.purchaseDate) : "");
-    if (rtoBase && !data.rtoDoneDate && !isRealRegNo(regNo) && !(R && (R.rtoDate || R.doneInApp || isRealRegNo(R.regNo)))) {
+    const newSale = opts.book && data.ours && istDay(data.purchaseDate) && left(istDay(data.purchaseDate)) >= -45 ? istDay(data.purchaseDate) : "";
+    const rtoBase = R && rtoOk(istDay(R.insDate)) ? istDay(R.insDate) : R ? "" : istDay(data.insuranceDate) || (newSale ? istDay(data.insuranceStartDate) : "");
+    const rtoLeft = !data.rtoDoneDate && !isRealRegNo(regNo) && !(R && (R.rtoDate || R.doneInApp || isRealRegNo(R.regNo)));
+    const soldOn = R ? rtoOk(istDay(R.saleDate)) ? istDay(R.saleDate) : "" : newSale;
+    if (!rtoBase && rtoLeft && soldOn && left(soldOn) >= -120) {
+      const ds = plus(soldOn, 1), dr = left(ds);
+      add({
+        id: R ? `insdo-${R._id}` : `insdo-${regNo}`,
+        type: "insurance",
+        need: "ins",
+        serviceType: null,
+        rtoId: R ? String(R._id) : "",
+        ...R ? { url: "/rto" } : {},
+        soldOn,
+        title: "🛡️ बीमा कराना है",
+        description: `बिक्री: ${fmtDate(soldOn)} | बीमे की तारीख़ नहीं भरी | RTO बीमे के बाद ही होगा`,
+        daysRemaining: dr,
+        status: dr <= 0 ? "critical" : "warning",
+        dueDate: asDate(ds),
+        notifiable: true
+      });
+    }
+    if (rtoBase && rtoLeft) {
       const rtoDs = plus(rtoBase, 7), rto = asDate(rtoDs), dr = left(rtoDs);
       if (dr <= (R ? 4 : 7) && (R || dr >= -30)) add({
         id: R ? `rto-${R._id}` : `ins-${regNo}`,
@@ -331,7 +352,7 @@ function buildReminders(sdMap, custs = [], followUps = {}, manual = [], leads = 
         rtoId: R ? String(R._id) : "",
         ...R ? { url: "/rto" } : {},
         title: "🚗 RTO बाक़ी",
-        description: `${(R ? rtoOk(istDay(R.insDate)) : istDay(data.insuranceDate)) ? "बीमा" : "बिक्री"}: ${fmtDate(rtoBase)} | आख़िरी दिन: ${fmtDate(rto)}${dr < 0 ? " — पेनल्टी लग रही" : ""}`,
+        description: `बीमा: ${fmtDate(rtoBase)} | आख़िरी दिन: ${fmtDate(rto)}${dr < 0 ? " — पेनल्टी लग रही" : ""}`,
         daysRemaining: dr,
         status: dr <= 1 ? "critical" : "warning",
         dueDate: rto,
@@ -1114,7 +1135,7 @@ var score = (r) => {
 };
 function textOf(r, extra) {
   const d = r.daysRemaining, ph = digits2(r.customerPhone);
-  const when = d === 0 ? r.type.startsWith("insurance") ? "🔴 आज आख़िरी दिन!" : "📅 आज है" : d === 1 ? "⏰ कल है" : d > 1 ? `⏰ ${d} दिन बाक़ी` : r.type === "insurance" ? `🚨 ${-d} दिन से पेनल्टी लग रही` : `🚨 ${-d} दिन ऊपर हो गए`;
+  const when = d === 0 ? r.type.startsWith("insurance") ? "🔴 आज आख़िरी दिन!" : "📅 आज है" : d === 1 ? "⏰ कल है" : d > 1 ? `⏰ ${d} दिन बाक़ी` : r.need === "ins" ? `🚨 बिके ${1 - d} दिन, बीमा नहीं हुआ` : r.type === "insurance" ? `🚨 ${-d} दिन से पेनल्टी लग रही` : `🚨 ${-d} दिन ऊपर हो गए`;
   const same = r.source === "manual" && r.customerName === r.title;
   return {
     title: same ? r.title : `${r.customerName} — ${r.title}`,

@@ -221,7 +221,7 @@ async function linkSale(c, { quiet = false } = {}) {
     await Rto.create({ ...set, key: `C:${t}`, sNo: '', source: 'form', doneInApp: false });
     done.rto = reg ? 'done' : 'pending';
   }
-  if (done.rto === 'pending' && (ins || sale)) done.rtoBy = addDays(ins || sale, 7);
+  if (done.rto === 'pending') { if (ins) done.rtoBy = addDays(ins, 7); else done.noIns = true; }      // 🆕 बीमा हुए बिना RTO की गिनती शुरू नहीं होती
 
   // 🔧 पहली सर्विस और 🛡️ बीमा की याद
   const M = SD(), key = sdKeyOf(c);
@@ -303,7 +303,19 @@ async function regArrived({ customerId, chassisNo, name, phone, regNo }) {
   return { ...c, registrationNo: regKey(regNo), appFields };
 }
 
+/** 🆕 🛡️ RTO पेज / रिमाइंडर पर "बीमा हो गया" → ग्राहक और सर्विस record में भी वही तारीख़ */
+async function insuredOn({ customerId, chassisNo, name, phone, date, force = false }) {
+  if (!isDay(date)) return null;
+  let c = customerId && mongoose.isValidObjectId(String(customerId)) ? await Customer.findById(customerId).lean() : null;
+  if (!c && tail(chassisNo)) c = (await Customer.find({ chassisNo: new RegExp(`${tail(chassisNo)}$`) }).limit(5).lean()).find(x => samePerson(x, { customerName: name, phone })) || null;
+  if (!c || (isDay(c.insDate) && !force)) return c;
+  await Customer.findByIdAndUpdate(c._id, { $set: { insDate: date, appFields: [...new Set([...(c.appFields || []), 'insDate'])] } });
+  const M = SD(), key = sdKeyOf(c);
+  if (M && key && await M.findOne({ regNo: key }).lean()) await M.findOneAndUpdate({ regNo: key }, { $set: { insuranceStartDate: date } }, { new: true });
+  return { ...c, insDate: date };
+}
+
 module.exports = {
-  FIELDS, TEXT, NUM, OWNER_ONLY, LIST_HIDE, val, blank, istToday, addDays, isDay, realReg, regKey, digits, code, tail, phones, phone1, nameKey, modelKey,
+  insuredOn, FIELDS, TEXT, NUM, OWNER_ONLY, LIST_HIDE, val, blank, istToday, addDays, isDay, realReg, regKey, digits, code, tail, phones, phone1, nameKey, modelKey,
   indexOf, findMatch, samePerson, withCodes, mergeExcel, upsertFromApp, linkSale, linkDue, dueChanged, unlinkSale, regArrived, sdKeyOf, moveServiceKey,
 };

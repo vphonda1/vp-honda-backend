@@ -45,13 +45,13 @@ async function load() {
   const get = async (name, run, none) => { try { return await run(); } catch (e) { console.error('[home]', name, e.message); miss.push(name); return none; } };
   const list = (model, q, sel, more) => { const X = M(model); if (!X) return []; let c = X.find(q).select(sel); if (more) c = more(c); return c.lean(); };
   const today = SL.istToday();
-  const [cust, bills, parts, flow, receipts, trackers, visitors, staff, att, books, pays, exp, pnl, stock, old, docs, tasks, pick, book, inc, remind, rto, leaves, sop, shop, bank, push] = await Promise.all([
-    get('ग्राहक', () => list('Customer', {}, 'customerName name phone mobileNo vehicleModel vehicleColor color invoiceDate financerName financeCompany price registrationNo createdAt'), []),
+  const [cust, bills, parts, flow, receipts, trackers, visitors, staff, att, books, pays, exp, pnl, stock, old, docs, tasks, pick, book, inc, remind, rto, leaves, sop, shop, bank, push, jobs] = await Promise.all([
+    get('ग्राहक', () => list('Customer', {}, 'customerName name phone mobileNo vehicleModel vehicleColor color invoiceDate financerName financeCompany price registrationNo chassisNo createdAt'), []),
     get('बिल', () => list('Invoice', {}, 'invoiceNumber invoiceType importedFrom isManualEntry customerName customerPhone vehicle regNo frameNo invoiceDate svcDate serviceType totals.totalAmount createdAt'), []),
     get('Parts', () => list('Part', {}, 'partNo partNumber description partName stock quantity minStock mrp unitPrice est stockSetAt'), []),
     get('Parts का आना-जाना', () => V.flows(), { ins: [], outs: [] }),
-    get('रसीदें', () => list('PaymentReceipt', {}, 'customerName customerPhone amount paymentMethod receiptDate receiptNumber'), []),
-    get('किस्त', () => list('PaymentTracker', {}, 'entries.amount entries.date entries.mode'), []),
+    get('रसीदें', () => list('PaymentReceipt', {}, 'customerName customerPhone amount paymentMethod receiptDate receiptNumber trackerId'), []),
+    get('किस्त', () => list('PaymentTracker', {}, 'customerPhone entries.amount entries.date entries.mode entries.note'), []),
     get('इंक्वायरी', () => list('Visitor', {}, 'name phone interestedModel purpose stage converted visitTime nextFollowUp'), []),
     get('स्टाफ़', () => list('Staff', { active: { $ne: false } }, 'staffId name position'), []),
     get('हाज़िरी', () => list('Attendance', { date: today }, 'staffId staffName checkInTime checkOutTime status isLate'), []),
@@ -73,6 +73,7 @@ async function load() {
     get('सेटिंग', () => M('ShopSettings').findOne({ key: 'main' }).lean(), null),
     get('जगह', () => require('./dbSpace').used(), null),
     get('फ़ोन', () => mongoose.connection.db.collection('pushsubscriptions').countDocuments({}), null),
+    get('जॉब कार्ड', () => list('WorkshopJob', { status: { $in: ['open', 'working', 'ready'] } }, 'no name model status promise'), []),      // 🆕 🎫
   ]);
   const states = await get('Parts की हालत', () => V.states(parts), new Map());
   const brief  = await get('रिमाइंडर', () => RD.brief(6), null);
@@ -82,13 +83,16 @@ async function load() {
   bills.forEach(b => { b._d = A.billDay(b); b._t = K.typeOf(b); b._a = n0(b.totals?.totalAmount); });
   flow.outs = flow.outs.filter(x => !x.work); flow.outs.forEach(x => { x._d = parseD(V.dayOf(x.consumedAt)); }); flow.ins.forEach(x => { x._d = parseD(x.date); });
   receipts.forEach(r => { r._d = parseD(r.receiptDate ? new Date(r.receiptDate) : null); });
-  const entries = trackers.flatMap(t => (t.entries || []).map(e => ({ amount: n0(e.amount), mode: e.mode, _d: parseD(e.date ? new Date(e.date) : null) })));
+  const entries = trackers.flatMap(t => (t.entries || []).map(e => ({ amount: n0(e.amount), mode: e.mode, _d: parseD(e.date ? new Date(e.date) : null), t: String(t._id), ph: phone10(t.customerPhone), note: e.note || '' })));
+  // 🆕 रसीद काटते ही वही पैसा खाते में भी चढ़ता है → वह entry "dup" (कुल जमा में एक ही बार गिनो)
+  const rcpt = new Map(); receipts.forEach(r => { if (r._d !== null) for (const k of new Set([r.trackerId, phone10(r.customerPhone)].filter(Boolean))) { const x = `${k}|${r._d}|${n0(r.amount)}`; rcpt.set(x, [...(rcpt.get(x) || []), r]); } });
+  for (const same of [true, false]) entries.forEach(e => { if (e.dup) return; const r = [...(rcpt.get(`${e.t}|${e._d}|${e.amount}`) || []), ...(e.ph ? rcpt.get(`${e.ph}|${e._d}|${e.amount}`) || [] : [])].find(z => !z._u && (!same || modeOf(z.paymentMethod) === modeOf(e.mode))); if (r) { r._u = true; e.dup = true; } });
   visitors.forEach(v => { v._d = parseD(v.visitTime ? new Date(v.visitTime) : null); });
   pays.forEach(p => { p._d = parseD(p.paymentDate); });
   const visits = remind ? Object.values(remind.map).flatMap(r => (r.vd || []).map(([d, n, t]) => ({ _d: parseD(d), n, t }))).filter(v => v._d !== null && v._d <= Date.now()) : [];
   const ord = r => r.y * 12 + MON.indexOf(r.m);
   pnl.sort((a, b) => ord(a) - ord(b));
-  return { at: Date.now(), ms: Date.now() - t0, today, miss, cust, bills, parts, states, flow, receipts, entries, visits, visitors, staff, att, books, pays, exp, pnl, stock, old, docs, tasks, pick, book, inc, remind, brief, rto, leaves, sop, shop, bank, push, due };
+  return { at: Date.now(), ms: Date.now() - t0, today, miss, cust, bills, parts, states, flow, receipts, entries, visits, visitors, staff, att, books, pays, exp, pnl, stock, old, docs, tasks, pick, book, inc, remind, brief, rto, leaves, sop, shop, bank, push, jobs, due };
 }
 function base() {
   const today = SL.istToday();
@@ -154,6 +158,7 @@ SEC.sales = (B, P, me) => {
   };
 };
 
+const neverServed = B => { const by = new Map(Object.values(B.remind?.map || {}).filter(r => r.customerId).map(r => [String(r.customerId), r])), now = parseD(B.today); return B.cust.filter(c => { const r = c._d !== null && (c.customerName || c.name) && by.get(String(c._id)); return r && !n0(r.visitCount) && Math.round((now - c._d) / DAY) > 30; }).length; };
 SEC.service = (B, P, me) => {
   const all = B.bills.filter(b => b._t === 'service'), cur = P.from === null ? all : cut(all, P), prev = cut(all, P.prev), s = B.brief?.service || null;
   // 🔧 "सर्विस हुईं" = सर्विस की असली तारीख़ से (Excel की Record sheet + ऐप के फ़ॉर्म + bill, एक गाड़ी एक दिन एक बार). bill की गिनती अलग —
@@ -166,6 +171,9 @@ SEC.service = (B, P, me) => {
     months: perMonth(vis, lastMonths(P.live ? Date.now() : P.from)),
     due: s ? { today: s.today, tomorrow: s.tomorrow, week: s.week, overdue: s.overdue, top: s.top, late: s.late } : null, lapsed: B.brief?.lapsed || 0,
     need: B.brief?.parts || [],
+    // 🆕 🎫 वर्कशॉप में खड़ी गाड़ियाँ (routes/jobs.js) और 🔧 बिकी गाड़ियाँ जो 30 दिन बाद भी एक बार सर्विस पर नहीं आईं (Vehicle Sales पेज वाला ही नियम)
+    shop: { n: B.jobs.length, ready: B.jobs.filter(j => j.status === 'ready').length, late: B.jobs.filter(j => j.status !== 'ready' && j.promise && j.promise < new Date(Date.now() + 330 * 60000).toISOString().slice(0, 16)).length, top: B.jobs.filter(j => j.status === 'ready').slice(0, 3).map(j => j.name) },
+    never: neverServed(B),
     last: [...cur].sort((a, b) => b._d - a._d).slice(0, 6).map(b => ({ id: String(b._id), name: b.customerName || '—', no: b.invoiceNumber || '', sub: [b.vehicle, b.regNo].filter(Boolean).join(' · '), d: iso(b._d), ...(money ? { amt: r0(b._a) } : {}), phone: phone10(b.customerPhone) })),
   };
 };
@@ -208,7 +216,7 @@ SEC.cust = (B, P) => {
 const modeOf = m => { const x = String(m || 'cash').toLowerCase(); return /upi|gpay|phonepe|paytm/.test(x) ? 'UPI' : /cash/.test(x) ? 'कैश' : 'बैंक/चेक'; };
 SEC.money = (B, P, me) => {
   const all = P.from === null, rc = all ? B.receipts : cut(B.receipts, P), tr = all ? B.entries : cut(B.entries, P), modes = {};
-  for (const x of [...rc.map(r => ({ m: r.paymentMethod, a: r.amount })), ...tr.map(e => ({ m: e.mode, a: e.amount }))]) { const k = modeOf(x.m); modes[k] = (modes[k] || 0) + n0(x.a); }
+  for (const x of [...rc.map(r => ({ m: r.paymentMethod, a: r.amount })), ...tr.filter(e => !e.dup).map(e => ({ m: e.mode, a: e.amount }))]) { const k = modeOf(x.m); modes[k] = (modes[k] || 0) + n0(x.a); }
   const pay = B.brief?.payment, bills = all ? B.bills : cut(B.bills, P);
   const o = {
     in: { rc: r0(sum(rc, r => r.amount)), n: rc.length, tr: r0(sum(tr, e => e.amount)), modes: Object.entries(modes).map(([k, v]) => ({ k, v: r0(v) })).sort((a, b) => b.v - a.v), prev: P.prev ? r0(sum(cut(B.receipts, P.prev), r => r.amount)) : null },
@@ -286,7 +294,7 @@ SEC.legal = (B, P, me) => {
   const bad = folders.map(f => ({ ...f, miss: DOCS.filter(k => !f.has.has(k)) })).filter(f => f.miss.length), LB = { vp_tax_invoice: 'VP बिल', aadhar: 'आधार', pan: 'PAN', chassis_trace: 'Chassis Trace' };
   return {
     ...(me.can('insurance') ? { ins: i ? { today: i.today, week: i.week, month: i.month, overdue: i.overdue, top: i.top } : null } : {}),
-    ...(me.can('rto') ? { rto: { has: B.rto.has, n: r.length, penalty: r.filter(x => x.stage === 'penalty').length, last: r.filter(x => ['last', 'due'].includes(x.stage)).length, today: r.filter(x => x.stage === 'last').length, top: r.slice(0, 8).map(x => ({ name: x.name || '—', sub: [x.model, /^[A-Z]{2}\s*\d/i.test(x.regNo || '') ? x.regNo : ''].filter(Boolean).join(' · '), left: x.left ?? null, stage: x.stage, phone: phone10(x.phone) })) } } : {}),
+    ...(me.can('rto') ? { rto: { has: B.rto.has, n: r.length, penalty: r.filter(x => x.stage === 'penalty').length, last: r.filter(x => ['last', 'due'].includes(x.stage)).length, noins: r.filter(x => x.stage === 'noins').length, today: r.filter(x => x.stage === 'last').length, top: r.slice(0, 8).map(x => ({ name: x.name || '—', sub: [x.model, /^[A-Z]{2}\s*\d/i.test(x.regNo || '') ? x.regNo : '', x.stage === 'noins' && x.sold !== null ? `बिके ${x.sold} दिन` : ''].filter(Boolean).join(' · '), left: x.left ?? null, stage: x.stage, phone: phone10(x.phone) })) } } : {}),
     ...(me.can('docs') ? { docs: { folders: folders.length, files: B.docs.length, bad: bad.length, top: bad.slice(0, 6).map(f => ({ name: f.name, sub: `बाक़ी: ${f.miss.map(k => LB[k]).join(', ')}`, phone: f.phone })) } } : {}),
   };
 };
@@ -324,9 +332,12 @@ function alertsOf(B, me, S) {
   const s = B.brief?.service, i = B.brief?.insurance, p = B.brief?.payment;
   if (me.owner && S.staff?.todo.length) add(1, '🌴', `छुट्टी के ${S.staff.todo.length} आवेदन पर फ़ैसला बाक़ी`, S.staff.todo.slice(0, 3).map(x => x.name).join(', '), '/leave', 'staff');
   if (S.legal?.rto?.penalty) add(1, '🚗', `${S.legal.rto.penalty} RTO पर पेनल्टी लग रही है`, S.legal.rto.top.filter(x => x.stage === 'penalty').slice(0, 3).map(x => x.name).join(', '), '/rto', 'legal');
+  if (S.legal?.rto?.noins) add(1, '🛡️', `${S.legal.rto.noins} बिकी गाड़ी का बीमा अभी नहीं हुआ`, S.legal.rto.top.filter(x => x.stage === 'noins').slice(0, 3).map(x => x.name).join(', '), '/rto', 'legal');      // 🆕
   if (S.money && p?.overdue) add(1, '💳', `${p.overdue} ${many(p.overdue, 'ग्राहक')} के पैसे की तारीख़ निकल गई`, `कुल बाक़ी ${rupee(B.due.total)}`, '/reminders?type=payment', 'money');
   if (S.service && s?.today) add(1, '🔧', `आज ${s.today} ${s.today === 1 ? 'गाड़ी' : 'गाड़ियों'} की सर्विस है`, s.top.filter(x => x.left === 0).slice(0, 3).map(x => x.name).join(', '), '/reminders?type=service', 'service');
   if (me.can('insurance') && i?.today) add(1, '🛡️', `आज ${i.today} ${i.today === 1 ? 'बीमा ख़त्म हो रहा है' : 'बीमे ख़त्म हो रहे हैं'}`, '', '/reminders?type=insurance-renewal', 'legal');
+  if (S.service?.shop.late) add(1, '🎫', `${S.service.shop.late} गाड़ी का बताया समय निकल गया`, 'वर्कशॉप में खड़ी है', '/job-cards', 'service');      // 🆕
+  if (S.service?.shop.ready) add(2, '✅', `${S.service.shop.ready} गाड़ी तैयार खड़ी है`, `${S.service.shop.top.join(', ')} को बता दें`, '/job-cards', 'service');
   if (S.work?.book.today) add(1, '📅', `आज ${S.work.book.today} बुकिंग`, S.work.book.top.filter(x => x.d === T).slice(0, 3).map(x => x.name).join(', '), '/calendar', 'work');
   if (S.staff && !S.staff.sunday && hr >= (B.shop?.lateAfter || '09:30')) { const no = S.staff.rows.filter(r => r.st === 'no'); if (no.length) add(2, '🕘', `${no.length} स्टाफ़ की आज हाज़िरी नहीं`, no.slice(0, 4).map(r => r.name).join(', '), me.owner ? '/attendance-dashboard' : '/staff-management', 'staff'); }
   if (S.parts?.need.length) add(2, '🔩', `${S.parts.need.length} ${S.parts.need.length === 1 ? 'part आने वाली सर्विस में कम पड़ेगा' : 'parts आने वाली सर्विस में कम पड़ेंगे'}`, S.parts.need.slice(0, 2).map(x => x.name).join(', '), '/reminders?type=parts', 'parts');
@@ -396,4 +407,4 @@ async function sheet(auth, what, range) {
   if (!me.can(S[0])) throw Object.assign(new Error('🔒 यह जानकारी आपकी भूमिका में नहीं है।'), { http: 403 });
   return S[1]();
 }
-module.exports = { home, sheet, meOf, period, clear, base, SEC };
+module.exports = { home, sheet, meOf, period, okRange, clear, base, SEC };

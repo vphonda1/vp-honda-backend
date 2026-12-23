@@ -16,7 +16,7 @@ const today = () => new Date(Date.now() + 330 * 60000).toISOString().slice(0, 10
 // एक ही cluster में दो ऐप चलते हैं
 const LABEL = {
   invoices: '🧾 सारे bill', invoicetrashes: '🧹 सफ़ाई में हटे bill (60 दिन बाद अपने-आप मिटते हैं)', partconsumptions: '🔩 लगे हुए parts', parts: '🔩 Parts की सूची', stockentries: '📥 parts की ख़रीद',
-  customers: '👥 ग्राहक', customer_backups: '🗂️ ग्राहक सूची की पुरानी copy (सिर्फ़ आख़िरी 8)', servicecustomers: '👥 सर्विस ग्राहक', servicedatas: '🔧 सर्विस का हिसाब', servicerecords: '🔧 सर्विस Record sheet',
+  customers: '👥 ग्राहक', customer_backups: '🗂️ ग्राहक सूची की पुरानी copy (सिर्फ़ आख़िरी 8)', servicecustomers: '👥 सर्विस ग्राहक', servicedatas: '🔧 सर्विस का हिसाब', servicerecords: '🔧 सर्विस Record sheet', workshopjobs: '🎫 जॉब कार्ड',
   vpdocuments: '📁 ग्राहकों के दस्तावेज़', documents: '📁 पुराने दस्तावेज़', messages: '💬 Team Chat (90 दिन बाद अपने-आप मिटते हैं)', attendances: '🕘 हाज़िरी', sopentries: '📋 SOP रिपोर्ट', leaves: '🌴 छुट्टी', expenses: '🧾 ख़र्च',
   salarypayments: '💰 दिया हुआ वेतन', salaryentities: '💰 वेतन / किराया खाते', staffs: '👔 स्टाफ़', staffincentives: '🎁 इंसेंटिव', staffpenalties: '💸 जुर्माना', rtorecords: '🚗 RTO', reminders: '🔔 काम / रिमाइंडर', followups: '📞 फ़ोन की टिप्पणियाँ',
   reminderpushes: '🔔 भेजे गए रिमाइंडर (120 दिन)', reminderruns: '⏰ रिमाइंडर कब चले (15 दिन)', paymenttrackers: '💵 बाक़ी पैसा', paymentreceipts: '🧾 रसीदें', vehiclestocks: '🏍️ गाड़ी स्टॉक', stockchallans: '🏍️ चलान', oldbikes: '🏍️ पुरानी गाड़ियाँ',
