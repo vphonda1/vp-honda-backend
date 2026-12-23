@@ -18,7 +18,7 @@ const PartConsumption = require('../models/PartConsumption');
 const StockEntry      = require('../models/StockEntry');
 const Invoice         = require('../models/Invoice');
 const mongoose        = require('mongoose');
-const { partKey, stockOf, isWork, rowDeducted, serial } = require('./partStock');
+const { partKey, stockOf, isWork, rowDeducted, serial, freeIndex } = require('./partStock');
 const { autoDetectCategory } = require('./partCategory');
 const { isPdf } = require('./billKey');
 
@@ -154,6 +154,7 @@ if (mongoose.connection && mongoose.connection.once) mongoose.connection.once('o
 
 async function settle() {
   const out = { created: 0, merged: 0, filled: 0, qty: 0, short: [] };
+  await freeIndex();
   let parts = await Part.find({}).lean(); const F = await flows();
 
   // 1) list
@@ -168,8 +169,11 @@ async function settle() {
     fresh.push({ partNo: e.code || '', partNumber: e.code || '', description: e.name || e.code, partName: e.name || e.code, hsnCode: e.hsn || '', category: e.acc ? 'Accessory' : autoDetectCategory(e.hsn, e.name),
       mrp, unitPrice: r2(e.mrp ? mrp * 0.893 : e.unit), gstRate: Number(e.gst) || 18, supplier: e.supplier || '', stock: 0, quantity: 0, est: true });
   }
-  for (let i = 0; i < fresh.length; i += 200) await Part.insertMany(fresh.slice(i, i + 200), { ordered: false });
-  out.created = fresh.length;
+  for (let i = 0; i < fresh.length; i += 200) {
+    const l = fresh.slice(i, i + 200);
+    // 🆕 एक-दो part न बनें तो भी बाक़ी सबका stock निकले (पहले पूरा हिसाब यहीं रुक जाता था)
+    try { await Part.insertMany(l, { ordered: false }); out.created += l.length; } catch (e) { const n = e.insertedDocs?.length ?? e.result?.insertedCount ?? 0; out.created += n; out.failed = (out.failed || 0) + l.length - n; require('./errorLog').note('server', 'parts की सूची बनाना', e.message); console.error('[settle] parts:', e.message); }
+  }
   if (fresh.length) parts = await Part.find({}).lean();
 
   // 2) एक ही part दो बार

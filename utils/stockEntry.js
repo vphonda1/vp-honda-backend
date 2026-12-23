@@ -89,7 +89,14 @@ async function mergeExcel(kind, rows) {
     if (have.has(r.xKey)) have.delete(r.xKey); else fresh.push(r);
   }
   const gone = [...have.values()], waiting = all.filter(e => e.source === 'app' && !e.xKey), M = await loadParts();
-  const out = { first, total: rows.length, new: 0, added: 0, counted: 0, linked: 0, changed: 0, removed: 0, names: [] }, insert = [];
+  const out = { first, total: rows.length, new: 0, added: 0, counted: 0, linked: 0, changed: 0, removed: 0, names: [] }, insert = [], later = [];
+
+  // 🆕 23-12-2026 को यह import बीच में गिरता था: stock जुड़ जाता था पर ख़रीद लिखी नहीं जाती थी, इसलिए हर कोशिश पर वही माल फिर जुड़ा.
+  // पहचान: कभी गिना नहीं गया part, उसी दिन के बाद बदला, और stock ठीक उतने का 1 से 12 गुना जितना अभी-अभी आना है → उसका stock दोबारा हिसाब से निकलेगा.
+  const due = new Map();
+  for (const r of fresh) { const p = findPart(M, { partNo: r.code, name: r.name }); if (p) due.set(p, (due.get(p) || 0) + r.qty); }
+  const ghost = first ? [] : [...due].filter(([p, q]) => !p.stockSetAt && !p.est && stockOf(p) > 0 && q > 0 && stockOf(p) % q === 0 && stockOf(p) / q <= 12 && ymd(p.updatedAt) >= '2026-12-23').map(([p]) => p);
+  if (ghost.length) { await Part.updateMany({ _id: { $in: ghost.map(p => p._id) } }, { $set: { stock: 0, quantity: 0, est: true } }); ghost.forEach(p => Object.assign(p, { stock: 0, quantity: 0, est: true })); out.fixed = ghost.length; }
 
   for (const r of fresh) {
     // 1) यही ख़रीद ऐप के फ़ॉर्म से पहले ही आ चुकी
@@ -110,7 +117,9 @@ async function mergeExcel(kind, rows) {
     const e = { ...r, kind, dir: 'in', source: 'excel', inExcel: true, group: `x-${kind}-${r.date}`, added: 0, by: 'Excel' };
     if (!first) {
       const p = findPart(M, { partNo: r.code, name: r.name }), setDay = p ? ymd(p.stockSetAt || p.stockAsOf || p.updatedAt || p.createdAt) : '';
-      if (!p || (p.est && !p.stockSetAt) || !setDay || r.date > setDay) { await addLines(M, [e]); out.added += r.qty; out.names.push(`${r.name || r.code} +${r.qty}`); }
+      // 🆕 जिसका stock ख़रीद − खपत से निकलता है (या जो अभी list में नहीं) उसे settle() ही बनाएगा. गिने हुए part में ख़रीद लिखने के बाद जुड़ेगा
+      const calc = !p || (!p.stockSetAt && (p.est || stockOf(p) <= 0));
+      if (calc || !setDay || r.date > setDay) { if (!calc) later.push(e); out.added += r.qty; out.names.push(`${r.name || r.code} +${r.qty}`); }
       else { e.partId = String(p._id); out.counted++; }
     }
     insert.push(e); out.new++;
@@ -119,7 +128,12 @@ async function mergeExcel(kind, rows) {
     if (e.source === 'app') { await StockEntry.updateOne({ _id: e._id }, { $set: { inExcel: false, xKey: '' } }); continue; }      // Excel से हटी, पर ऐप में असली entry है
     await takeBack(M, e); await StockEntry.deleteOne({ _id: e._id }); out.removed++;
   }
+  // पहले ख़रीद लिखो, फिर stock जोड़ो — बीच में कुछ गिरे तो अगली कोशिश में वही माल दोबारा न जुड़े
   for (let i = 0; i < insert.length; i += 300) await StockEntry.insertMany(insert.slice(i, i + 300), { ordered: false });
+  if (later.length) {
+    await addLines(M, later);
+    await StockEntry.bulkWrite(later.map(e => ({ updateOne: { filter: { xKey: e.xKey, source: 'excel' }, update: { $set: { partId: e.partId, added: e.added } } } })), { ordered: false });
+  }
   out.names = out.names.slice(0, 12);
   return out;
 }

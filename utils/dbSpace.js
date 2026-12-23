@@ -5,7 +5,7 @@
 // पहले यहाँ दबा हुआ आकार (storageSize) दिखता था, जो असली गिनती से बहुत कम होता है.
 //   used()   कुल MB — Dashboard, Reports (30 मिनट याद; दिन में एक बार आँकड़ा लिख भी लेता है)
 //   list()   किस चीज़ ने कितनी जगह ली — Reports → औज़ार → 💾 जगह (सिर्फ़ बटन दबाने पर)
-// कुछ मिटाता नहीं.
+// कुछ मिटाता नहीं. पुराने दस्तावेज़ Cloudinary पर भेजना: utils/docsCloud.js
 // ════════════════════════════════════════════════════════════════════════════
 const mongoose = require('mongoose');
 
@@ -59,15 +59,9 @@ async function list() {
   const l = rows.filter(Boolean).sort((a, b) => b.b - a.b), own = l.reduce((t, x) => t + x.b, 0);
   memo = null;
   const u = await used().catch(() => null), log = (await box().findOne({ key: 'space' }).catch(() => null))?.log || [];
-  // जो दस्तावेज़ Cloudinary पर भी है और database के अंदर भी — वही जगह बिना नुक़सान छूट सकती है (हटाना: POST /api/storage/vault-strip)
-  let dup = { n: 0, b: 0 };
-  try {
-    const [d] = await db.collection('vpdocuments').aggregate([{ $match: { fileUrl: { $regex: 'res\\.cloudinary\\.com' }, fileData: { $exists: true, $nin: [null, ''] } } },
-      { $group: { _id: null, n: { $sum: 1 }, b: { $sum: { $cond: [{ $eq: [{ $type: '$fileData' }, 'string'] }, { $strLenBytes: '$fileData' }, 0] } } } }]).toArray();
-    if (d) dup = { n: d.n, b: d.b };
-  } catch { /* पुराना MongoDB */ }
+  const docs = await require('./docsCloud').heavy().catch(() => ({ n: 0, b: 0 }));                    // ☁️ जो दस्तावेज़ पूरे database में हैं और Cloudinary पर जा सकते हैं
   const by = k => l.filter(x => x.app === k).reduce((t, x) => t + x.b, 0);
-  return { limit: LIMIT * MB, total: Math.max(own, u?.all ? u.mb * MB : 0), own, other: u?.all ? Math.max(0, u.mb * MB - own) : 0, vp: by('vp'), fin: by('fin'), rest: by(''), dup, log, rows: l.slice(0, 14), more: { n: Math.max(0, l.length - 14), b: l.slice(14).reduce((t, x) => t + x.b, 0) } };
+  return { limit: LIMIT * MB, total: Math.max(own, u?.all ? u.mb * MB : 0), own, other: u?.all ? Math.max(0, u.mb * MB - own) : 0, vp: by('vp'), fin: by('fin'), rest: by(''), docs, log, rows: l.slice(0, 14), more: { n: Math.max(0, l.length - 14), b: l.slice(14).reduce((t, x) => t + x.b, 0) } };
 }
 
 module.exports = { used, list, LIMIT, VP_HONDA, FINANCE_ERP };

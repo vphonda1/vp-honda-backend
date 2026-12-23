@@ -9,6 +9,7 @@
 //     गिनती से पहले ही जा चुके थे. वे सिर्फ़ "कितने लगे" में जुड़ते हैं.
 //   • bill हटे तो उतना ही stock वापस, जितना सचमुच कटा था.
 // ════════════════════════════════════════════════════════════════════════════
+const mongoose = require('mongoose');
 const Part = require('../models/Part');
 const PartConsumption = require('../models/PartConsumption');
 const { itemsOf, ymd } = require('./billKey');
@@ -33,7 +34,20 @@ const saneQty = (it) => {
   return q;
 };
 
+/**
+ * 🆕 🔓 database में parts पर एक पुराना नियम (unique index) पड़ा था: "एक part नंबर एक ही बार". जिन parts का नंबर ही नहीं है
+ * (Akash, AcS SAHU sheet) उन सबका नंबर "ख़ाली" गिना जाता था, इसलिए दूसरा part बनते ही पूरा import E11000 से गिर जाता था.
+ * Part के model में ऐसा कोई नियम नहीं है और एक जैसे parts utils/inventory.js जोड़ देता है — इसलिए वह index हटता है. data नहीं छुआ जाता.
+ */
+let free = null;
+const freeIndex = () => (free = free || (async () => {
+  const c = Part.collection; if (!c || !c.indexes) return;
+  for (const i of await c.indexes().catch(() => [])) if (i.unique && i.name !== '_id_') { await c.dropIndex(i.name); console.log('🔧 parts: पुराना unique index हटाया —', i.name); }
+})().catch(e => { free = null; console.error('parts index:', e.message); }));
+if (mongoose.connection && mongoose.connection.once) mongoose.connection.once('open', () => freeIndex());
+
 const loadParts = async () => {
+  await freeIndex();
   const list = await Part.find().select('partNo partNumber description partName stock quantity minStock stockSetAt stockAsOf est aliases category updatedAt createdAt unitPrice salePrice').lean();
   const byId = new Map(), byNo = new Map(), byName = new Map();
   for (const p of list) {
@@ -197,4 +211,4 @@ const countMissing = async (invoices) => {
   return todo.length;
 };
 
-module.exports = { isWork, rowDeducted, findPart, saveStock, serial, partKey, stockOf, saneQty, linesOf, applyBill, applyInvoice, revertBills, countMissing, loadParts };
+module.exports = { freeIndex, isWork, rowDeducted, findPart, saveStock, serial, partKey, stockOf, saneQty, linesOf, applyBill, applyInvoice, revertBills, countMissing, loadParts };

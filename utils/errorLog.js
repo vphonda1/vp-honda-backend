@@ -5,6 +5,7 @@
 //   ErrorBoundary.jsx → POST /api/home/crash  फ़ोन पर कोई पेज टूटा
 // कोई नाम, नंबर या data नहीं लिखा जाता — सिर्फ़ पता, संदेश और गिनती.
 // ════════════════════════════════════════════════════════════════════════════
+const { AsyncLocalStorage } = require('async_hooks');
 const ErrorLog = require('../models/ErrorLog');
 const tidy = p => String(p || '').split('?')[0].replace(/[0-9a-f]{24}/gi, ':id').replace(/\/(?=[^/]*\d)[^/]{6,}(?=\/|$)/g, '/:id').slice(0, 90);
 const msgOf = m => String(m || '').replace(/[0-9a-f]{24}/gi, ':id').replace(/\d{6,}/g, '#').replace(/"[^"]{1,60}"/g, '"…"').slice(0, 220);
@@ -14,12 +15,22 @@ async function note(kind, where, msg, who = '') {
     await ErrorLog.updateOne({ key }, { $inc: { n: 1 }, $set: { last: now, who: String(who).slice(0, 40), kind, where: w, msg: m }, $setOnInsert: { first: now } }, { upsert: true });
   } catch { /* गड़बड़ी लिखने में गड़बड़ी से ऐप न रुके */ }
 }
-const watch = (req, res, next) => {
-  const json = res.json.bind(res); let said = '';
-  res.json = b => { if (res.statusCode >= 500) said = b?.error || b?.message || ''; return json(b); };
-  res.on('finish', () => { if (res.statusCode >= 500) note('server', `${req.method} ${req.originalUrl || req.url}`, said, req.auth?.name); });
+// 🆕 ज़्यादातर routes फ़ोन को सिर्फ़ "सर्वर पर गड़बड़ी" कहते हैं और असली कारण console में लिखते हैं, जो यहाँ कभी नहीं पहुँचता था.
+// अब उसी request का आख़िरी console.error याद रहता है: Reports पेज पर असली कारण दिखे, और मालिक को उसी समय बताया जाए.
+const box = new AsyncLocalStorage(), shout = console.error.bind(console);
+console.error = (...a) => { const s = box.getStore(); if (s) s.real = a.map(x => x?.message || (typeof x === 'string' ? x : '')).filter(Boolean).join(' ').slice(0, 400); shout(...a); };
+const watch = (req, res, next) => box.run({ real: '' }, () => {
+  const json = res.json.bind(res), store = box.getStore(); let said = '';
+  res.json = b => {
+    if (res.statusCode < 500) return json(b);
+    said = b?.error || b?.message || '';
+    const real = store.real && !store.real.includes(said) ? store.real : '';
+    if (real && req.auth?.role === 'admin' && b && typeof b === 'object') { const x = explain(real); b = { ...b, why: x.known ? x.why : '', tech: msgOf(real) }; }
+    return json(b);
+  };
+  res.on('finish', () => { if (res.statusCode >= 500) note('server', `${req.method} ${req.originalUrl || req.url}`, store.real || said, req.auth?.name); });
   next();
-};
+});
 /** संदेश → आसान भाषा में क्या हुआ और क्या करें */
 const RULES = [
   [/dynamically imported module|Importing a module script|ChunkLoad|Failed to fetch/i, 'ऐप का नया रूप आया है और फ़ोन में पुराना अटका है, या internet कमज़ोर है।', ['ऐप पूरा बंद करके दोबारा खोलें।', 'फिर भी हो तो औज़ार → "Cache साफ़ करें"।']],
@@ -31,5 +42,5 @@ const RULES = [
   [/timeout|timed out|504|502/i, 'सर्वर ने जवाब देने में देर की। सुबह पहली बार सर्वर जागने में आधा मिनट लगता है।', ['एक मिनट रुककर फिर करें।']],
   [/is not a function|undefined|null|Cannot read|not defined|Invalid hook/i, 'यह ऐप के code की गड़बड़ी है, आपकी तरफ़ से कुछ ग़लत नहीं।', ['ऊपर "📋 रिपोर्ट copy करें" दबाकर Claude को भेज दें, वहीं से ठीक होगी।']],
 ];
-const explain = m => { const r = RULES.find(([re]) => re.test(m || '')); return r ? { why: r[1], fix: r[2] } : { why: 'इसका कारण अपने-आप नहीं पहचाना गया।', fix: ['एक बार वही काम दोबारा करके देखें।', 'फिर भी हो तो ऊपर "📋 रिपोर्ट copy करें" दबाकर Claude को भेज दें।'] }; };
+const explain = m => { const r = RULES.find(([re]) => re.test(m || '')); return r ? { known: true, why: r[1], fix: r[2] } : { why: 'इसका कारण अपने-आप नहीं पहचाना गया।', fix: ['एक बार वही काम दोबारा करके देखें।', 'फिर भी हो तो ऊपर "📋 रिपोर्ट copy करें" दबाकर Claude को भेज दें।'] }; };
 module.exports = { note, watch, explain, ErrorLog };
