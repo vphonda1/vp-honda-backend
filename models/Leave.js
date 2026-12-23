@@ -21,10 +21,19 @@ const leaveSchema = new mongoose.Schema({
   sudden:    { type: Boolean, default: false },          // सामान्य कारण, पर एक दिन पहले नहीं बताया
   filledBy:  { type: String, default: '' },              // मालिक ने भरा हो तो
   status:    { type: String, default: 'pending', enum: ['pending', 'manager_ok', 'approved', 'rejected', 'cancelled'], index: true },
-  manager:   { type: step, default: null },
+  manager:   { type: step, default: null },               // ok: true मंज़ूर · false मना · fwd: true = बिना राय आगे भेजी
   owner:     { type: step, default: null },
   pay:       { type: String, default: '', enum: ['', 'paid', 'cut'] },   // मंज़ूर हुई तो उस दिन का वेतन: paid = नहीं कटेगा
   penalty:   { type: Boolean, default: false },          // मंज़ूर होने पर भी जुर्माना रखा (अचानक ली थी)
+  // 🆕 कहाँ, कब पहुँचा — पन्ने पर समय-रेखा इसी से बनती है
+  log:       { type: [Object], default: undefined },     // { k, by, at, note, via }  k: apply|told|seen|remind|ok|fwd|no|back|final_ok|final_no|cancel
+  mgrAt:     { type: Date },                             // मैनेजर के पास कब पहुँचा
+  mgrSeen:   { type: Date },                             // मैनेजर ने कब खोलकर देखा
+  ownAt:     { type: Date },                             // मालिक के पास कब पहुँचा
+  ownSeen:   { type: Date },
+  remindN:   { type: Number, default: 0 },               // अभी जिसके पास है उसे कितनी बार याद दिलाई
+  remindAt:  { type: Date },
+  escalated: { type: Date },                             // मैनेजर ने जवाब नहीं दिया → मालिक को बताया
 }, { timestamps: true });
 leaveSchema.index({ staffId: 1, from: -1 });
 
