@@ -245,9 +245,11 @@ router.post('/sale', wrap(async (req, res, b) => {
 // ════════════════════════════════════════════════════════════════════════════
 const NTH = ['first', 'second', 'third', 'fourth', 'fifth', 'sixth', 'seventh'];
 const doneList = sd => NTH.map((w, i) => ({ n: i + 1, date: sd?.[`${w}ServiceDate`] || '', km: sd?.[`${w}ServiceKm`] || '' })).filter(x => x.date);
-const svcRow = (o, sd) => {
-  const d = doneList(sd), lastN = d.length ? d[d.length - 1].n : 0;
-  const all = [...d, ...(sd?.services || []).filter(s => !s.undone)].filter(x => S.isDay(String(x.date).slice(0, 10))).sort((a, b) => String(a.date).localeCompare(String(b.date)));
+// 🆕 car = वही गाड़ी रिमाइंडर की किताब में: Excel की Record sheet और bill से निकली सर्विस भी गिनो (फ़ॉर्म पर "पहली" और रिमाइंडर में "चौथी" न हो)
+const svcRow = (o, sd, car) => {
+  const d = doneList(sd); for (const [date, n] of car?.vd || []) if (n > 0 && n <= 7 && !d.some(x => x.n === n)) d.push({ n, date, km: car.lastVisit?.date === date ? car.lastVisit.km : '' });
+  d.sort((a, b) => a.n - b.n); const lastN = d.length ? d[d.length - 1].n : 0;
+  const all = [...d, ...(sd?.services || []).filter(s => !s.undone), ...(car?.lastVisit?.date ? [car.lastVisit] : [])].filter(x => S.isDay(String(x.date).slice(0, 10))).sort((a, b) => String(a.date).localeCompare(String(b.date)));
   const l = all[all.length - 1];
   return { ...o, key: sd?.regNo || '', saleDate: o.saleDate || sd?.purchaseDate || '', done: d, next: Math.min(lastN + 1, 8), last: l ? { date: String(l.date).slice(0, 10), km: Number(l.km) || 0 } : null, due: Number(sd?.pendingAmount) > 0 && !sd?.paymentReceivedDate ? Number(sd.pendingAmount) : 0 };
 };
@@ -279,7 +281,8 @@ router.get('/service/find', wrap(async (req, res) => {
   const keys = [...new Set(list.flatMap(o => [o.regNo, S.tail(o.chassisNo) && `TEMP-${S.tail(o.chassisNo)}`]).filter(Boolean))], ids = list.map(o => o.customerId).filter(Boolean);
   const state = M && (keys.length || ids.length) ? await M.find({ $or: [{ regNo: { $in: keys } }, { customerId: { $in: ids } }] }).lean() : [];
   const of = o => state.find(s => o.regNo && S.regKey(s.regNo) === o.regNo) || state.find(s => o.customerId && s.customerId === o.customerId) || state.find(s => S.tail(o.chassisNo) && s.regNo === `TEMP-${S.tail(o.chassisNo)}`);
-  res.json(list.map(o => svcRow(o, of(o))));
+  const { carOf } = require('../utils/reminderData'), cars = await Promise.all(list.map(o => carOf({ customerId: o.customerId, regNo: o.regNo, chassis: o.chassisNo, phone: o.customerId || o.regNo || o.chassisNo ? '' : o.phone })));
+  res.json(list.map((o, i) => svcRow(o, of(o), cars[i])));
 }));
 
 const svcOut = (r, x) => ({ key: r.regNo, id: x.id, name: r.customerName || '', model: r.vehicle || '', regNo: S.realReg(r.regNo) ? r.regNo : '', n: x.n, date: x.date, km: x.km, type: x.type, total: x.total || 0, billNo: x.billNo || '', by: x.by || '', at: x.at });
@@ -368,6 +371,7 @@ router.post('/service', wrap(async (req, res, b) => {
     return { r: r?.toObject ? r.toObject() : r || { ...set }, x, bill, cust: !!cust };
   });
   // 🆕 अगली सर्विस — Reminders पेज वाले ही हिसाब से (120 दिन या KM)
+  if (b.jobId) await require('./jobs').finish(b.jobId, { billId: out.x.billId, billNo: out.x.billNo, total: out.x.total, date, by: by(req) }).catch(e => console.warn('[entry] जॉब कार्ड:', e.message));      // 🆕 🎫 कार्ड पूरा
   const RD = require('../utils/reminderData'); RD.clear();
   const car = await RD.carOf({ regNo: out.r.regNo || reg, chassis, phone }), last = car?.next?.last?.date === date ? car.next : null, nx = last?.date || S.addDays(date, 120);
   res.status(201).json({ ok: true, again: !!out.again, entry: svcOut({ regNo: out.r.regNo || reg, customerName: name, vehicle: model }, out.x), billId: out.x.billId || '', nextDue: nx, nextKm: last?.km || 0, nextN: n + 1 });
@@ -379,7 +383,7 @@ router.post('/service/undo', wrap(async (req, res, b) => {
     const r = M ? await M.findOne({ regNo: key }).lean() : null, x = (r?.services || []).find(s => s.id === id && !s.undone);
     if (!x) throw fail(404, 'यह entry नहीं मिली।');
     if (!isOwner(req) && (x.by !== by(req) || String(x.at).slice(0, 10) < new Date(Date.now() - 864e5).toISOString().slice(0, 10))) throw fail(403, '🔒 दूसरों की या पुरानी entry सिर्फ़ मालिक हटा सकते हैं।');
-    if (x.billId) { await Invoice.deleteMany({ _id: { $in: [x.billId] }, source: 'service-form' }); await revertBills([x.billId]); }      // पार्ट्स stock में वापस
+    if (x.billId) { await Invoice.deleteMany({ _id: { $in: [x.billId] }, source: 'service-form' }); await revertBills([x.billId]); await require('./jobs').reopen(x.billId); }      // पार्ट्स stock में वापस
     const set = { services: r.services.filter(s => s.id !== id) }, f = x.n ? NTH[x.n - 1] : '';
     if (f && r[`${f}ServiceDate`] === x.date) { set[`${f}ServiceDate`] = x.was?.date || ''; set[`${f}ServiceKm`] = x.was?.km || ''; }
     await M.findOneAndUpdate({ regNo: key }, { $set: set }, { new: true });

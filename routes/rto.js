@@ -3,8 +3,9 @@
 // server.js:  app.use('/api/rto', require('./routes/rto'));
 //
 // नियम (मालिक के बताए):
-//   • आधार तारीख़ = Insurance की तारीख़ (Excel "Insu Date"); वह ख़ाली/ग़लत हो
-//     तो बिक्री की तारीख़ (cost_detl)।
+//   • आधार तारीख़ = सिर्फ़ Insurance की तारीख़ (Excel "Insu Date" या ऐप में "🛡️ बीमा हो गया")।
+//   • 🆕 तारीख़ ख़ाली = बीमा अभी हुआ ही नहीं → 'noins': पेनल्टी नहीं गिनी जाती (पहले बिक्री की
+//     तारीख़ से गिनकर ग़लत पेनल्टी दिखती थी)। पहला काम बीमा कराना है, उसी दिन से 7 दिन चलेंगे।
 //   • आख़िरी दिन = आधार + 7 दिन — उसके बाद पेनल्टी शुरू।
 //   • आधार + 3 दिन से रोज़ याद: "अभी 4 / 3 / 2 / 1 दिन बाक़ी", "आज आख़िरी दिन",
 //     फिर "⚠️ X दिन से पेनल्टी"।
@@ -15,7 +16,7 @@ const { isStaff } = require('../utils/apiLock');      // 🆕
 const router = require('express').Router();
 const mongoose = require('mongoose');
 const Rto = require('../models/RtoRecord');
-const { tail, nameKey, regArrived } = require('../utils/saleSync');      // 🆕 बिक्री फ़ॉर्म से जोड़
+const { tail, nameKey, regArrived, insuredOn } = require('../utils/saleSync');      // 🆕 बिक्री फ़ॉर्म से जोड़
 
 const DAY = 86400000;
 const START_AFTER = 3, LIMIT = 7;
@@ -29,17 +30,20 @@ const okDate = (s, today) => isDay(s) && s >= '2024-06-01' && s <= addDays(today
 /** एक रिकॉर्ड की स्थिति */
 function stateOf(r, today = istToday()) {
   const done = !!(r.rtoDate || realReg(r.regNo) || r.doneInApp);
-  const base = okDate(r.insDate, today) ? r.insDate : okDate(r.saleDate, today) ? r.saleDate : '';
-  const out = { done, base, baseFrom: base ? (base === r.insDate ? 'insurance' : 'sale') : '' };
-  if (done || !base) return { ...out, stage: done ? 'done' : 'nodate' };
+  const base = okDate(r.insDate, today) ? r.insDate : '';
+  const out = { done, base, baseFrom: base ? 'insurance' : '' };
+  if (done) return { ...out, stage: 'done' };
+  if (!base) return { ...out, stage: 'noins', sold: okDate(r.saleDate, today) ? dayNum(today) - dayNum(r.saleDate) : null };
   const deadline = addDays(base, LIMIT);
   const left = dayNum(deadline) - dayNum(today);
   const since = dayNum(today) - dayNum(base);
   const stage = since < START_AFTER ? 'wait' : left > 0 ? 'due' : left === 0 ? 'last' : 'penalty';
   return { ...out, deadline, left, since, stage, remindFrom: addDays(base, START_AFTER) };
 }
-const msgOf = (s) => s.stage === 'due' ? `अभी ${s.left} दिन बाक़ी` : s.stage === 'last' ? 'आज आख़िरी दिन!' :
-  s.stage === 'penalty' ? `⚠️ ${-s.left} दिन से पेनल्टी लग रही` : s.stage === 'wait' ? `${s.remindFrom} से याद दिलाएँगे` : '';
+const MON = ['जन', 'फ़र', 'मार्च', 'अप्रै', 'मई', 'जून', 'जुला', 'अग', 'सित', 'अक्टू', 'नव', 'दिस'];
+const RANK = { penalty: 0, last: 1, noins: 2, due: 3, wait: 4, done: 5 };
+const msgOf = (s) => s.stage === 'noins' ? 'बीमा बाक़ी' : s.stage === 'due' ? `अभी ${s.left} दिन बाक़ी` : s.stage === 'last' ? 'आज आख़िरी दिन!' :
+  s.stage === 'penalty' ? `⚠️ ${-s.left} दिन से पेनल्टी लग रही` : s.stage === 'wait' ? `${+s.remindFrom.slice(8)} ${MON[+s.remindFrom.slice(5, 7) - 1]} से याद दिलाएँगे` : '';
 const out = (r, today) => {
   const s = stateOf(r, today);
   return { id: String(r._id), sNo: r.sNo, name: r.name, father: r.father, phone: r.phone, model: r.model, color: r.color,
@@ -51,8 +55,8 @@ const out = (r, today) => {
 async function dueList(limit = 40) {
   const today = istToday();
   const rows = await Rto.find({ rtoDate: { $in: ['', null] }, doneInApp: { $ne: true } }).lean();
-  return rows.map(r => out(r, today)).filter(r => ['due', 'last', 'penalty'].includes(r.stage))
-    .sort((a, b) => a.left - b.left).slice(0, limit);
+  return rows.map(r => out(r, today)).filter(r => ['due', 'last', 'penalty', 'noins'].includes(r.stage))
+    .sort((a, b) => (RANK[a.stage] - RANK[b.stage]) || ((a.left ?? 0) - (b.left ?? 0))).slice(0, limit);
 }
 
 const wrap = fn => (req, res) => fn(req, res).catch(e => { console.error('[rto]', e.message); res.status(500).json({ error: 'सर्वर पर गड़बड़ी — फिर कोशिश करें।' }); });
@@ -68,10 +72,9 @@ router.get('/', wrap(async (req, res) => {
   }
   let list = (await Rto.find(find).lean()).map(r => out(r, today));
   const counts = { total: list.length, pending: list.filter(r => !r.done).length,
-    due: list.filter(r => ['due', 'last'].includes(r.stage)).length, penalty: list.filter(r => r.stage === 'penalty').length };
+    due: list.filter(r => ['due', 'last'].includes(r.stage)).length, penalty: list.filter(r => r.stage === 'penalty').length, noins: list.filter(r => r.stage === 'noins').length };
   if (req.query.status !== 'all') list = list.filter(r => !r.done);
-  const rank = { penalty: 0, last: 1, due: 2, wait: 3, nodate: 4, done: 5 };
-  list.sort((a, b) => (rank[a.stage] - rank[b.stage]) || ((a.left ?? 99) - (b.left ?? 99)) || String(b.base || b.rtoDate).localeCompare(String(a.base || a.rtoDate)));
+  list.sort((a, b) => (RANK[a.stage] - RANK[b.stage]) || ((a.left ?? 99) - (b.left ?? 99)) || String(b.base || b.rtoDate).localeCompare(String(a.base || a.rtoDate)));
   res.json({ today, counts, list: list.slice(0, 500) });
 }));
 
@@ -114,7 +117,7 @@ router.post('/import', wrap(async (req, res) => {
   if (drop.length) await Rto.deleteMany({ _id: { $in: drop } });
   const due = await dueList(500);
   res.json({ ok: true, added: r.upsertedCount || 0, updated: r.matchedCount || 0, total: keys.size,
-    due: due.filter(x => x.stage !== 'penalty').length, penalty: due.filter(x => x.stage === 'penalty').length });
+    due: due.filter(x => ['due', 'last'].includes(x.stage)).length, noins: due.filter(x => x.stage === 'noins').length, penalty: due.filter(x => x.stage === 'penalty').length });
 }));
 
 // POST /:id/done { date, regNo, by, note }  — ✅ RTO हो गया
@@ -129,6 +132,18 @@ router.post('/:id/done', wrap(async (req, res) => {
   if (!r) return res.status(404).json({ error: 'रिकॉर्ड नहीं मिला' });
   // 🆕 गाड़ी नंबर ग्राहक / Vehicle Sales में भी (वहाँ ख़ाली हो तो)
   if (set.regNo) await regArrived({ customerId: r.customerId, chassisNo: r.chassisNo, name: r.name, phone: r.phone, regNo: set.regNo }).catch(e => console.warn('[rto] reg:', e.message));
+  res.json({ ok: true, item: out(r) });
+}));
+// 🆕 POST /:id/insured { date }  — 🛡️ बीमा हो गया: इसी दिन से RTO के 7 दिन. ग्राहक और सर्विस/बीमा की याद में भी
+router.post('/:id/insured', wrap(async (req, res) => {
+  if (!mongoose.isValidObjectId(req.params.id)) return res.status(400).json({ error: 'ग़लत रिकॉर्ड' });
+  const date = String(req.body?.date || istToday()), today = istToday();
+  if (!okDate(date, today) || date > today) return res.status(400).json({ error: 'बीमे की तारीख़ जाँचें — आज या उससे पहले की हो।' });
+  const old = await Rto.findById(req.params.id).lean();
+  if (!old) return res.status(404).json({ error: 'रिकॉर्ड नहीं मिला' });
+  if (isStaff(req) && okDate(old.insDate, today)) return res.status(403).json({ error: '🔒 बीमे की तारीख़ पहले से दर्ज है। बदलना हो तो सिर्फ़ मालिक।' });
+  const r = await Rto.findByIdAndUpdate(req.params.id, { $set: { insDate: date } }, { new: true }).lean();
+  await insuredOn({ customerId: r.customerId, chassisNo: r.chassisNo, name: r.name, phone: r.phone, date, force: !isStaff(req) }).catch(e => console.warn('[rto] बीमा:', e.message));
   res.json({ ok: true, item: out(r) });
 }));
 // गलती से दबा दिया — वापस बाक़ी में
@@ -157,8 +172,7 @@ module.exports.stateOf = stateOf;
 module.exports.pending = async () => {
   const today = istToday();
   const all = await Rto.find().lean();
-  const rank = { penalty: 0, last: 1, due: 2, wait: 3, nodate: 4 };
-  return { has: all.length > 0, rows: all.map(r => out(r, today)).filter(r => !r.done).sort((a, b) => (rank[a.stage] - rank[b.stage]) || ((a.left ?? 99) - (b.left ?? 99))) };
+  return { has: all.length > 0, rows: all.map(r => out(r, today)).filter(r => !r.done).sort((a, b) => (RANK[a.stage] - RANK[b.stage]) || ((a.left ?? 99) - (b.left ?? 99))) };
 };
 /** एक गाड़ी का RTO — chassis / गाड़ी नंबर / मोबाइल से (सहायक के ग्राहक-कार्ड के लिए) */
 module.exports.stateFor = async ({ chassis, regNo, phone }) => {

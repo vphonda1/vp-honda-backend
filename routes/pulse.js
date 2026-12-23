@@ -22,11 +22,11 @@ const WATCH = [
   'servicedatas', 'invoices', 'parts', 'staffs', 'salarypayments',
   'attendances', 'oldbikes', 'visitors', 'reminders', 'pnlmonths',
   'messages', 'vpdocuments', 'pickupdrops', 'appointments',
-  'salaryentities', 'partconsumptions', 'rtorecords', 'customers', 'leaves', 'expenses', 'stockentries', 'servicerecords', 'followups', 'paymenttrackers', 'paymentreceipts', 'vehiclestocks', 'servicecustomers',      // 🆕 इनके बदलने पर भी Dashboard ताज़ा हो
+  'salaryentities', 'partconsumptions', 'rtorecords', 'customers', 'leaves', 'expenses', 'stockentries', 'servicerecords', 'followups', 'paymenttrackers', 'paymentreceipts', 'vehiclestocks', 'servicecustomers', 'workshopjobs',      // 🆕 इनके बदलने पर भी Dashboard ताज़ा हो
 ];
 // किनका "आख़िरी बदलाव" देखना है. 🆕 stock बदला, वेतन दिया, check-out हुआ, RTO हुआ — इनमें गिनती
 // नहीं बदलती, इसलिए पहले Dashboard पुराना आँकड़ा ही दिखाता रहता था.
-const FRESH = ['servicedatas', 'invoices', 'reminders', 'visitors', 'parts', 'attendances', 'salarypayments', 'salaryentities', 'rtorecords', 'pnlmonths', 'leaves', 'expenses', 'stockentries', 'customers', 'followups', 'paymenttrackers', 'staffs', 'oldbikes', 'pickupdrops', 'appointments', 'vehiclestocks'];
+const FRESH = ['servicedatas', 'invoices', 'reminders', 'visitors', 'parts', 'attendances', 'salarypayments', 'salaryentities', 'rtorecords', 'pnlmonths', 'leaves', 'expenses', 'stockentries', 'customers', 'followups', 'workshopjobs', 'appointments', 'paymenttrackers', 'staffs', 'oldbikes', 'pickupdrops', 'appointments', 'vehiclestocks'];
 
 // 🆕 ⚡ अब जवाब याद रहता है और कुछ भी सेव होते ही हटता है (utils/reminderData.js keep). कुछ न बदला हो तो database को छूता ही नहीं.
 // 🆕 सिर्फ़ Dashboard नहीं: ग्राहक, Reminders, Invoice, Customer Hub और Data Manager भी पहले यही पूछते हैं (utils/pollControl.js changedInterval)

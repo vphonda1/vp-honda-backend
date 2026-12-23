@@ -411,7 +411,7 @@ async function buildCard(kind, id, intents, tier) {
     const dl = C.rtoPending(sd);
     const lines = rr ? (rr.done
         ? [['RTO', `हो गया ✅${rr.rtoDate || rr.doneAt ? ` (${fmtD(parseD(rr.rtoDate || rr.doneAt))})` : ''}`], ...(rr.regNo ? [['गाड़ी नंबर', rr.regNo]] : [])]
-        : [['RTO बाक़ी', rr.deadline ? `आख़िरी दिन ${fmtD(parseD(rr.deadline))} — ${rr.msg}` : 'बीमा की तारीख़ दर्ज नहीं']])
+        : [['RTO बाक़ी', rr.deadline ? `आख़िरी दिन ${fmtD(parseD(rr.deadline))} — ${rr.msg}` : 'बीमा अभी नहीं हुआ, इसलिए RTO शुरू नहीं हुआ']])
       : sd?.rtoDoneDate ? [['RTO', `हो गया ✅ (${fmtD(parseD(sd.rtoDoneDate))})`]]
       : dl !== null ? [['RTO बाक़ी', `deadline ${fmtD(dl)} (${dueText(daysFrom(dl))})`]]
       : [['RTO', 'जानकारी दर्ज नहीं']];
@@ -706,6 +706,13 @@ const nearDates = (b) => [
 
 // 🎫 जॉब कार्ड / सर्विस बिल — Invoice
 REPORTS.jobcard = async (req, p) => {
+  // 🆕 "वर्कशॉप में कौन सी गाड़ी खड़ी है / खुले जॉब कार्ड" → routes/jobs.js वाला board
+  if (p.status === 'open') {
+    const d = await require('./jobs').board(), ST = { open: 'आई है', working: 'काम चल रहा', ready: 'तैयार' };
+    return { type: 'jobcard', title: '🎫 वर्कशॉप में खड़ी गाड़ियाँ', say: d.open.length ? `अभी ${d.open.length} गाड़ियाँ वर्कशॉप में हैं: ${d.counts.open} नई, ${d.counts.working} पर काम चल रहा, ${d.counts.ready} तैयार।${d.counts.late ? ` ${d.counts.late} का बताया समय निकल गया।` : ''}` : 'अभी कोई गाड़ी वर्कशॉप में नहीं है।',
+      tiles: [{ label: 'नई आईं', value: d.counts.open, link: '/job-cards' }, { label: 'काम चल रहा', value: d.counts.working }, { label: 'तैयार', value: d.counts.ready }, { label: 'आज पूरी', value: d.counts.today }],
+      ...listOut(d.open.map(j => row({ name: j.name, sub: [`JC-${j.no}`, j.model, j.regNo, j.work.join(', '), j.mechanic && `👨‍🔧 ${j.mechanic}`].filter(Boolean).join(' · '), right: ST[j.status] || '', phone: phone10(j.phone), phoneMasked: maskPhone(j.phone), link: '/job-cards' }))), link: '/job-cards' };
+  }
   const b = C.rangeBounds(p.range || 'today', 'jobcard');
   const q = { invoiceType: { $nin: ['sales', 'vehicle'] } };
   // bill की अपनी तारीख़ से — import आज हुआ हो तो भी पुराना bill अपने महीने में गिने
@@ -722,14 +729,12 @@ REPORTS.jobcard = async (req, p) => {
       right: rs(d.totals?.totalAmount), phone: phone10(d.customerPhone), phoneMasked: maskPhone(d.customerPhone), link: `/invoice/${d._id}`, _d: dt }));
   }
   rows.sort((a, z) => z._d - a._d); rows.forEach(r => delete r._d);
-  const out = {
+  return {
     type: 'jobcard', title: `🎫 ${b.label} जॉब कार्ड / सर्विस बिल`,
     say: `${b.label} ${rows.length} सर्विस बिल बने, कुल ${rs(sum)}।`,
     tiles: [{ label: 'बिल', value: rows.length, link: '/job-cards' }, { label: 'कुल रक़म', value: rs(sum) }],
     ...listOut(rows), link: '/job-cards',
   };
-  if (p.status === 'open') out.note = 'ऐप में जॉब कार्ड "खुला/बंद" या मैकेनिक दर्ज नहीं होता — सिर्फ़ बने हुए बिल दिखते हैं।';
-  return out;
 };
 
 // 🔧 सर्विस ड्यू — ServiceData (Reminders पन्ने वाले नियम)
@@ -741,6 +746,14 @@ async function allServiceData() {
   return SD.find({}).select(SD_FIELDS).lean();
 }
 REPORTS.servicedue = async (req, p) => {
+  // 🆕 "किसने एक भी सर्विस नहीं कराई" / "किसने सबसे ज़्यादा" — Vehicle Sales पेज वाला ही हिसाब
+  if (['never', 'most'].includes(p.status)) {
+    const V = await require('../utils/pageData').vehicles({ role: 'admin' }, 'all'), never = p.status === 'never', l = never ? V.rows.filter(r => r.n === 0 && r.age > 30) : V.rows.filter(r => r.n > 0).sort((a, z) => z.n - a.n), top = l[0];
+    return { type: 'servicedue', title: never ? '🔧 एक भी सर्विस नहीं कराई' : '🔧 किसने कितनी बार सर्विस कराई',
+      say: never ? `${V.svc.known} बिकी गाड़ियों में से ${l.length} ने 30 दिन बीतने पर भी एक बार सर्विस नहीं कराई।` : top ? `सबसे ज़्यादा ${top.name} ने, ${top.n} बार। कुल ${V.svc.came} ग्राहकों ने ${V.svc.visits} सर्विस कराई।` : 'अभी किसी की सर्विस दर्ज नहीं।',
+      tiles: [{ label: 'एक भी नहीं', value: V.svc.never, link: '/veh-dashboard?svc=0' }, ...V.svc.hist.slice(1).map(h => ({ label: h.k === 4 ? '4 या ज़्यादा' : `${h.k} बार`, value: h.n, link: `/veh-dashboard?svc=${h.k}` }))],
+      ...listOut(l.map(r => row({ name: r.name, sub: [r.m, r.reg, r.d && `बिकी ${fmtD(parseD(r.d))}`].filter(Boolean).join(' · '), right: never ? `${r.age} दिन हुए` : `${r.n} बार`, phone: phone10(r.ph), phoneMasked: maskPhone(r.ph), pick: `cust:${r.id}` }))), link: `/veh-dashboard${never ? '?svc=0' : ''}` };
+  }
   const b = C.rangeBounds(p.range || 'week', 'servicedue');
   // 🆕 Reminders पेज की सूची से ही — KM और असली पिछली सर्विस के हिसाब से, गिनती दोनों जगह एक
   const L = await RD.full().catch(() => null);
@@ -815,14 +828,14 @@ REPORTS.rto = async (req, p) => {
   const R = await require('./rto').pending();
   if (R.has) {
     const n = (st) => R.rows.filter(r => st.includes(r.stage)).length;
-    const pen = n(['penalty']), due = n(['due', 'last']);
+    const pen = n(['penalty']), due = n(['due', 'last']), noi = n(['noins']);
     const list = p.status === 'overdue' ? R.rows.filter(r => r.stage === 'penalty') : R.rows;
-    const rows = list.map(r => row({ name: r.name || '—', sub: [r.model, r.color, r.deadline ? `आख़िरी दिन ${fmtD(parseD(r.deadline))}` : 'बीमा की तारीख़ नहीं'].filter(Boolean).join(' · '),
-      right: r.stage === 'penalty' ? `⚠️ ${-r.left} दिन ऊपर` : r.stage === 'last' ? 'आज आख़िरी' : r.stage === 'due' ? `${r.left} दिन बाक़ी` : r.stage === 'wait' ? 'अभी समय है' : '',
+    const rows = list.map(r => row({ name: r.name || '—', sub: [r.model, r.color, r.deadline ? `आख़िरी दिन ${fmtD(parseD(r.deadline))}` : 'बीमा अभी नहीं हुआ'].filter(Boolean).join(' · '),
+      right: r.stage === 'penalty' ? `⚠️ ${-r.left} दिन ऊपर` : r.stage === 'last' ? 'आज आख़िरी' : r.stage === 'due' ? `${r.left} दिन बाक़ी` : r.stage === 'wait' ? 'अभी समय है' : r.stage === 'noins' ? 'बीमा बाक़ी' : '',
       phone: phone10(r.phone), phoneMasked: maskPhone(r.phone), link: '/rto' }));
     return {
       type: 'rto', title: '🚗 RTO बाक़ी',
-      say: `${R.rows.length} गाड़ियों का RTO बाक़ी है — ${pen} पर पेनल्टी लग रही, ${due} के कुछ ही दिन बचे।`,
+      say: `${R.rows.length} गाड़ियों का RTO बाक़ी है — ${pen} पर पेनल्टी लग रही, ${due} के कुछ ही दिन बचे${noi ? `, ${noi} का बीमा ही नहीं हुआ` : ''}।`,
       tiles: [{ label: 'कुल बाक़ी', value: R.rows.length, link: '/rto' }, { label: '⚠️ पेनल्टी', value: pen, link: '/rto' }, { label: 'दिन बचे', value: due, link: '/rto' }],
       note: 'बीमा की तारीख़ + 7 दिन = आख़िरी दिन। RTO हो जाए तो RTO पेज पर "✅ RTO हो गया" दबाएँ।',
       ...listOut(rows), link: '/rto',
@@ -1317,6 +1330,15 @@ function pnlNums(r) {
 }
 REPORTS.profit = async (req, p) => {
   if (req.tier !== 'owner') throw Object.assign(new Error('forbidden'), { code: 403 });
+  // 🆕 "सर्विस में कितना मुनाफ़ा" — Vehicle Sales पेज वाला ही हिसाब
+  if (p.status === 'service') {
+    const t = C.istParts(), last = t.m === 1 ? `${t.y - 1}-12` : `${t.y}-${String(t.m - 1).padStart(2, '0')}`;
+    const V = await require('../utils/pageData').vehicles({ role: 'admin' }, p.range === 'lastmonth' ? last : p.range), x = V.profit;
+    if (!x) return { type: 'profit', title: '💰 सर्विस का मुनाफ़ा', say: 'सर्विस bill अभी दर्ज नहीं।', tiles: [], rows: [], total: 0, link: '/veh-dashboard' };
+    return { type: 'profit', title: `💰 सर्विस का मुनाफ़ा — ${V.range === 'all' ? 'अब तक' : V.label}`, say: `${V.range === 'all' ? 'अब तक' : V.label} ${x.n} सर्विस bill से ${rs(x.pft)} का मुनाफ़ा: ${rs(x.fromGoods)} parts से और ${rs(x.fromWork)} लेबर, धुलाई और consumable से।`,
+      tiles: [{ label: 'bill (GST समेत)', value: rs(x.amt), link: '/veh-dashboard' }, { label: 'GST हटाकर', value: rs(x.tax) }, { label: 'parts की लागत', value: rs(x.cost) }, { label: 'मुनाफ़ा', value: rs(x.pft) }],
+      ...listOut([...x.months].reverse().map(m => row({ name: `${MON[+m.k.slice(5) - 1]} ${m.k.slice(0, 4)}`, sub: `${m.n} bill · ${rs(m.amt)}`, right: rs(m.pft) }))), note: 'मैकेनिक का वेतन, किराया और बिजली इसमें नहीं घटे हैं।', link: '/veh-dashboard' };
+  }
   const rows = (await withPurchases(await PnlMonth.find({ key: { $ne: '_meta' } }).select('m y veh fin cash access rto ins service ew gift accesory rent other parts pft').lean())).filter(r => r.source !== 'app');      // जिस महीने का Excel नहीं आया, सिर्फ़ ऐप की ख़रीद है — उसे घाटा न कहो
       // Dashboard वाला ही हिसाब
   const ord = (r) => r.y * 12 + MON.indexOf(r.m);

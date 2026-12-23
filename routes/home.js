@@ -40,6 +40,13 @@ router.get('/sheet', wrap(async (req, res) => {
   res.json({ rows });
 }));
 
+// 📊 🆕 चार पेजों का तैयार हिसाब (utils/pageData.js): Vehicle Sales, ग्राहक का पन्ना, Calendar, Payments
+const PG = require('../utils/pageData');
+router.get('/vehicles', wrap(async (req, res) => res.json(await PG.vehicles(authOf(req), String(req.query.range || 'all').slice(0, 12)))));
+router.get('/customer/:id', wrap(async (req, res) => { const d = await PG.customer(authOf(req), String(req.params.id)); if (!d) return res.status(404).json({ error: 'यह ग्राहक नहीं मिला।' }); res.json(d); }));
+router.get('/calendar', wrap(async (req, res) => res.json(await PG.calendar(authOf(req), String(req.query.m || '')))));
+router.get('/payments', wrap(async (req, res) => res.json(await PG.payments(authOf(req)))));
+
 router.put('/goal', wrap(async (req, res) => {
   if (authOf(req).role !== 'admin') return res.status(403).json({ error: '🔒 लक्ष्य सिर्फ़ मालिक बदल सकते हैं।' });
   const n = Math.round(Number(req.body?.sales)), amt = Math.round(Number(req.body?.amount) || 0);
