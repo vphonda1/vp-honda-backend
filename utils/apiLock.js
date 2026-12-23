@@ -43,13 +43,25 @@ const OWNER = [
   ['PUT',            /^\/(shop-settings|attendance\/shop\/settings)$/],
   ['PUT|DELETE',     /^\/attendance\/[^/]+$/],
   ['*',              /^\/customers\/(backups|restore)(\/|$)/],
-  ['DELETE',         /^\/(customers|parts)\//],
+  // 🆕 👑 हटाना और पुराना record बदलना — सिर्फ़ मालिक. (स्टाफ़ का रोज़ का काम नीचे STAFF_EDIT में; बटन: frontend utils/owner.js)
+  ['DELETE',         /^\/(?!messages\/|service-data\/[^/]+\/reminder-state\/)/],      // chat में अपना संदेश, रिमाइंडर "वापस चालू" — छूट
+  ['PUT|PATCH',      /^\/(customers|parts|quotations|reminders|rto|servicecustomers|invoices)\/[^/]+$/],
+  ['POST',           /^\/(parts\/(sync|restore|prices)|invoices\/sync|service-data\/sync|rto\/[^/]+\/undo|entry\/service\/undo|entry\/stock\/(undo|count|in-excel))$/],
   ['POST',           /^\/invoices\/(clear|import-excel|duplicates\/)/],
   ['POST',           /^\/service-data\/(records\/import|dedupe)$/],
   ['*',              /^\/(import-vehicle-data|export-customer-data)$/],
   ['POST',           /^\/(price-list|vehicle-stock\/import|vehicle-stock\/challan\/import|rto\/import|push\/cleanup)$/],
   ['PATCH|DELETE',   /^\/vehicle-stock\//],
   ['DELETE',         /^\/price-list\//],
+];
+// 🆕 पुराने record में स्टाफ़ सिर्फ़ इतना बदल सकता है — बाक़ी सब मालिक.  [method, पता, जाँच(body) → ठीक है?]
+const only = (...keys) => b => Object.keys(b).every(k => keys.includes(k));
+const STAFF_EDIT = [
+  ['PATCH', /^\/payment-tracker\/[^/]+$/, only('dueDate')],                                    // रिमाइंडर: "बाद में"
+  ['PUT',   /^\/documents\/[^/]+$/, b => only('fileUrl', 'fileData', 'storageType', 'compressedKB', 'oldFileUrl')(b) && Number(b.compressedKB) > 0],      // भेजते समय बनी छोटी file
+  ['PUT',   /^\/service-data\/[^/]+$/, only('customerName', 'phone', 'vehicle', 'customerId', 'pendingAmount', 'paymentReceivedDate', 'paymentDueDate', 'rtoDoneDate', 'insuranceStartDate', 'insuranceRenewed')],      // पैसा मिला, RTO हुआ, बीमा renew
+  ['POST',  /^\/entry\/sale$/, b => !b._id],
+  ['POST',  /^\/customers\/sync$/, b => b.source !== 'excel'],
 ];
 const hit = (list, method, p) => list.some(([m, re]) => (m === '*' || m.split('|').includes(method)) && re.test(p));
 const methodOf = req => (req.method === 'HEAD' ? 'GET' : req.method);
@@ -114,6 +126,7 @@ function rules(req, res, next) {
   }
   const p = pathOf(req), m = methodOf(req);
   if (hit(OWNER, m, p)) return res.status(403).json({ error: '🔒 यह काम सिर्फ़ मालिक कर सकते हैं।' });
+  if (STAFF_EDIT.some(([x, re, ok]) => x === m && re.test(p) && !ok(req.body && typeof req.body === 'object' ? req.body : {}))) return res.status(403).json({ error: '🔒 पुराना record सिर्फ़ मालिक बदल सकते हैं।' });
   // हाज़िरी सिर्फ़ अपनी
   const att = p.match(/^\/attendance\/today\/(.+)$/);
   if ((att && decodeURIComponent(att[1]) !== me.staffId.toLowerCase())
@@ -144,4 +157,8 @@ async function saveSubAllowed(req, PushSub) {
   return true;
 }
 
-module.exports = { gate, rules, saveSubAllowed, isOff, OPEN, OWNER, live };
+/** 🆕 स्टाफ़ का login? (API_LOCK=off में पहचान नहीं होती → false, सब पहले जैसा) */
+const isStaff = req => !!req.auth && req.auth.role !== 'admin';
+const sameName = (a, b) => !!nm(a) && nm(a) === nm(b);
+
+module.exports = { isStaff, sameName, gate, rules, saveSubAllowed, isOff, OPEN, OWNER, live };

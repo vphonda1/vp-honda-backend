@@ -5,6 +5,7 @@
 // पहले यहाँ दबा हुआ आकार (storageSize) दिखता था, जो असली गिनती से बहुत कम होता है.
 //   used()   कुल MB — Dashboard, Reports (30 मिनट याद; दिन में एक बार आँकड़ा लिख भी लेता है)
 //   list()   किस चीज़ ने कितनी जगह ली — Reports → औज़ार → 💾 जगह (सिर्फ़ बटन दबाने पर)
+//            rows = VP Honda ऐप की सूचियाँ · finRows = फ़ाइनेंस ऐप की (दोनों ऐप के Render में एक ही MONGODB_URI है, इसलिए एक ही database में हैं)
 // कुछ मिटाता नहीं. पुराने दस्तावेज़ Cloudinary पर भेजना: utils/docsCloud.js
 // ════════════════════════════════════════════════════════════════════════════
 const mongoose = require('mongoose');
@@ -61,7 +62,8 @@ async function list() {
   const u = await used().catch(() => null), log = (await box().findOne({ key: 'space' }).catch(() => null))?.log || [];
   const docs = await require('./docsCloud').heavy().catch(() => ({ n: 0, b: 0 }));                    // ☁️ जो दस्तावेज़ पूरे database में हैं और Cloudinary पर जा सकते हैं
   const by = k => l.filter(x => x.app === k).reduce((t, x) => t + x.b, 0);
-  return { limit: LIMIT * MB, total: Math.max(own, u?.all ? u.mb * MB : 0), own, other: u?.all ? Math.max(0, u.mb * MB - own) : 0, vp: by('vp'), fin: by('fin'), rest: by(''), docs, log, rows: l.slice(0, 14), more: { n: Math.max(0, l.length - 14), b: l.slice(14).reduce((t, x) => t + x.b, 0) } };
+  const mine = l.filter(x => x.app !== 'fin'), fin = l.filter(x => x.app === 'fin');
+  return { limit: LIMIT * MB, total: Math.max(own, u?.all ? u.mb * MB : 0), own, other: u?.all ? Math.max(0, u.mb * MB - own) : 0, vp: by('vp'), fin: by('fin'), rest: by(''), docs, log, rows: mine.slice(0, 14), more: { n: Math.max(0, mine.length - 14), b: mine.slice(14).reduce((t, x) => t + x.b, 0) }, finRows: fin.filter(x => x.n).slice(0, 12) };
 }
 
 module.exports = { used, list, LIMIT, VP_HONDA, FINANCE_ERP };

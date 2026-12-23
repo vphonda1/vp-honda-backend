@@ -142,7 +142,7 @@ async function mergeExcel(rows, { beforeWrite } = {}) {
 }
 
 /** ऐप के पेज से आया बदलाव (Vehicle Sales / ग्राहक पेज) — सिर्फ़ जोड़ता/बदलता है, किसी को हटाता नहीं */
-async function upsertFromApp(rows) {
+async function upsertFromApp(rows, { fillOnly = false } = {}) {
   const old = await Customer.find({}).lean();
   const ix = indexOf(old), used = new Set(), ops = [], fresh = [];
   for (const r of rows) {
@@ -153,6 +153,7 @@ async function upsertFromApp(rows) {
     const mine = new Set(Array.isArray(e.appFields) ? e.appFields : []), set = {};
     for (const f of FIELDS) {
       if (body[f] === undefined || val(f, e[f]) === val(f, body[f])) continue;
+      if (fillOnly && !blank(f, e[f])) continue;                                    // 🆕 स्टाफ़: भरा हुआ खाना नहीं बदलता
       set[f] = val(f, body[f]);
       if (blank(f, set[f])) mine.delete(f); else mine.add(f);
     }
