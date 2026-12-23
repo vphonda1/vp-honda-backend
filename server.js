@@ -9,9 +9,15 @@ const paymentReceipts = require('./routes/paymentReceipts');
 require('dotenv').config();
 
 const app = express();
-app.use(cors({ origin:'*', methods:['GET','POST','PUT','PATCH','DELETE','OPTIONS'], allowedHeaders:['Content-Type','Authorization'] }));
+app.use(cors({ origin:'*', methods:['GET','POST','PUT','PATCH','DELETE','OPTIONS'], allowedHeaders:['Content-Type','Authorization'], maxAge: 86400 }));   // 🆕 maxAge: browser हर बार पहले "पूछने" न आए — ऐप तेज़
+// 🆕 🔒 बिना login कोई data नहीं — नियम utils/apiLock.js में
+const lock = require('./utils/apiLock');
+app.use('/api', lock.gate);
 app.use(express.json({ limit:'50mb' }));
 app.use(express.urlencoded({ limit:'50mb', extended:true }));
+app.use('/api', lock.rules);
+// बिना login चलने वाले दो cron पते — कोई बार-बार दबाकर सर्वर न थकाए
+const runOk = () => require('./utils/assistantCore').rateOk('cron', 12, 10 * 60000);
 app.use(express.static(path.join(__dirname, 'public')));
 
 // MongoDB
@@ -85,6 +91,8 @@ app.post('/api/push/save-push-subscription', async (req, res) => {
   try {
     const sub = req.body;
     if (!sub || !sub.endpoint) return res.status(400).json({ error: 'Invalid' });
+    // 🆕 🔒 अनजान फ़ोन न जुड़े — रिमाइंडर में ग्राहकों के नाम/नंबर होते हैं
+    if (!(await lock.saveSubAllowed(req, PushSub))) return res.status(401).json({ error: '🔒 पहले login करें।', needLogin: true });
 
     // 🆕 browser ने पता (endpoint) ख़ुद बदला → पुराने वाले की पहचान नए में ले जाओ
     if (sub.oldEndpoint && sub.oldEndpoint !== sub.endpoint) {
@@ -177,6 +185,7 @@ app.post('/api/push/send-push', async (req, res) => {
 // 🆕 पुराना सार वाला पता (GitHub Action) — अब नया इंजन ही चलाता है. पहले यहाँ अलग और ग़लत
 //    नियम थे (हर बक़ाया = "30 दिन overdue"), और रिमाइंडर होते हुए भी "सब clear" चला जाता था.
 app.post('/api/push/send-reminder-summary', async (req, res) => {
+  if (!runOk()) return res.status(429).json({ error: 'थोड़ी देर बाद' });
   try { res.json(await require('./routes/reminderPush').run({})); }
   catch (err) { res.status(503).json({ error: err.message }); }
 });
@@ -218,6 +227,7 @@ app.post('/api/push/send-to-user', async (req, res) => {
 // ── PUSH HEALTH (diagnosis के लिए — browser में खोलकर देख सकते हैं) ──────────
 app.get('/api/push/health', async (req, res) => {
   try {
+    if (!req.auth && !lock.isOff()) return res.json({ ok: true, db: mongoose.connection.readyState === 1 ? 'connected' : 'disconnected' });   // 🆕 फ़ोन/नाम सिर्फ़ login पर
     const total = await PushSub.countDocuments();
     const recent = await PushSub.find().sort({ savedAt: -1 }).limit(5)
       .select('deviceId userId userName userAgent savedAt').lean();
@@ -239,6 +249,7 @@ app.get('/api/push/health', async (req, res) => {
 });
 
 // ── ALL OTHER ROUTES ───────────────────────────────────────────────────────────
+app.use('/api/auth',             require('./routes/auth'));           // 🆕 🔐 login: username, password, captcha, OTP
 app.use('/api/customers',        require('./routes/customers'));
 app.use('/api/parts',            require('./routes/parts'));
 app.use('/api/invoices',         require('./routes/invoices'));
@@ -263,6 +274,8 @@ app.use('/api/follow-ups',       require('./routes/followups'));
 app.use('/api/attendance',       require('./routes/attendance'));
 app.use('/api/salaries',         require('./routes/salaries'));
 app.use('/api/salary-entities',  require('./routes/salaryEntities'));
+app.use('/api/leaves',           require('./routes/leaves'));         // 🆕 🌴 छुट्टी के आवेदन
+app.use('/api/expenses',         require('./routes/expenses'));       // 🆕 🧾 बिजली, मेंटेनेंस…
 app.use('/api/messages',         require('./routes/messages'));
 app.use('/api/payment-tracker',  paymentTracker);
 app.use('/api/payment-receipts', paymentReceipts);
@@ -279,7 +292,7 @@ app.use('/api/rto',              require('./routes/rto'));            // 🆕 �
 
 // 🆕 🔔 रिमाइंडर का सहारा — Vercel चूके तो यहाँ से; हालत और जाँच भी
 const reminderPush = require('./routes/reminderPush');
-app.use('/api/reminder-push', reminderPush.router);
+app.use('/api/reminder-push', (req, res, next) => (req.auth || req.path !== '/run' || runOk() ? next() : res.status(429).json({ error: 'थोड़ी देर बाद' })), reminderPush.router);
 reminderPush.start();
 
 // ── DB Cleanup (admin only) ───────────────────────────────────────────────
