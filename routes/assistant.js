@@ -1292,6 +1292,19 @@ REPORTS.birthday = async (req, p) => {
 
 // 🧾 महीने के ख़र्च — सैलरी पेज के "🧾 ख़र्च" टैब वाला ही हिसाब (किराया + मद-वार); सिर्फ़ मालिक
 const EXP_LABEL = { electricity: '⚡ बिजली बिल', maintenance: '🔧 मेंटेनेंस', water: '💧 पानी', internet: '📶 इंटरनेट / फ़ोन', repair: '🛠️ मरम्मत', cleaning: '🧹 सफ़ाई', security: '🛡️ चौकीदार / सुरक्षा', tea: '☕ चाय-पानी', stationery: '🖨️ स्टेशनरी / प्रिंट', tax: '🏛️ टैक्स / लाइसेंस', other: '📦 अन्य' };
+// 🆕 🤝 सुराना से हिसाब — /surana पेज का आख़िरी नतीजा
+REPORTS.surana = async () => {
+  const S = (await mongoose.models.SuranaBook?.findOne({ kind: 'state' }).select('sum').lean())?.sum, link = '/surana', owe = v => (v > 0 ? 'आपको देना है' : 'सुराना को देना है');
+  if (!S) return { type: 'surana', title: '🤝 सुराना मिलान', say: 'अभी सुराना का Statement और Ledger नहीं डाला गया है। 🤝 सुराना मिलान पेज पर "file डालें" दबाएँ।', tiles: [], rows: [], total: 0, link };
+  return {
+    type: 'surana', title: '🤝 सुराना से हिसाब',
+    say: `${C.fmtD(C.parseD(S.z))} तक सुराना के Statement से ${rs(Math.abs(S.stmt))} ${owe(S.stmt)}, आपके Ledger से ${rs(Math.abs(S.ledger))}। ${S.n ? `${S.n} गड़बड़ी हैं।` : 'कोई गड़बड़ी नहीं।'}`,
+    tiles: [{ label: 'Statement से', value: rs(Math.abs(S.stmt)), link }, { label: 'Ledger से', value: rs(Math.abs(S.ledger)), link }, { label: 'पैसा नहीं चढ़ा', value: rs(S.notpaid), link: '/surana?tab=bad' }, { label: 'ज़्यादा लगाया', value: rs(S.over), link: '/surana?tab=bad' }],
+    note: S.open ? `Statement में Opening ग़लत लिखा है, इसलिए उनके काग़ज़ पर ${rs(Math.abs(S.written))} ${S.written > 0 ? 'आपको देना' : 'सुराना को देना'} दिखता है।` : '',
+    rows: (S.top || []).map(x => row({ name: x.t, sub: x.why, right: rs(x.v), link: '/surana?tab=bad' })), total: S.n, link: '/surana?tab=bad',
+  };
+};
+
 REPORTS.expense = async (req, p) => {
   const all = p.range === 'all', mk = monthOf(p);
   const link = '/salary-management?tab=exp', label = all ? 'अब तक' : SL.fmtMonth(mk);
@@ -1638,7 +1651,7 @@ router.post('/feedback', limit('feedback', 30, 60 * 1000), wrap(async (req, res)
 // ════════════════════════════════════════════════════════════════════════════
 const GUIDE_KEYS = ['new-sale', 'service-entry', 'parts-entry', 'acc-entry', 'vehicle-stock', 'customers', 'jobcard', 'payment-tracker', 'receipt', 'documents', 'reminders', 'enquiry', 'quotation',
   'price-list', 'attendance', 'incentive-penalty', 'salary', 'pnl', 'chat', 'parts', 'pickup', 'login-pin', 'offline',
-  'sop', 'import-center', 'invoices', 'attendance-dashboard', 'rto', 'salary-slip', 'salary-structure', 'rent', 'notifications', 'my-salary', 'leave', 'expenses', 'birthday', 'meeting'];
+  'sop', 'import-center', 'invoices', 'attendance-dashboard', 'rto', 'salary-slip', 'salary-structure', 'rent', 'notifications', 'my-salary', 'leave', 'expenses', 'birthday', 'meeting', 'surana'];
 
 async function callClaude(system, user) {
   const key = process.env.ANTHROPIC_API_KEY;
