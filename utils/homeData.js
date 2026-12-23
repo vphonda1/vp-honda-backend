@@ -316,8 +316,8 @@ SEC.app = B => {
   const max = (l, f) => l.reduce((m, x) => { const v = f(x); return v && v > m ? v : m; }, ''), T = B.today, sane = d => (d && d <= T ? d : '');
   const vb = B.bills.filter(b => b._t === 'vehicle').length;
   return {
-    counts: [['ग्राहक', B.cust.length, '/customers'], ['गाड़ी के bill', vb, '/invoice-management'], ['पार्ट्स / सर्विस bill', B.bills.length - vb, '/invoice-management'], ['सर्विस वाली गाड़ियाँ', B.remind ? Object.keys(B.remind.map).length : 0, '/customer-hub'],
-      ['सर्विस के record', B.remind?.records || 0, '/customer-hub'], ['Parts की list', B.parts.length, '/parts'], ['माल आया-गया', B.flow.ins.length + B.flow.outs.length, '/parts'], ['रसीदें', B.receipts.length, '/received-payments'], ['इंक्वायरी', B.visitors.length, '/visitors'],
+    counts: [['ग्राहक', B.cust.length, '/customers'], ['गाड़ी के bill', vb, '/invoice-management'], ['पार्ट्स / सर्विस bill', B.bills.length - vb, '/invoice-management'], ['सर्विस वाली गाड़ियाँ', B.remind ? Object.keys(B.remind.map).length : 0, '/veh-dashboard'],
+      ['सर्विस के record', B.remind?.records || 0, '/veh-dashboard'], ['Parts की list', B.parts.length, '/parts'], ['माल आया-गया', B.flow.ins.length + B.flow.outs.length, '/parts'], ['रसीदें', B.receipts.length, '/received-payments'], ['इंक्वायरी', B.visitors.length, '/visitors'],
       ['काग़ज़', B.docs.length, '/documents'], ['स्टाफ़', B.staff.length, '/staff-management'], ['P&L के महीने', B.pnl.length, '/dashboard?open=profit']].map(([l, n, to]) => ({ l, n, to })),
     last: [['बिक्री', max(B.cust, c => sane(iso(c._d))), '/sale-form'], ['सर्विस', max(B.visits, v => sane(iso(v._d))), '/service-form'], ['सर्विस / पार्ट्स bill', max(B.bills, b => (b._t === 'service' ? sane(iso(b._d)) : '')), '/data-import'], ['रसीद', max(B.receipts, r => sane(iso(r._d))), '/received-payments'],
       ['माल की ख़रीद', max(B.flow.ins, x => sane(iso(x._d))), '/parts-form'], ['इंक्वायरी', max(B.visitors, v => sane(iso(v._d))), '/visitors'], ['वेतन / किराया दिया', max(B.pays, p => sane(iso(p._d))), '/salary-management']].map(([l, d, to]) => ({ l, d, to })),

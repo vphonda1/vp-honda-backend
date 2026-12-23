@@ -101,15 +101,29 @@ async function vehicles(auth, range) {
 }
 
 // ── 2) 👤 एक ग्राहक ────────────────────────────────────────────────────────────
+/** 🆕 बाहर की गाड़ियाँ: जो हमारे यहाँ से नहीं बिकीं पर सर्विस पर आती हैं (तीन पुराने पेजों की जगह) */
+async function outside(auth) {
+  const B = await H.base(), me = await H.meOf(auth); if (!me.can('customers') && !me.can('jobcard')) deny();
+  const SC = M('ServiceCustomer'), sc = SC ? await SC.find({}).select('customerName name phone regNo registrationNo chassisNo vehicleModel vehicleName createdAt').lean() : [], used = new Set(), cars = B.remind ? Object.values(B.remind.map).filter(r => !r.ours) : [];
+  const same = r => { const p = phone10(r.phone), n = K.nameOf({ customerName: r.customerName }); return sc.find(s => (regOf(r.regNo) && regOf(s.registrationNo || s.regNo) === regOf(r.regNo)) || (!regOf(s.registrationNo || s.regNo) && p && phone10(s.phone) === p && K.nameOf({ customerName: s.customerName || s.name }) === n)); };
+  const rows = cars.filter(r => r.customerName).map(r => { const s = same(r); if (s) used.add(String(s._id)); return { id: s ? String(s._id) : `car-${r.regNo}`, name: r.customerName, ph: phone10(r.phone), m: r.vehicle || '', reg: regOf(r.regNo), n: n0(r.visitCount), last: r.lastVisit?.date || '', km: n0(r.lastVisit?.km), next: r.next?.date || '' }; });
+  for (const s of sc) if (!used.has(String(s._id)) && (s.customerName || s.name)) rows.push({ id: String(s._id), name: s.customerName || s.name, ph: phone10(s.phone), m: s.vehicleModel || s.vehicleName || '', reg: regOf(s.registrationNo || s.regNo), n: 0, last: '', km: 0, next: '' });
+  const T = today(), ago = addMon(T, -6);
+  return { today: T, rows: rows.sort((a, b) => b.last.localeCompare(a.last)), visits: sum(rows, r => r.n), six: rows.filter(r => r.last >= ago).length };
+}
+const addMon = (d, n) => { const x = new Date(`${d}T00:00:00Z`); x.setUTCMonth(x.getUTCMonth() + n); return x.toISOString().slice(0, 10); };
+
 async function customer(auth, id) {
   const B = await H.base(), me = await H.meOf(auth);
   if (!me.can('customers') && !me.can('jobcard')) deny();
-  if (!mongoose.isValidObjectId(String(id))) return null;
-  let c = await M('Customer').findById(id).lean(), kind = 'sale';
-  if (!c) { c = M('ServiceCustomer') ? await M('ServiceCustomer').findById(id).lean() : null; kind = 'service'; }
+  // "car-MP04AB1234" = ऐसी गाड़ी जिसका ग्राहक-record नहीं, सिर्फ़ सर्विस दर्ज है
+  const carKey = /^car-(.+)$/.exec(String(id))?.[1] || '', only = carKey ? Object.values(B.remind?.map || {}).find(r => r.regNo === carKey) : null;
+  if (!carKey && !mongoose.isValidObjectId(String(id))) return null;
+  let c = carKey ? only && { customerName: only.customerName, phone: only.phone, vehicleModel: only.vehicle, registrationNo: only.regNo } : await M('Customer').findById(id).lean(), kind = carKey ? 'service' : 'sale';
+  if (!c && !carKey) { c = M('ServiceCustomer') ? await M('ServiceCustomer').findById(id).lean() : null; kind = 'service'; }
   if (!c) return null;
   const v = c.linkedVehicle || {}, name = c.customerName || c.name || '', phones = [...new Set((String(c.phone || c.mobileNo || '').match(/[6-9]\d{9}/g) || []))], chassis = c.chassisNo || v.chassisNo || v.frameNo || '', reg0 = regOf(c.registrationNo || c.regNo || v.regNo);
-  const car = await RD.carOf({ customerId: id, regNo: reg0, chassis, phone: kind === 'service' ? phones[0] : '' }), reg = reg0 || regOf(car?.regNo), frame = K.frameKey(chassis), T = today();
+  const car = only || await RD.carOf({ customerId: id, regNo: reg0, chassis, phone: kind === 'service' ? phones[0] : '' }), reg = reg0 || regOf(car?.regNo), frame = K.frameKey(chassis), T = today();
   const rto = kind === 'sale' ? await require('../routes/rto').stateFor({ chassis, regNo: reg, phone: phones[0] }).catch(() => null) : null;
   const nk = K.nameOf({ customerName: name }), mine = b => (frame && K.frameKey(b.frameNo) === frame) || (reg && regOf(b.regNo) === reg) || (!K.frameKey(b.frameNo) && !regOf(b.regNo) && phones.includes(phone10(b.customerPhone)) && K.nameOf(b) === nk);
   const bills = B.bills.filter(mine).sort((a, b) => n0(b._d) - n0(a._d)), svc = bills.filter(b => b._t === 'service').slice(0, 30), money = me.can('jobcard') || me.can('pending');
@@ -117,7 +131,7 @@ async function customer(auth, id) {
   const left = new Set(svc.map(b => String(b._id))), visits = (car?.vd || []).map(([d, n, t]) => {
     const b = svc.filter(x => left.has(String(x._id)) && x._d !== null).map(x => [Math.abs(x._d - parseD(d)) / DAY, x]).filter(x => x[0] <= 7).sort((p, q) => p[0] - q[0])[0]?.[1]; if (b) left.delete(String(b._id));
     const s = (car.services || []).find(x => x.date === d && !x.undone);
-    return { d, n, t: t || b?.serviceType || '', km: 0, note: s?.note || '', by: s?.by || '', work: s?.work || [], ...(b ? { bill: String(b._id), no: b.invoiceNumber, items: items.get(String(b._id)) || [], ...(money ? { amt: r0(b._a) } : {}) } : {}) };
+    return { d, n, t: t || b?.serviceType || '', km: 0, note: s?.note || '', by: s?.by || '', work: s?.work || [], ...(s?.id ? { id: s.id } : {}), ...(b ? { bill: String(b._id), no: b.invoiceNumber, items: items.get(String(b._id)) || [], ...(money ? { amt: r0(b._a) } : {}) } : {}) };
   });
   const NTH = ['first', 'second', 'third', 'fourth', 'fifth', 'sixth', 'seventh'];
   for (const x of visits) { const w = NTH[x.n - 1], s = (car.services || []).find(z => z.date === x.d); x.km = n0(s?.km) || (w && car[`${w}ServiceDate`] === x.d ? n0(car[`${w}ServiceKm`]) : 0) || (car.lastVisit?.date === x.d ? n0(car.lastVisit.km) : 0); }
@@ -139,6 +153,8 @@ async function customer(auth, id) {
   };
 }
 
+/** DOB '1995-05-12' या '12/05/1995' या '12-05-1995' → 'MM-DD' */
+const bday = s => { const t = String(s || ''), a = /^(\d{4})-(\d{2})-(\d{2})/.exec(t), b = a ? null : /^(\d{1,2})[/.-](\d{1,2})[/.-](\d{2,4})$/.exec(t.trim()), m = a ? a[2] : b?.[2], d = a ? a[3] : b?.[1]; return m && d && +m >= 1 && +m <= 12 && +d >= 1 && +d <= 31 && !(a && a[1] === '1970' && m === '01' && d === '01') ? `${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}` : ''; };
 const BOOK = { Service: 'सर्विस', Delivery: 'गाड़ी देनी है', 'Test Drive': 'Test Drive', 'Follow-up': 'बात करनी है', Other: '' };
 // ── 3) 📅 कैलेंडर ──────────────────────────────────────────────────────────────
 async function calendar(auth, month) {
@@ -163,6 +179,10 @@ async function calendar(auth, month) {
     else if (r.source === 'lead' && me.can('enquiry')) put('call', d, { t: r.customerName, s: `call: ${r.vehicle || 'पूछताछ'}`, ph: ph(r.customerPhone), to: '/visitors' });
     else if (r.source === 'manual' && r.type !== 'feedback') { const mine = me.owner || me.tier === 'manager' || [me.id, me.uid, `staff-${me.id}`].includes(String(r.assignedTo)); if (mine) put('task', d, { t: String(r.title || '').replace(/^(📅|📞|👤|📌)\s*/u, ''), s: [r.customerName, r.assignedToName].filter(Boolean).join(' · '), ph: ph(r.customerPhone), to: '/reminders?type=call' }); }
   }
+  // 🎂 जन्मदिन (ग्राहक फ़ॉर्म / Excel की DOB) — पुराने Customer Hub से यहाँ आया
+  if (me.can('customers')) for (const c of await M('Customer').find({ dob: { $nin: ['', null] } }).select('customerName name phone dob').lean()) { const m2 = bday(c.dob); if (m2) put('bday', `${key.slice(0, 4)}-${m2}`, { t: c.customerName || c.name, s: 'जन्मदिन', ph: ph(c.phone), to: `/customer-profile/${c._id}` }); }
+  // 📋 Quotation दी थी, आगे call करनी है
+  const QT = M('Quotation'); if (QT && me.can('enquiry')) for (const q of await QT.find({ followupDate: { $gte: `${key}-01`, $lte: `${key}-31` } }).select('customerName mobile model followupDate').lean()) put('call', q.followupDate, { t: q.customerName, s: `Quotation दी थी: ${q.model || ''}`, ph: ph(q.mobile), to: '/quotation' });
   const A = M('Appointment'), PD = M('PickupDrop'), LV = M('Leave');
   for (const a of A ? await A.find({ date: { $gte: `${key}-01`, $lte: `${key}-31` } }).lean() : []) put('book', a.date, { id: String(a.localId || a._id), t: a.customerName || a.title, s: [a.time, a.customerName ? a.title : '', BOOK[a.type] === a.title ? '' : BOOK[a.type] ?? a.type, a.notes].filter(Boolean).join(' · '), ph: ph(a.customerPhone), done: a.status === 'done' ? 1 : 0, off: a.status === 'cancelled' ? 1 : 0, time: a.time || '' });
   for (const p of PD ? await PD.find({ scheduled: { $gte: `${key}-01`, $lte: `${key}-31T99` } }).select('customerName customerPhone vehicleModel type status scheduled').lean() : []) { const d = parseD(new Date(p.scheduled)); if (d !== null) put('pick', iso(d), { t: p.customerName, s: `${p.type === 'drop' ? 'गाड़ी छोड़नी' : 'गाड़ी लानी'} · ${p.vehicleModel || ''}`, ph: ph(p.customerPhone), done: p.status === 'completed' ? 1 : 0, to: '/pickup-drop' }); }
@@ -203,4 +223,4 @@ async function payments(auth) {
   for (const g of got) { const x = at.get(g.d.slice(0, 7)); if (x) x.v += g.a; modes[g.m] = (modes[g.m] || 0) + g.a; }
   return { today: T, rows, left: sum(live, r => r.left), n: live.length, paid: sum(rows, r => r.paid), closed: rows.length - live.length, age, week: sum(live.filter(r => r.late !== null && r.late <= 0 && r.late >= -7), r => r.left), months, got: { month: at.get(T.slice(0, 7))?.v || 0, year: sum(months, x => x.v) }, modes: Object.entries(modes).map(([l, v]) => ({ l, v: r0(v) })).sort((a, b) => b.v - a.v), last: got.sort((a, b) => b.d.localeCompare(a.d)).slice(0, 8) };
 }
-module.exports = { vehicles, customer, calendar, payments, svcMoney };
+module.exports = { vehicles, outside, customer, calendar, payments, svcMoney };

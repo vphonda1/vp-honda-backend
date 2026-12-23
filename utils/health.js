@@ -132,6 +132,15 @@ async function report() {
     if (!out.some(x => x.a === 'staff')) ok('staff', 'हर स्टाफ़ का पद, ईमेल, वेतन और हाज़िरी ठीक है');
   });
 
+  // 🆕 😴 किन पेजों में बहुत दिन से कुछ नया नहीं — कौन सा पेज रखना है, यह इसी से तय हो
+  await part('पेज', async () => {
+    const at = async (n, f = 'createdAt') => { const X = mongoose.models[n]; if (!X) return null; const d = (await X.find({}).sort({ [f]: -1 }).limit(1).select(f).lean())[0]; return d?.[f] ? Date.parse(d[f]) || 0 : 0; };
+    const L = [['Visitors (इंक्वायरी)', 'Visitor', '/visitors'], ['Quotation', 'Quotation', '/quotation'], ['Pickup-Drop', 'PickupDrop', '/pickup-drop'], ['रसीदें', 'PaymentReceipt', '/received-payments'], ['Team Chat', 'Message', '/chat'], ['दैनिक रिपोर्ट (SOP)', 'SopEntry', '/sop'], ['Documents', 'VpDocument', '/documents']], out = [];
+    for (const [l, n, to] of L) { const t = await at(n); if (t === null) continue; const days = t ? Math.floor((Date.now() - t) / 864e5) : null; if (days === null || days >= 60) out.push({ l, to, days }); }
+    if (out.length) add('app', 3, 'idle', '😴', `${some(out.length, 'पेज', 'पेजों')} में 60 दिन से कुछ नया नहीं`, 'या तो यह काम होता नहीं, या कहीं और लिखा जा रहा है।', ['काम का है तो स्टाफ़ से भरवाएँ।', 'काम का नहीं है तो Claude को पेज का नाम बता दें, वह हटा देगा। data फिर भी सुरक्षित रहेगा।'], { who: out.map(x => `${x.l}: ${x.days === null ? 'कभी नहीं भरा' : `${x.days} दिन पहले`}`) });
+    else ok('app', 'हर पेज पिछले 60 दिन में इस्तेमाल हुआ है');
+  });
+
   await part('सेटिंग्स', async () => {
     const s = B.shop || {}, stamp = await mongoose.models.ShopSettings.findOne({ key: 'stamp' }).select('stamp').lean(), go = sec => ({ to: `/reports?tab=set&open=${sec}`, btn: '⚙️ यहीं भरें' });
     if (!s.shopLat) add('set', 1, 'gps', '📍', 'शोरूम की GPS जगह नहीं भरी', 'बिना इसके फ़ोन से हाज़िरी की दूरी नहीं जाँची जा सकती।', ['शोरूम के दरवाज़े पर खड़े होकर सेटिंग्स → हाज़िरी में "📍 यही जगह लें" दबाएँ।'], go('att')); else ok('set', `हाज़िरी ${s.allowedRadius || 100} मीटर के अंदर लगती है`);
