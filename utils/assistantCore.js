@@ -75,7 +75,7 @@ function tierOf(user) {
 }
 
 const ALL_TYPES = ['summary', 'sales', 'stock', 'jobcard', 'servicedue', 'pending', 'payments', 'insurance',
-  'rto', 'enquiry', 'docs', 'staff', 'salary', 'profit', 'reminders', 'customers', 'parts', 'bills', 'sop', 'leave', 'birthday', 'expense'];      // expense = सिर्फ़ मालिक
+  'rto', 'enquiry', 'docs', 'staff', 'salary', 'profit', 'reminders', 'customers', 'parts', 'bills', 'sop', 'leave', 'birthday', 'expense', 'surana'];      // expense = सिर्फ़ मालिक
 
 /** हर tier को कौन सी रिपोर्ट. salary: owner = सबकी, बाक़ी = सिर्फ़ अपनी */
 const ALLOWED = {

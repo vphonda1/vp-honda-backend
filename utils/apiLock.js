@@ -33,7 +33,7 @@ const OPEN = [
 // ── सिर्फ़ मालिक (पन्नों पर भी ये बटन मालिक को ही दिखते हैं) ─────────────────────
 const W = 'POST|PUT|PATCH|DELETE';
 const OWNER = [
-  ['*',              /^\/(storage|admin|expenses)(\/|$)/],
+  ['*',              /^\/(storage|admin|expenses|surana)(\/|$)/],
   ['PUT',            /^\/(leaves\/rules|invoices\/stamp)$/],
   ['*',              /^\/home\/(health|settings|fix|goal|errors)$/],      // 🆕 🩺 Reports पेज और ⚙️ सेटिंग्स
   [W,                /^\/(staff|salaries|salary-entities|staff-modules|pnl)(\/|$)/],

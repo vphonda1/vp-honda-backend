@@ -45,7 +45,7 @@ async function load() {
   const get = async (name, run, none) => { try { return await run(); } catch (e) { console.error('[home]', name, e.message); miss.push(name); return none; } };
   const list = (model, q, sel, more) => { const X = M(model); if (!X) return []; let c = X.find(q).select(sel); if (more) c = more(c); return c.lean(); };
   const today = SL.istToday();
-  const [cust, bills, parts, flow, receipts, trackers, visitors, staff, att, books, pays, exp, pnl, stock, old, docs, tasks, pick, book, inc, remind, rto, leaves, sop, shop, bank, push, jobs] = await Promise.all([
+  const [cust, bills, parts, flow, receipts, trackers, visitors, staff, att, books, pays, exp, pnl, stock, old, docs, tasks, pick, book, inc, remind, rto, leaves, sop, shop, bank, push, jobs, sura] = await Promise.all([
     get('ग्राहक', () => list('Customer', {}, 'customerName name phone mobileNo vehicleModel vehicleColor color invoiceDate financerName financeCompany price registrationNo chassisNo createdAt'), []),
     get('बिल', () => list('Invoice', {}, 'invoiceNumber invoiceType importedFrom isManualEntry customerName customerPhone vehicle regNo frameNo invoiceDate svcDate serviceType totals.totalAmount createdAt'), []),
     get('Parts', () => list('Part', {}, 'partNo partNumber description partName stock quantity minStock mrp unitPrice est stockSetAt'), []),
@@ -74,6 +74,7 @@ async function load() {
     get('जगह', () => require('./dbSpace').used(), null),
     get('फ़ोन', () => mongoose.connection.db.collection('pushsubscriptions').countDocuments({}), null),
     get('जॉब कार्ड', () => list('WorkshopJob', { status: { $in: ['open', 'working', 'ready'] } }, 'no name model status promise'), []),      // 🆕 🎫
+    get('सुराना मिलान', async () => (await M('SuranaBook')?.findOne({ kind: 'state' }).select('sum').lean())?.sum || null, null),      // 🆕 🤝
   ]);
   const states = await get('Parts की हालत', () => V.states(parts), new Map());
   const brief  = await get('रिमाइंडर', () => RD.brief(6), null);
@@ -92,7 +93,7 @@ async function load() {
   const visits = remind ? Object.values(remind.map).flatMap(r => (r.vd || []).map(([d, n, t]) => ({ _d: parseD(d), n, t }))).filter(v => v._d !== null && v._d <= Date.now()) : [];
   const ord = r => r.y * 12 + MON.indexOf(r.m);
   pnl.sort((a, b) => ord(a) - ord(b));
-  return { at: Date.now(), ms: Date.now() - t0, today, miss, cust, bills, parts, states, flow, receipts, entries, visits, visitors, staff, att, books, pays, exp, pnl, stock, old, docs, tasks, pick, book, inc, remind, brief, rto, leaves, sop, shop, bank, push, jobs, due };
+  return { at: Date.now(), ms: Date.now() - t0, today, miss, sura, cust, bills, parts, states, flow, receipts, entries, visits, visitors, staff, att, books, pays, exp, pnl, stock, old, docs, tasks, pick, book, inc, remind, brief, rto, leaves, sop, shop, bank, push, jobs, due };
 }
 function base() {
   const today = SL.istToday();
@@ -226,7 +227,7 @@ SEC.money = (B, P, me) => {
     last: [...rc].filter(r => r._d !== null).sort((a, b) => b._d - a._d).slice(0, 5).map(r => ({ name: r.customerName || '—', sub: modeOf(r.paymentMethod), d: iso(r._d), amt: r0(r.amount) })),
   };
   if (me.can('bills') || me.can('jobcard')) o.bills = { veh: { n: bills.filter(b => b._t === 'vehicle').length, v: r0(sum(bills.filter(b => b._t === 'vehicle'), b => b._a)) }, svc: { n: bills.filter(b => b._t === 'service').length, v: r0(sum(bills.filter(b => b._t === 'service'), b => b._a)) } };
-  if (me.owner) o.went = went(B, P);
+  if (me.owner) { o.went = went(B, P); if (B.sura) o.sura = B.sura; }      // 🆕 🤝 सुराना से हिसाब
   return o;
 };
 /** 💸 जो पैसा गया — वेतन पेज, ख़र्च पेज और Parts/Accessories की ख़रीद से */
@@ -351,6 +352,7 @@ function alertsOf(B, me, S) {
   if (S.cust?.follow.n) add(2, '📞', `${S.cust.follow.n} इंक्वायरी पर फ़ोन करना है`, S.cust.follow.top.slice(0, 3).map(x => x.name).join(', '), '/visitors', 'cust');
   if (S.work?.tasks?.late) add(2, '📌', `${S.work.tasks.late} काम की तारीख़ निकल गई`, '', '/reminders', 'work');
   if (S.staff?.sop && hr >= '18:30' && S.staff.sop.submitted < S.staff.sop.total) add(2, '📘', `${S.staff.sop.total - S.staff.sop.submitted} की दैनिक रिपोर्ट बाक़ी`, '', '/sop', 'staff');
+  if (me.owner && B.sura?.n) add(2, '🤝', `सुराना के Statement में ${B.sura.n} गड़बड़ी`, `${rupee(Math.abs(B.sura.diff))} का फ़र्क़${B.sura.open ? ', Opening भी ग़लत' : ''}`, '/surana?tab=bad', 'money');      // 🆕
   if (me.owner && B.push === 0) add(2, '📲', 'रिमाइंडर किसी फ़ोन पर नहीं जा रहे', 'रिमाइंडर पेज पर 🔔 चालू करें', '/reminders', 'app');
   if (S.sales?.stock?.aged) add(3, '🏍️', `${S.sales.stock.aged} नई ${S.sales.stock.aged === 1 ? 'गाड़ी' : 'गाड़ियाँ'} 60 दिन से ज़्यादा पुरानी`, 'पहले इन्हें बेचें', '/vehicle-stock', 'sales');
   if (me.owner && S.profit && !S.profit.none) {

@@ -114,6 +114,10 @@ async function report() {
   });
 
   await part('पैसा', async () => {
+    if (B.sura) { const S = B.sura, go = { to: '/surana?tab=bad', btn: '🤝 सुराना मिलान खोलें' }, old = age(S.z);      // 🆕 🤝
+      if (S.open) add('money', 1, 'suraopen', '📊', 'सुराना के Statement में Opening Balance ग़लत है', `पिछले साल के Closing से ${C.rs(S.openDiff)} का फ़र्क़ है।`, ['"सुराना को भेजें" से संदेश भेजकर नया Statement मँगाएँ।'], go);
+      if (S.n - S.open > 0) add('money', 2, 'sura', '🤝', `सुराना के Statement और आपके Ledger में ${some(S.n - S.open, 'entry', 'entries')} अलग`, `कुल फ़र्क़ ${C.rs(Math.abs(S.diff))}।`, ['हर entry दबाकर देखें कि ग़लती किसकी है।', 'सुराना वाली उन्हें भेजें, अपनी Excel में ठीक करें।'], { ...go, who: S.top.map(x => x.t).slice(0, 5) }); else if (!S.open) ok('money', 'सुराना का Statement और आपका Ledger बराबर हैं');
+      if (old > 40) add('money', 3, 'suraold', '📅', `सुराना का Statement ${old} दिन पुराना है`, `${C.fmtD(C.parseD(S.z))} तक का ही है।`, ['सुराना से नया Statement मँगाकर "file डालें" से चढ़ाएँ।'], { to: '/surana', btn: '🤝 खोलें' }); }
     const p = B.brief?.payment, tr = await (mongoose.models.PaymentTracker.find({ status: 'active' }).select('customerName type dueDate startDate pendingAmount entries.amount emiAmount totalEmis').lean()), nod = tr.filter(t => t.type !== 'emi' && !t.dueDate && C.trackerDue(t).remaining > 0);
     if (p?.overdue) add('money', 1, 'overdue', '💳', `${some(p.overdue, 'ग्राहक', 'ग्राहकों')} के पैसे की तारीख़ निकल गई`, `कुल बाक़ी ${C.rs(B.due.total)} है।`, ['रिमाइंडर पेज से WhatsApp या फ़ोन करें।', 'नई तारीख़ दें तो वहीं बदलें, पैसा आए तो दर्ज करें।'], { to: '/reminders?type=payment', btn: 'सूची खोलें', who: names([...p.late, ...p.top.filter(x => x.left < 0)].filter((x, i, a) => a.findIndex(y => y.id === x.id) === i), x => x.name) }); else ok('money', 'किसी के पैसे की तारीख़ नहीं निकली');
     if (nod.length) add('money', 3, 'nodue', '📆', `${some(nod.length, 'बाक़ी पैसे में', 'बाक़ी पैसों में')} देने की तारीख़ नहीं`, 'तारीख़ के बिना ऐप याद नहीं दिला सकता।', ['Payments पेज पर नाम खोलकर तारीख़ भरें।'], { to: '/payments', btn: 'Payments खोलें', who: names(nod, t => t.customerName) });
