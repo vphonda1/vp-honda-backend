@@ -14,6 +14,7 @@ const partSchema = new mongoose.Schema({
   category: { type: String, default: '' },
   unitPrice: { type: Number, default: 0 },
   mrp: { type: Number, default: 0 },
+  priceAt: { type: String },       // 🆕 यह दाम किस तारीख़ का है — इससे पुरानी ख़रीद/bill इसे नहीं बदलती
   salePrice: { type: Number, default: 0 },
   stock: { type: Number, default: 0 },
   quantity: { type: Number, default: 0 },
