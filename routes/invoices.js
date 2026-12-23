@@ -379,12 +379,28 @@ router.post('/import-excel', async (req, res) => {
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
+// 🔏 गाड़ी के Tax Invoice की मुहर + हस्ताक्षर (फ़ोटो). मालिक ही बदल सकते हैं (utils/apiLock.js). code में नहीं — repo public है
+const Shop = require('../models/ShopSettings');
+let stampMemo = null;                                                         // बार-बार database न पूछें
+const stampOf = async () => { if (stampMemo === null) stampMemo = (await Shop.findOne({ key: 'stamp' }).select('stamp').lean())?.stamp || ''; return stampMemo; };
+router.get('/stamp', async (_req, res) => { try { res.json({ stamp: await stampOf() }); } catch (err) { res.status(500).json({ error: err.message }); } });
+router.put('/stamp', async (req, res) => {
+  try {
+    const s = String(req.body?.stamp || '');
+    if (s && !/^data:image\/(png|jpeg);base64,[A-Za-z0-9+/=]+$/.test(s)) return res.status(400).json({ error: 'सिर्फ़ फ़ोटो (JPG / PNG) डालें।' });
+    if (s.length > 300000) return res.status(400).json({ error: 'फ़ोटो बहुत बड़ी है — छोटी करके डालें।' });
+    await Shop.updateOne({ key: 'stamp' }, { $set: { key: 'stamp', stamp: s } }, { upsert: true });
+    stampMemo = s; res.json({ ok: true, on: !!s });
+  } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
 router.get('/:id', async (req, res) => {
   try {
     const inv = await findBill(req.params.id, req.query.type);
     if (!inv) return res.status(404).json({ error: 'Not found' });
     const o = inv.toObject ? inv.toObject() : inv;
-    res.json({ ...o, party: await partyOf(o).catch(() => null) });        // 🆕 Tax Invoice के लिए पता, पिता का नाम, आधार, रंग…
+    const stamp = K.typeOf(o) === 'vehicle' ? await stampOf().catch(() => '') : '';
+    res.json({ ...o, party: await partyOf(o).catch(() => null), ...(stamp ? { stamp } : {}) });        // 🆕 Tax Invoice के लिए पता, पिता का नाम, आधार, रंग…
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
@@ -392,7 +408,7 @@ router.post('/', async (req, res) => {
   try {
     const out = await serial(async () => {
       const body = { ...req.body };
-      delete body._id; delete body.party;
+      delete body._id; delete body.party; delete body.stamp;
       if (!body.invoiceNumber) return { doc: await Invoice.create(body) };
       body.invoiceNumber = String(body.invoiceNumber).trim();
       body.invoiceType = K.typeOf(body);
@@ -431,7 +447,7 @@ router.put('/:id', async (req, res) => {
       if (!old) return { code: 404, error: 'Not found' };
       const o = old.toObject ? old.toObject() : old;
       const body = { ...req.body };
-      for (const f of ['_id', '__v', 'createdAt', 'updatedAt', 'invKey', 'party']) delete body[f];
+      for (const f of ['_id', '__v', 'createdAt', 'updatedAt', 'invKey', 'party', 'stamp']) delete body[f];
       const next = { ...o, ...body };
       body.invoiceType = K.typeOf(next);
       body.invKey = K.invKeyOf({ ...next, invoiceType: body.invoiceType });

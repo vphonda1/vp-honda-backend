@@ -367,8 +367,10 @@ router.post('/service', wrap(async (req, res, b) => {
     if (due) await S.linkDue({ source: 'service-form', ref: formId, sdKey: key, amount: due, dueDate: b.dueDate, name, phone, model, reg, chassis, notes: `सर्विस ${date}${bill ? ` · bill ${bill.invoiceNumber}` : ''} का बाक़ी` });
     return { r: r?.toObject ? r.toObject() : r || { ...set }, x, bill, cust: !!cust };
   });
-  const nx = S.addDays(date, 120);
-  res.status(201).json({ ok: true, again: !!out.again, entry: svcOut({ regNo: out.r.regNo || reg, customerName: name, vehicle: model }, out.x), billId: out.x.billId || '', nextDue: n < 7 ? nx : '', nextN: n + 1 });
+  // 🆕 अगली सर्विस — Reminders पेज वाले ही हिसाब से (120 दिन या KM)
+  const RD = require('../utils/reminderData'); RD.clear();
+  const car = await RD.carOf({ regNo: out.r.regNo || reg, chassis, phone }), last = car?.next?.last?.date === date ? car.next : null, nx = last?.date || S.addDays(date, 120);
+  res.status(201).json({ ok: true, again: !!out.again, entry: svcOut({ regNo: out.r.regNo || reg, customerName: name, vehicle: model }, out.x), billId: out.x.billId || '', nextDue: nx, nextKm: last?.km || 0, nextN: n + 1 });
 }));
 
 router.post('/service/undo', wrap(async (req, res, b) => {

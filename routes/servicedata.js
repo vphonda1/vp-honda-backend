@@ -143,7 +143,10 @@ function planMerge(docs) {
 }
 
 // GET all service records
+// 🆕 हर गाड़ी की एक ही पंक्ति, और उसमें bill / Excel की Record sheet / बिक्री से निकली सर्विस, KM और तारीख़ें भरी हुई (utils/reminderData.js).
+//    ग्राहक पेज, Dashboard, Reports, सर्विस प्रोफ़ाइल — सब यहीं से पढ़ते हैं, इसलिए सब जगह एक जैसा दिखता है. ?raw=1 = database में जैसा पड़ा है
 router.get('/', async (req, res) => {
+  if (!req.query.raw) { try { return res.json(await require('../utils/reminderData').rows()); } catch (e) { console.warn('[service-data] किताब नहीं बनी:', e.message); } }
   try { res.json(await ServiceData.find().lean()); }
   catch(err) { res.status(500).json({ error: err.message }); }
 });
@@ -155,7 +158,7 @@ router.post('/sync', async (req, res) => {
     const ops = Object.entries(data).map(([regNo, val]) => ({
       updateOne: {
         filter: { regNo },
-        update: { $set: { ...val, regNo } },
+        update: { $set: { ...clean(val), regNo } },
         upsert: true,
       }
     }));
@@ -164,16 +167,66 @@ router.post('/sync', async (req, res) => {
   } catch(err) { res.status(400).json({ error: err.message }); }
 });
 
+// 🆕 एक ही ग्राहक/गाड़ी (ग्राहक का सर्विस पन्ना) ?customerId=&regNo=&chassis=&phone=
+router.get('/of', async (req, res) => {
+  try { const R = require('../utils/reminderData'), c = await R.carOf(req.query); res.json(c ? R.rowOf(c) : {}); } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
+// 📗 Excel की Record sheet → POST { rows:[{ inv, date, name, phone, regNo, vehicle, km, n, type, dealer }], first, last }
+//    पूरी सूची Excel जैसी ही रहे: नई/बदली पंक्ति सेव, जो Excel से हट गई वह हटे
+router.post('/records/import', async (req, res) => {
+  try {
+    const M = require('../models/ServiceRecord'), rows = Array.isArray(req.body?.rows) ? req.body.rows.slice(0, 20000) : [], t = (v, n) => String(v ?? '').trim().slice(0, n);
+    const seen = new Map();
+    for (const r of rows) {
+      const date = t(r.date, 10), name = t(r.name, 80), phone = (String(r.phone ?? '').match(/[6-9]\d{9}/) || [''])[0], regNo = t(r.regNo, 20).toUpperCase().replace(/[\s-]/g, '');
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !name) continue;
+      let key = `${date}|${regNo || phone || name.toUpperCase()}`; while (seen.has(key)) key += '+';
+      seen.set(key, { key, inv: t(r.inv, 20), date, name, phone, regNo, vehicle: t(r.vehicle, 60), km: Math.max(0, Math.min(500000, Math.round(Number(r.km) || 0))), n: Math.max(0, Math.min(20, Math.round(Number(r.n) || 0))), type: t(r.type, 20).toUpperCase(), dealer: t(r.dealer, 40) });
+    }
+    if (!seen.size) return res.status(400).json({ error: 'Record sheet में कोई सर्विस नहीं मिली' });
+    const old = new Map((await M.find({}).lean()).map(d => [d.key, d]));
+    if (old.size > 50 && seen.size < old.size * 0.5 && !req.body.force) return res.status(409).json({ error: `Excel में सिर्फ़ ${seen.size} सर्विस हैं, ऐप में ${old.size} — अधूरी file तो नहीं?` });
+    const F = ['inv', 'date', 'name', 'phone', 'regNo', 'vehicle', 'km', 'n', 'type', 'dealer'], ops = []; let added = 0, changed = 0;
+    for (const [key, d] of seen) { const o = old.get(key); if (!o) added++; else if (F.some(f => String(o[f] ?? '') !== String(d[f]))) changed++; else continue; ops.push({ updateOne: { filter: { key }, update: { $set: d }, upsert: true } }); }
+    for (let i = 0; i < ops.length; i += 500) await M.bulkWrite(ops.slice(i, i + 500), { ordered: false });
+    const gone = [...old.keys()].filter(k => !seen.has(k)); if (gone.length) await M.deleteMany({ key: { $in: gone } });
+    res.json({ ok: true, total: seen.size, added, changed, removed: gone.length });
+  } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
+// ये खाने हिसाब से निकलते हैं (या अलग रास्ते से बदलते हैं) — किसी पेज से वापस आएँ तो सेव न हों
+const MADE = ['_id', '__v', 'services', 'reminderState', 'lastVisit', 'visitCount', 'nextServiceDate', 'nextServiceNo', 'nextServiceKm', 'createdAt', 'updatedAt'];
+const clean = b => { const o = { ...b }; for (const k of MADE) delete o[k]; return o; };
+
 // PUT upsert single record (when service is marked done)
 router.put('/:regNo', async (req, res) => {
   try {
     const doc = await ServiceData.findOneAndUpdate(
       { regNo: req.params.regNo },
-      { $set: { ...req.body, regNo: req.params.regNo } },
+      { $set: { ...clean(req.body), regNo: req.params.regNo } },
       { upsert: true, new: true }
     );
     res.json(doc);
   } catch(err) { res.status(400).json({ error: err.message }); }
+});
+
+// 🆕 ✅ सर्विस हो गई (Reminders पेज) → { date, km, n, note, who } — सर्विस फ़ॉर्म जैसी ही entry, बिना bill के
+const NTH = ['first', 'second', 'third', 'fourth', 'fifth', 'sixth', 'seventh'];
+router.post('/:regNo/visit', async (req, res) => {
+  try {
+    const b = req.body || {}, key = req.params.regNo, date = String(b.date || ''), km = Math.max(0, Math.min(500000, Math.round(Number(b.km) || 0))), n = Math.max(0, Math.min(20, Math.round(Number(b.n) || 0)));
+    const today = new Date(Date.now() + 330 * 60000).toISOString().slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || date > today) return res.status(400).json({ error: 'सर्विस की तारीख़ जाँचें।' });
+    const had = await ServiceData.findOne({ regNo: key }).lean(), f = NTH[n - 1] || '', set = { regNo: key }, who = req.auth?.name || req.user?.name || '';
+    for (const k of ['customerName', 'phone', 'vehicle', 'customerId']) if (b.who?.[k] && !had?.[k]) set[k] = String(b.who[k]).slice(0, 80);
+    const id = `r${Date.now().toString(36)}`, was = f ? { date: had?.[`${f}ServiceDate`] || '', km: had?.[`${f}ServiceKm`] || '' } : null;
+    if (f) { set[`${f}ServiceDate`] = date; set[`${f}ServiceKm`] = km ? String(km) : ''; }
+    if (b.note) set.lastRemarks = String(b.note).slice(0, 300);
+    set.services = [...(had?.services || []), { id, n, date, km, type: '', work: [], note: String(b.note || '').slice(0, 300), total: 0, billNo: '', by: who, at: new Date().toISOString(), was }].slice(-60);
+    await ServiceData.findOneAndUpdate({ regNo: key }, { $set: set }, { upsert: true, new: true });
+    res.json({ ok: true, id });
+  } catch (err) { res.status(400).json({ error: err.message }); }
 });
 
 // DELETE single record by regNo or customerId (called by DiagnosticPage Auto-Fix)
@@ -196,11 +249,12 @@ router.delete('/:key', async (req, res) => {
 // body: { rid: "svc-2nd-MP04XX1234", closedAt: "...", snoozeUntil: "...", reason: "..." }
 router.patch('/:regNo/reminder-state', async (req, res) => {
   try {
-    const { rid, ...state } = req.body || {};
+    const { rid, who, ...state } = req.body || {};
     if (!rid) return res.status(400).json({ error: 'rid required' });
+    const own = {}; for (const f of ['customerName', 'phone', 'vehicle', 'customerId']) if (who?.[f]) own[f] = String(who[f]).slice(0, 80);      // 🆕 record पहली बार बने तो किसका है, यह भी लिखा रहे
     const doc = await ServiceData.findOneAndUpdate(
       { regNo: req.params.regNo },
-      { $set: { [`reminderState.${rid}`]: { ...state, updatedAt: new Date() }, regNo: req.params.regNo } },
+      { $set: { [`reminderState.${rid}`]: { ...state, updatedAt: new Date() }, regNo: req.params.regNo }, ...(Object.keys(own).length ? { $setOnInsert: own } : {}) },
       { upsert: true, new: true }
     );
     res.json({ ok: true, regNo: req.params.regNo, rid, reminderState: doc.reminderState });

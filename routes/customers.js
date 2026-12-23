@@ -105,6 +105,16 @@ router.get('/backups', async (req, res) => {
 });
 
 // किसी backup से वापस लाएँ:   POST /api/customers/restore/<id>   (वापस लाने से पहले मौजूदा का भी backup बनता है)
+// 🆕 एक ग्राहक — ग्राहक का पन्ना यही माँगता था पर यह रास्ता था ही नहीं; जिस फ़ोन में ग्राहक पेज कभी न खुला हो वहाँ "नहीं मिला" आता था
+router.get('/:id', async (req, res) => {
+  try {
+    if (!/^[0-9a-f]{24}$/i.test(req.params.id)) return res.status(404).json({ error: 'ग्राहक नहीं मिला' });
+    const c = await Customer.findById(req.params.id).select(HIDE).lean();
+    if (!c) return res.status(404).json({ error: 'ग्राहक नहीं मिला' });
+    res.json({ ...c, name: c.name || c.customerName || '', linkedVehicle: { name: c.vehicleModel || '', model: c.variant || '', color: c.vehicleColor || c.color || '', regNo: c.registrationNo || '', chassisNo: c.chassisNo || '', engineNo: c.engineNo || '', keyNo: c.keyNo || '', purchaseDate: c.invoiceDate || '', ...(c.linkedVehicle || {}) } });
+  } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
 router.post('/restore/:id', async (req, res) => {
   try {
     const b = await backupCol().findOne({ _id: new mongoose.Types.ObjectId(req.params.id) });

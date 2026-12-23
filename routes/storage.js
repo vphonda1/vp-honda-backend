@@ -26,7 +26,7 @@ const VP_HONDA = new Set([
   'paymenttrackers','staffincentives','staffpenalties','vpdocuments','reminders',
   'visitors','pickupdrops','appointments','paymenttxns','servicecustomers',
   'newcustomers','genericdatas','parttransactions','penalties','penaltytrackers',
-  'otpverifications',
+  'otpverifications','servicerecords','rtorecords','leaves','expenses','stockentries','reminderpushes','reminderruns',
 ]);
 const FINANCE_ERP = new Set([
   'applications','emischedules','loans','cibillogs','cibilreports','repossessions',

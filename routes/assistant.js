@@ -291,6 +291,10 @@ async function buildCard(kind, id, intents, tier) {
     cust = await Customer.findOne({ $or: or }).select(CUST_FIELDS).lean();
   }
 
+  // 📒 bill, Excel की Record sheet और बिक्री से बना इसी गाड़ी का पन्ना
+  const car = await RD.carOf({ customerId: cust?._id, regNo: reg, chassis: cust?.chassisNo, phone: ph10 });
+  if (car) sd = { ...(sd || {}), ...car };
+
   const parts = C.CARD_PARTS[tier] || [];
   let want = intents.filter(i => parts.includes(i));
   const asked = intents.length > 0;
@@ -358,10 +362,20 @@ async function buildCard(kind, id, intents, tier) {
   // 🔧 सर्विस
   if (want.includes('service')) {
     const lines = [];
-    const ns = C.nextService(sd);
-    if (ns) lines.push(['अगली सर्विस', `${ns.label} · ${fmtD(ns.due)} (${dueText(ns.dr)})`]);
-    const ls = C.lastServiceDate(sd);
-    if (ls !== null) lines.push(['पिछली सर्विस', fmtD(ls)]);
+    const nx = car?.next, kmT = v => `${Number(v).toLocaleString('en-IN')} KM`, nthT = n => (n ? `${n}${['st', 'nd', 'rd'][n - 1] || 'th'} ` : '');
+    if (nx) {
+      lines.push(['अगली सर्विस', `${nthT(nx.n)}· ${fmtD(parseD(nx.date))}${nx.km ? ` या ${kmT(nx.km)}` : ''} (${dueText(daysFrom(parseD(nx.date)))})`]);
+      if (nx.last) lines.push(['पिछली सर्विस', `${nthT(nx.last.n)}· ${fmtD(parseD(nx.last.date))}${nx.last.km ? ` · ${kmT(nx.last.km)}` : ''}`]);
+      const past = ['first', 'second', 'third', 'fourth', 'fifth', 'sixth', 'seventh'].map((w, i) => (car[`${w}ServiceDate`] ? `${nthT(i + 1)}${fmtD(parseD(car[`${w}ServiceDate`]))}${car[`${w}ServiceKm`] ? ` (${kmT(car[`${w}ServiceKm`])})` : ''}` : '')).filter(Boolean);
+      if (past.length > 1) lines.push(['अब तक की सर्विस', past.join(' · ')]);
+      if (nx.kmNow > (nx.last?.km || 0)) lines.push(['अभी अंदाज़न', kmT(nx.kmNow)]);
+      if (nx.kit?.length) lines.push(['लगेंगे', nx.kit.slice(0, 5).map(x => x.name).join(', ')]);
+    } else {
+      const ns = C.nextService(sd);
+      if (ns) lines.push(['अगली सर्विस', `${ns.label} · ${fmtD(ns.due)} (${dueText(ns.dr)})`]);
+      const ls = C.lastServiceDate(sd);
+      if (ls !== null) lines.push(['पिछली सर्विस', fmtD(ls)]);
+    }
     const invQ = regKey(reg).length >= 6 ? { regNo: regRegex(reg) } : (ph10 ? { customerPhone: new RegExp(ph10 + '$') } : null);
     if (invQ) {
       // सिर्फ़ पार्ट्स / सर्विस bill — पहले यहाँ गाड़ी का bill भी आ जाता था
@@ -717,13 +731,29 @@ REPORTS.jobcard = async (req, p) => {
 };
 
 // 🔧 सर्विस ड्यू — ServiceData (Reminders पन्ने वाले नियम)
+const RD = require('../utils/reminderData');                                        // 🆕 📒 Reminders पेज वाला ही हिसाब
 async function allServiceData() {
+  try { return await RD.rows(); } catch { /* server अभी जागा है — नीचे सीधे database से */ }
   const SD = ServiceData();
   if (!SD) return [];
   return SD.find({}).select(SD_FIELDS).lean();
 }
 REPORTS.servicedue = async (req, p) => {
   const b = C.rangeBounds(p.range || 'week', 'servicedue');
+  // 🆕 Reminders पेज की सूची से ही — KM और असली पिछली सर्विस के हिसाब से, गिनती दोनों जगह एक
+  const L = await RD.full().catch(() => null);
+  if (L) {
+    const list = L.reminders.filter(r => r.type === 'service' && r.source === 'auto' && !r.closed && !r.snoozed && !r.lapsed && (p.status === 'overdue' ? r.daysRemaining < 0 : C.inRange(+r.dueDate, b))).sort((a, z) => a.daysRemaining - z.daysRemaining);
+    const rows = list.map(r => row({ name: r.customerName || '—', sub: [r.vehicle, /^[A-Z]{2}\d/.test(r.regNo) ? r.regNo : '', `${r.serviceType || 'अगली'} सर्विस`, r.dueKm ? `${Number(r.dueKm).toLocaleString('en-IN')} KM` : ''].filter(Boolean).join(' · '),
+      right: `${fmtD(+r.dueDate)} · ${dueText(r.daysRemaining)}`, phone: phone10(r.customerPhone), phoneMasked: maskPhone(r.customerPhone), pick: mongoose.isValidObjectId(r.customerId) ? `cust:${r.customerId}` : null }));
+    const need = L.need.parts.filter(x => x.short > 0), name = p.status === 'overdue' ? 'निकल चुकी' : b.label;
+    return {
+      type: 'servicedue', title: `🔧 सर्विस ड्यू — ${name}`,
+      say: `${name} ${rows.length} गाड़ियों की सर्विस ड्यू है।${need.length ? ` आने वाली सर्विस में ये parts कम पड़ेंगे: ${need.slice(0, 4).map(x => `${x.name} (${x.short})`).join(', ')}।` : ''}`,
+      tiles: [{ label: 'सर्विस ड्यू', value: rows.length, link: '/reminders?type=service' }, { label: 'मुफ़्त सर्विस', value: list.filter(r => r.kind === 'FREE').length }, { label: '🔩 कम पड़ेंगे', value: need.length, link: '/reminders?type=parts' }],
+      note: 'पिछली सर्विस के 120 दिन बाद या 5,000 KM और चलने पर, जो पहले आए।', ...listOut(rows), link: '/reminders?type=service',
+    };
+  }
   const sds = await allServiceData();
   const rows = [];
   let overdue = 0;
@@ -749,6 +779,15 @@ REPORTS.servicedue = async (req, p) => {
 // 🛡️ बीमा ख़त्म — ServiceData
 REPORTS.insurance = async (req, p) => {
   const b = C.rangeBounds(p.range || 'month', 'insurance');
+  const L = await RD.full().catch(() => null);
+  if (L) {
+    const rows = L.reminders.filter(r => r.type === 'insurance-renewal' && !r.closed && !r.snoozed && (p.status === 'overdue' ? r.daysRemaining < 0 : C.inRange(+r.dueDate, b))).sort((a, z) => a.daysRemaining - z.daysRemaining)
+      .map(r => row({ name: r.customerName || '—', sub: [r.vehicle, /^[A-Z]{2}\d/.test(r.regNo) ? r.regNo : ''].filter(Boolean).join(' · '), right: `${fmtD(+r.dueDate)} · ${dueText(r.daysRemaining)}`,
+        phone: phone10(r.customerPhone), phoneMasked: maskPhone(r.customerPhone), pick: mongoose.isValidObjectId(r.customerId) ? `cust:${r.customerId}` : null }));
+    const name = p.status === 'overdue' ? 'निकल चुका' : b.label;
+    return { type: 'insurance', title: `🛡️ बीमा ख़त्म — ${name}`, say: p.status === 'overdue' ? `${rows.length} गाड़ियों का बीमा ख़त्म हो चुका है और renew दर्ज नहीं है।` : `${name} ${rows.length} गाड़ियों का बीमा ख़त्म हो रहा है।`,
+      tiles: [{ label: 'बीमा ख़त्म', value: rows.length, link: '/reminders?type=insurance-renewal' }], note: 'बीमा की तारीख़ RTO sheet से; वह न हो तो बिक्री की तारीख़ से एक साल।', ...listOut(rows), link: '/reminders?type=insurance-renewal' };
+  }
   const sds = await allServiceData();
   const rows = [];
   for (const sd of sds) {
@@ -1461,6 +1500,7 @@ router.get('/brief', limit('brief', 20, 60 * 1000), wrap(async (req, res) => {
       tasks: list, upcoming, reportSent: mine > 0,
       sop: sopRep ? { status: sopRep.status, formKey: sopRep.formKey, checks: Object.values(sopRep.data?.checks || {}).filter(Boolean).length } : null,
       sopRole, rto,
+      remind: await RD.brief().catch(() => null),                              // 🆕 🔔 आज किन ग्राहकों को याद करना है
       leave: await require('./leaves').forBrief(u).catch(() => null),      // 🆕 🌴 मेरी छुट्टी; मैनेजर को मंज़ूरी बाक़ी
     });
   }
@@ -1506,6 +1546,7 @@ router.get('/brief', limit('brief', 20, 60 * 1000), wrap(async (req, res) => {
     stock: stock ? { inStock: stock.totals.inStock, aged: stock.models.filter(m => m.inStock && m.ageDays > 60).reduce((t, m) => t + m.inStock, 0) } : null,
     // 🆕 SOP — आज कितनी दैनिक रिपोर्ट जमा हुईं
     sop: await require('./sop').todayCount().catch(() => null),
+    remind: await RD.brief().catch(() => null),                                // 🆕 🔔 सर्विस, बीमा, पैसे, parts
     // 🆕 🚗 RTO की याद (insurance + 3 दिन से रोज़; 7वें दिन के बाद पेनल्टी)
     rto: await require('./rto').dueList(20).catch(() => []),
     leave,

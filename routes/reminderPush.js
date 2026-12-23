@@ -3,6 +3,7 @@
 // server.js:  app.use('/api/reminder-push', reminderPush.router);  +  reminderPush.start();
 //
 //   POST /run?slot=N       — Vercel कहे तो भेजो (दोहराव database रोकता है)
+//   GET  /list             — 🆕 Reminders पेज की पूरी सूची (वही हिसाब जिससे notification जाती है)
 //   GET  /status?deviceId= — आज कौन-सा रिमाइंडर कब गया, कितने फ़ोन जुड़े
 //   POST /test {deviceId}  — सिर्फ़ उसी फ़ोन पर एक जाँच notification
 //
@@ -13,6 +14,7 @@ const router   = require('express').Router();
 const mongoose = require('mongoose');
 const webpush  = require('web-push');              // VAPID server.js में set है
 const S        = require('../utils/reminderSender');
+const RD       = require('../utils/reminderData');
 
 const db = () => { const d = mongoose.connection.db; if (!d || mongoose.connection.readyState !== 1) throw new Error('database अभी नहीं खुला'); return d; };
 let busy = null;
@@ -27,6 +29,20 @@ router.post('/run', wrap(async (req, res) => {
   leaves();
   res.json(await run({ slot: Number(req.query.slot) || null, note: req.query.note === 'vercel-db' ? 'vercel-db' : '' }));
 }));
+router.get('/list', wrap(async (_req, res) => {
+  const { reminders, log, need } = await RD.full();
+  const names = {}, list = reminders.map(r => {
+    const { kit, status, mergedFrom, altKey, notifiedRungs, ...o } = r;
+    if (kit?.length && !r.lapsed) { o.kit = kit.map(p => { names[p.code] = { name: p.name, stock: p.stock }; return [p.code, p.qty]; }); }
+    if (r.source === 'auto' && ['service', 'insurance-renewal'].includes(r.type)) delete o.description;           // पेज इन्हें ख़ुद साफ़ शब्दों में लिखता है
+    for (const k of Object.keys(o)) if (o[k] === undefined || o[k] === null || o[k] === '' || o[k] === false) delete o[k];
+    return { ...o, daysRemaining: r.daysRemaining, dueDate: r.dueDate ? new Date(+r.dueDate + 330 * 60000).toISOString().slice(0, 10) : '' };
+  });
+  const ids = new Set(list.map(r => r.id)), logs = Object.fromEntries(Object.entries(log).filter(([k]) => ids.has(k)));
+  const records = await db().collection('servicerecords').estimatedDocumentCount().catch(() => 0);
+  res.json({ ok: true, today: RD.istToday(), reminders: list, log: logs, need, names, records });
+}));
+router.get('/brief', wrap(async (_req, res) => res.json(await RD.brief())));       // 🆕 Dashboard: सिर्फ़ गिनती
 router.get('/status', wrap(async (req, res) => res.json(await S.statusOf(db(), String(req.query.deviceId || '')))));
 router.post('/test', wrap(async (req, res) => {
   const deviceId = String(req.body?.deviceId || '');

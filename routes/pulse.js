@@ -21,7 +21,7 @@ const WATCH = [
   'servicedatas', 'invoices', 'parts', 'staffs', 'salarypayments',
   'attendances', 'oldbikes', 'visitors', 'reminders', 'pnlmonths',
   'messages', 'vpdocuments', 'pickupdrops', 'appointments',
-  'salaryentities', 'partconsumptions', 'rtorecords', 'customers', 'leaves', 'expenses', 'stockentries',      // 🆕 इनके बदलने पर भी Dashboard ताज़ा हो
+  'salaryentities', 'partconsumptions', 'rtorecords', 'customers', 'leaves', 'expenses', 'stockentries', 'servicerecords',      // 🆕 इनके बदलने पर भी Dashboard ताज़ा हो
 ];
 // किनका "आख़िरी बदलाव" देखना है. 🆕 stock बदला, वेतन दिया, check-out हुआ, RTO हुआ — इनमें गिनती
 // नहीं बदलती, इसलिए पहले Dashboard पुराना आँकड़ा ही दिखाता रहता था.
