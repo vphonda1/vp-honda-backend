@@ -15,6 +15,7 @@ const schema = new mongoose.Schema({
   dir:       { type: String, default: 'in' },        // in = आया · out = बिना bill निकला
   date:      { type: String, index: true },          // YYYY-MM-DD
   supplier:  { type: String, default: '' },
+  sheet:     { type: String },                       // 🆕 Excel की कौन-सी sheet: Parts | RAJ | Akash | AcS_SUR | AcS SAHU
   billNo:    { type: String, default: '' },
   partId:    { type: String, default: '' },
   code:      { type: String, default: '' },
