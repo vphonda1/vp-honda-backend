@@ -11,7 +11,8 @@ const S = require('./reminderSender');
 const HOLD = 3 * 60000;
 const istToday = () => new Date(Date.now() + 330 * 60000).toISOString().slice(0, 10);
 let memo = null;
-const clear = () => { memo = null; };
+const also = [];                                             // 🆕 Dashboard का हिसाब भी साथ में ताज़ा हो (utils/homeData.js)
+const clear = () => { memo = null; also.forEach(f => f()); };
 function full() {
   const db = mongoose.connection.db, today = istToday();
   if (!db || mongoose.connection.readyState !== 1) return Promise.reject(new Error('database अभी नहीं खुला'));
@@ -23,7 +24,7 @@ function full() {
 /** server.js में सबसे ऊपर: कुछ भी बदला तो याद किया हुआ हिसाब हटाओ */
 const watch = (req, res, next) => { if (req.method !== 'GET' && req.method !== 'HEAD' && req.method !== 'OPTIONS') res.on('finish', clear); next(); };
 
-const HIDE = ['next', 'rto', 'olds', 'reg', 'chassis', 'ours'];
+const HIDE = ['vd', 'next', 'rto', 'olds', 'reg', 'chassis', 'ours'];
 /** हर गाड़ी की एक पंक्ति — servicedatas जैसी ही, पर bill / Excel / बिक्री से भरी हुई */
 const rowOf = r => {
   const o = {}; for (const [k, v] of Object.entries(r)) if (!HIDE.includes(k) && v !== null) o[k] = v;
@@ -50,4 +51,4 @@ async function brief(names = 4) {
   out.parts = need.parts.filter(p => p.short > 0).slice(0, 8).map(p => ({ name: p.name, need: p.need, stock: p.stock, short: p.short })); out.lapsed = reminders.filter(r => r.lapsed && !r.closed).length;
   return out;
 }
-module.exports = { full, brief, rowOf, rows, carOf, clear, watch, istToday };
+module.exports = { also, full, brief, rowOf, rows, carOf, clear, watch, istToday };

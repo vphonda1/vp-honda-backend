@@ -140,7 +140,7 @@ const applyBill = async (bill, lines, { force = false, maps = null, fresh = fals
 
 const applyInvoice = (inv, opt) => applyBill({
   invoiceId: inv._id, invoiceNumber: inv.invoiceNumber, customerId: inv.customerId, customerName: inv.customerName,
-  regNo: inv.regNo || inv.vehicleDetails?.regNo, invoiceDate: inv.invoiceDate, consumedBy: inv.importedFrom ? 'PDF import' : inv.source === 'excel' ? 'Excel' : 'System',
+  regNo: inv.regNo || inv.vehicleDetails?.regNo, invoiceDate: inv.svcDate || inv.invoiceDate, consumedBy: inv.importedFrom ? 'PDF import' : inv.source === 'excel' ? 'Excel' : 'System',
 }, linesOf(inv), opt);
 
 /** bill हटे → उनका stock वापस, गिनती से बाहर */
@@ -177,7 +177,7 @@ const countMissing = async (invoices) => {
   const M = await loadParts();
   const docs = [];
   for (const inv of todo) {
-    const day = ymd(inv.invoiceDate) || ymd(inv.createdAt) || ymd(new Date());
+    const day = ymd(inv.svcDate) || ymd(inv.invoiceDate) || ymd(inv.createdAt) || ymd(new Date());
     const g = new Map();
     for (const l of linesOf(inv)) {
       if (!(l.qty > 0)) continue;

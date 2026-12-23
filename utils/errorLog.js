@@ -1,0 +1,35 @@
+// ════════════════════════════════════════════════════════════════════════════
+// utils/errorLog.js — 🩺 गड़बड़ी अपने-आप लिखी जाए, और उसका इलाज भी 🆕
+// ════════════════════════════════════════════════════════════════════════════
+//   server.js → app.use('/api', watch)        सर्वर का हर 5xx जवाब
+//   ErrorBoundary.jsx → POST /api/home/crash  फ़ोन पर कोई पेज टूटा
+// कोई नाम, नंबर या data नहीं लिखा जाता — सिर्फ़ पता, संदेश और गिनती.
+// ════════════════════════════════════════════════════════════════════════════
+const ErrorLog = require('../models/ErrorLog');
+const tidy = p => String(p || '').split('?')[0].replace(/[0-9a-f]{24}/gi, ':id').replace(/\/(?=[^/]*\d)[^/]{6,}(?=\/|$)/g, '/:id').slice(0, 90);
+const msgOf = m => String(m || '').replace(/[0-9a-f]{24}/gi, ':id').replace(/\d{6,}/g, '#').replace(/"[^"]{1,60}"/g, '"…"').slice(0, 220);
+async function note(kind, where, msg, who = '') {
+  try {
+    const w = tidy(where), m = msgOf(msg), key = `${kind}|${w}|${m}`.slice(0, 300), now = new Date();
+    await ErrorLog.updateOne({ key }, { $inc: { n: 1 }, $set: { last: now, who: String(who).slice(0, 40), kind, where: w, msg: m }, $setOnInsert: { first: now } }, { upsert: true });
+  } catch { /* गड़बड़ी लिखने में गड़बड़ी से ऐप न रुके */ }
+}
+const watch = (req, res, next) => {
+  const json = res.json.bind(res); let said = '';
+  res.json = b => { if (res.statusCode >= 500) said = b?.error || b?.message || ''; return json(b); };
+  res.on('finish', () => { if (res.statusCode >= 500) note('server', `${req.method} ${req.originalUrl || req.url}`, said, req.auth?.name); });
+  next();
+};
+/** संदेश → आसान भाषा में क्या हुआ और क्या करें */
+const RULES = [
+  [/dynamically imported module|Importing a module script|ChunkLoad|Failed to fetch/i, 'ऐप का नया रूप आया है और फ़ोन में पुराना अटका है, या internet कमज़ोर है।', ['ऐप पूरा बंद करके दोबारा खोलें।', 'फिर भी हो तो औज़ार → "Cache साफ़ करें"।']],
+  [/buffering timed out|ECONN|ETIMEDOUT|topology|MongoNetwork|not connected|server selection|database अभी नहीं/i, 'सर्वर का database से connection टूटा था।', ['5 मिनट बाद फिर कोशिश करें, ज़्यादातर अपने-आप ठीक हो जाता है।', 'बार-बार हो तो MongoDB Atlas खोलकर देखें कि cluster चालू है और Network Access में Render को अनुमति है।']],
+  [/E11000|duplicate key/i, 'एक ही चीज़ दो बार सेव होने की कोशिश हुई, इसलिए सर्वर ने रोक दिया।', ['पेज 🔄 करके देखें, record पहले से सेव होगा।', 'न हो तो नंबर बदलकर दोबारा सेव करें।']],
+  [/Quota|exceeded the quota/i, 'फ़ोन में ऐप की जगह भर गई है।', ['औज़ार → "Cache साफ़ करें" दबाएँ। सर्वर का data नहीं मिटता।']],
+  [/over your space quota|space quota/i, 'Database की मुफ़्त जगह (512 MB) भर गई है।', ['MongoDB Atlas में पुराने backup हटाएँ या plan बढ़ाएँ।']],
+  [/jwt|token|unauthori/i, 'login की पहचान पुरानी हो गई थी।', ['logout करके दोबारा login करें।']],
+  [/timeout|timed out|504|502/i, 'सर्वर ने जवाब देने में देर की। सुबह पहली बार सर्वर जागने में आधा मिनट लगता है।', ['एक मिनट रुककर फिर करें।']],
+  [/is not a function|undefined|null|Cannot read|not defined|Invalid hook/i, 'यह ऐप के code की गड़बड़ी है, आपकी तरफ़ से कुछ ग़लत नहीं।', ['ऊपर "📋 रिपोर्ट copy करें" दबाकर Claude को भेज दें, वहीं से ठीक होगी।']],
+];
+const explain = m => { const r = RULES.find(([re]) => re.test(m || '')); return r ? { why: r[1], fix: r[2] } : { why: 'इसका कारण अपने-आप नहीं पहचाना गया।', fix: ['एक बार वही काम दोबारा करके देखें।', 'फिर भी हो तो ऊपर "📋 रिपोर्ट copy करें" दबाकर Claude को भेज दें।'] }; };
+module.exports = { note, watch, explain, ErrorLog };

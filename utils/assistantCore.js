@@ -126,10 +126,19 @@ const FORWARD = new Set(['servicedue', 'insurance', 'pending', 'reminders', 'rto
  * range → { from, to, label } (UTC ms, to = exclusive). all → from/to null.
  * आगे वाली रिपोर्ट में "week" = आज से 7 दिन, पीछे वाली में = पिछले 7 दिन.
  */
+const HI_MON = ['जनवरी', 'फ़रवरी', 'मार्च', 'अप्रैल', 'मई', 'जून', 'जुलाई', 'अगस्त', 'सितंबर', 'अक्टूबर', 'नवंबर', 'दिसंबर'];
 function rangeBounds(range, type, now = Date.now()) {
   const d0 = istDay(now);
   const { y, m } = istParts(now);
   const fwd = FORWARD.has(type);
+  // 🆕 Dashboard से: एक दिन "2026-12-05", एक महीना "2026-11", एक साल "2025" या 'year' (यह साल)
+  const q = /^(\d{4})(?:-(\d\d))?(?:-(\d\d))?$/.exec(range === 'year' ? String(y) : String(range || ''));
+  if (q && (!q[2] || (+q[2] >= 1 && +q[2] <= 12))) {
+    const Y = +q[1], M = +q[2];
+    if (q[3]) { const a = Date.UTC(Y, M - 1, +q[3]) - IST; return { from: a, to: a + DAY, label: fmtD(a) }; }
+    if (q[2]) return { from: istMonthStart(Y, M), to: istMonthStart(M === 12 ? Y + 1 : Y, M === 12 ? 1 : M + 1), label: `${HI_MON[M - 1]} ${Y} में` };
+    return { from: istMonthStart(Y, 1), to: istMonthStart(Y + 1, 1), label: Y === y ? 'इस साल' : `साल ${Y} में` };
+  }
   switch (range) {
     case 'today':     return { from: d0, to: d0 + DAY, label: 'आज' };
     case 'yesterday': return { from: d0 - DAY, to: d0, label: 'कल (बीता)' };
@@ -399,6 +408,8 @@ function partMatcher(q) {
 // 7) cache (अधिकतम 200, पुराना हटे) और rate-limit
 // ════════════════════════════════════════════════════════════════════════════
 const CACHE = new Map();
+/** कुछ सेव हुआ → याद रखी हुई रिपोर्टें (r:…) हटाओ, अगली बार ताज़ा */
+function cacheDrop(prefix) { for (const k of [...CACHE.keys()]) if (k.startsWith(prefix)) CACHE.delete(k); }
 function cacheGet(key) {
   const e = CACHE.get(key);
   if (!e) return undefined;
@@ -453,5 +464,5 @@ module.exports = {
   phone10, maskPhone, rs, last, escRe,
   translit, skel, skelWord, nameScore, firstLetterRegex,
   nextService, lastServiceDate, insuranceExpiry, rtoPending, closedState, trackerDue,
-  cacheGet, cacheSet, rateOk, scrub, cleanAi, AI_INTENTS, partMatcher,
+  cacheGet, cacheSet, cacheDrop, rateOk, scrub, cleanAi, AI_INTENTS, partMatcher,
 };

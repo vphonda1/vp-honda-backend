@@ -35,6 +35,7 @@ const W = 'POST|PUT|PATCH|DELETE';
 const OWNER = [
   ['*',              /^\/(storage|admin|expenses)(\/|$)/],
   ['PUT',            /^\/(leaves\/rules|invoices\/stamp)$/],
+  ['*',              /^\/home\/(health|settings|fix|goal|errors)$/],      // 🆕 🩺 Reports पेज और ⚙️ सेटिंग्स
   [W,                /^\/(staff|salaries|salary-entities|staff-modules|pnl)(\/|$)/],
   ['GET',            /^\/salary-entities\/(dues|overview)$/],
   ['GET',            /^\/salaries\/(overview$|summary\/)/],

@@ -75,6 +75,8 @@ const ymd = (d) => {
   const t = new Date(d);
   return isNaN(t) ? '' : new Date(t.getTime() + 330 * 60000).toISOString().slice(0, 10);   // IST
 };
+/** 📅 bill किस दिन गिनें — सर्विस की असली तारीख़ (Record sheet से), नहीं तो bill पर छपी तारीख़. चढ़ाने का दिन कभी नहीं */
+const countDay = (i) => ymd(i?.svcDate) || ymd(i?.invoiceDate);
 /** date पक्की है? पुराना import तारीख़ न मिलने पर उसी दिन की तारीख़ डाल देता था */
 const sureDate = (i) => { const d = ymd(i?.invoiceDate); return d && !i.dateGuessed && !(isPdf(i) && !i.parserV && d === ymd(i.importedAt)) ? d : ''; };
 
@@ -108,4 +110,4 @@ const isSamePdf = (a, b) => {
   return !!da && da === db && (samePhone || sameName) && (money || (samePhone && sameName));
 };
 
-module.exports = { regKey, frameKey, sameFrame, sane, amountOf, itemsOf, typeOf, noKey, invKeyOf, isManual, isPdf, isJunkNo, phoneOf, nameOf, fileKey, isPlainFile, ymd, sureDate, isDifferentBill, isSamePdf, SHOP_PHONES };
+module.exports = { regKey, frameKey, sameFrame, sane, amountOf, itemsOf, typeOf, noKey, invKeyOf, isManual, isPdf, isJunkNo, phoneOf, nameOf, fileKey, isPlainFile, ymd, countDay, sureDate, isDifferentBill, isSamePdf, SHOP_PHONES };

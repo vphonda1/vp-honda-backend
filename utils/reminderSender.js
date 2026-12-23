@@ -26,6 +26,7 @@ __export(reminderSender_exports, {
   activeSubs: () => activeSubs,
   collect: () => collect,
   countsOf: () => countsOf,
+  linkRecords: () => linkRecords,
   listAll: () => listAll,
   pushTo: () => pushTo,
   readBook: () => readBook,
@@ -640,11 +641,40 @@ var family = (v) => {
   return (/^(UNICORN|HORNET|LIVO|DREAM|NAVI|CBR?\d+|XBLADE|CLIQ|AVIATOR|GRAZIA|TWISTER)/.exec(s) || [s.slice(0, 5)])[0];
 };
 var NTH = ["first", "second", "third", "fourth", "fifth", "sixth", "seventh"];
+function linkRecords(invoices, records) {
+  const byNo = /* @__PURE__ */ new Map(), recOf = /* @__PURE__ */ new Map();
+  for (const b of invoices) if (b.invoiceType !== "vehicle") {
+    const k = up(b.invoiceNumber), l = byNo.get(k);
+    if (l) l.push(b);
+    else byNo.set(k, [b]);
+  }
+  for (const r of records) {
+    const k = parseInt(r.inv, 10);
+    if (!(k > 0) || !day(r.date)) continue;
+    const nm = nameKey2(r.name), ph = phones(r.phone);
+    let best = null;
+    [0, -1, 1, -2].forEach((o, i) => {
+      for (const b of byNo.get(String(k + o)) || []) {
+        const bn = nameKey2(b.customerName), g = Math.abs(num2(day(b.invoiceDate) || day(r.date)) - num2(day(r.date)));
+        if (recOf.has(b) || g > 120 || !(nm && bn && nm.slice(0, 4) === bn.slice(0, 4) || phones(b.customerPhone).some((p) => ph.includes(p)))) continue;
+        const s = g + i * 3;
+        if (!best || s < best.s) best = { b, s };
+      }
+    });
+    if (best) recOf.set(best.b, r);
+  }
+  return recOf;
+}
 var nByKm = (km) => km <= 2200 ? 1 : km <= 7300 ? 2 : km <= 12800 ? 3 : km <= 20800 ? 4 : km <= 30500 ? 5 : km <= 43e3 ? 6 : 7;
 var NOT_PART = /^(CONSUM|SERVICE|WS\b|WS ?\(|LABOU?R|P-?\d+|COAT)/i;
 var isOil = (i) => /^0823[234]/.test(i.partNo || "") || /ENGINE ?OIL/i.test(i.description || "");
 var itemsOf = (b) => b.items?.length ? b.items : b.parts || [];
-function buildBook({ sd = [], customers = [], rto = [], invoices = [], records = [], parts = [] }, today) {
+var gapsOf = (g) => {
+  const n = (v, d, lo, hi) => Number(v) >= lo && Number(v) <= hi ? Math.round(Number(v)) : d;
+  return { GAP_DAYS: n(g?.gapDays, GAP_DAYS, 45, 365), GAP_KM: n(g?.gapKm, GAP_KM, 1e3, 15e3), FIRST_DAYS: n(g?.firstDays, FIRST_DAYS, 7, 120), FIRST_KM: n(g?.firstKm, FIRST_KM, 300, 5e3) };
+};
+function buildBook({ sd = [], customers = [], rto = [], invoices = [], records = [], parts = [], gaps = null }, today) {
+  const { GAP_DAYS: GAP_DAYS2, GAP_KM: GAP_KM2, FIRST_DAYS: FIRST_DAYS2, FIRST_KM: FIRST_KM2 } = gapsOf(gaps);
   const kitRows = [], cars = [], byReg = /* @__PURE__ */ new Map(), byCh = /* @__PURE__ */ new Map(), byPh = /* @__PURE__ */ new Map(), byCust = /* @__PURE__ */ new Map();
   const put = (v, o) => {
     if (o.reg && !v.reg) {
@@ -762,30 +792,7 @@ function buildBook({ sd = [], customers = [], rto = [], invoices = [], records =
       if (!s.undone && day(s.date)) v.visits.push({ date: day(s.date), km: Number(s.km) || 0, n: Number(s.n) || 0, type: s.type || "", src: "app", sure: true });
     });
   }
-  const byNo = /* @__PURE__ */ new Map(), recOf = /* @__PURE__ */ new Map(), used0 = /* @__PURE__ */ new Set();
-  for (const b of invoices) if (b.invoiceType !== "vehicle") {
-    const k = up(b.invoiceNumber), l = byNo.get(k);
-    if (l) l.push(b);
-    else byNo.set(k, [b]);
-  }
-  for (const r of records) {
-    const k = parseInt(r.inv, 10);
-    if (!(k > 0) || !day(r.date)) continue;
-    const nm = nameKey2(r.name), ph = phones(r.phone);
-    let best = null;
-    [0, -1, 1, -2].forEach((o, i) => {
-      for (const b of byNo.get(String(k + o)) || []) {
-        const bn = nameKey2(b.customerName), g = Math.abs(num2(day(b.invoiceDate) || day(r.date)) - num2(day(r.date)));
-        if (recOf.has(b) || g > 120 || !(nm && bn && nm.slice(0, 4) === bn.slice(0, 4) || phones(b.customerPhone).some((p) => ph.includes(p)))) continue;
-        const s = g + i * 3;
-        if (!best || s < best.s) best = { b, s };
-      }
-    });
-    if (best) {
-      recOf.set(best.b, r);
-      used0.add(r);
-    }
-  }
+  const recOf = linkRecords(invoices, records), used0 = new Set(recOf.values());
   for (const b of invoices) {
     if (b.invoiceType === "vehicle") continue;
     const R = recOf.get(b), t = day(R?.date) || day(b.invoiceDate);
@@ -888,10 +895,10 @@ function buildBook({ sd = [], customers = [], rto = [], invoices = [], records =
       if (b && a && b.km > a.km) rate = (b.km - a.km) / (num2(b.date) - num2(a.date));
       else if (b && v.sale && num2(b.date) - num2(v.sale) >= 15) rate = b.km / (num2(b.date) - num2(v.sale));
       rate = rate ? Math.min(120, Math.max(4, rate)) : 0;
-      const byKm = L.km && rate ? Math.round(GAP_KM / rate) : 0, days = byKm ? Math.max(MIN_DAYS, Math.min(GAP_DAYS, byKm)) : GAP_DAYS;
+      const byKm = L.km && rate ? Math.round(GAP_KM2 / rate) : 0, days = byKm ? Math.max(MIN_DAYS, Math.min(GAP_DAYS2, byKm)) : GAP_DAYS2;
       const n = L.n ? L.n + 1 : 0;
-      v.next = { n, date: plus2(L.date, days), km: L.km ? Math.round((L.km + GAP_KM) / 100) * 100 : 0, by: byKm && byKm < GAP_DAYS ? "km" : "days", kmNow: L.km && rate ? Math.round((L.km + rate * (num2(today) - num2(L.date))) / 50) * 50 : 0, last: { date: L.date, km: L.km, n: L.n, bill: L.bill } };
-    } else if (v.sale) v.next = { n: 1, date: plus2(v.sale, FIRST_DAYS), km: FIRST_KM, by: "days", kmNow: 0, last: null };
+      v.next = { n, date: plus2(L.date, days), km: L.km ? Math.round((L.km + GAP_KM2) / 100) * 100 : 0, by: byKm && byKm < GAP_DAYS2 ? "km" : "days", kmNow: L.km && rate ? Math.round((L.km + rate * (num2(today) - num2(L.date))) / 50) * 50 : 0, last: { date: L.date, km: L.km, n: L.n, bill: L.bill } };
+    } else if (v.sale) v.next = { n: 1, date: plus2(v.sale, FIRST_DAYS2), km: FIRST_KM2, by: "days", kmNow: 0, last: null };
     if (v.next) {
       v.next.kind = v.next.n ? v.next.n <= 3 ? "FREE" : "PAID" : "";
       const g = v.fam ? kitOf(v.fam, v.next.n || 9) : null;
@@ -940,6 +947,7 @@ function bookToMap(book) {
     r.reg = v.reg;
     r.chassis = v.ch;
     r.visitCount = v.visits.length;
+    r.vd = v.visits.map((x) => [x.date, x.n || 0, x.type || ""]);
     r.olds = v.olds;
     if (v.rto) r.rto = v.rto;
     map[v.key] = r;
@@ -999,16 +1007,18 @@ async function readBook(db, today) {
       return [];
     }
   };
-  const [sd, customers, rto, invoices, records, parts] = await Promise.all([
+  const [sd, customers, rto, invoices, records, parts, shop] = await Promise.all([
     db.collection("servicedatas").find({}).toArray(),
     // यह न मिले तो error ऊपर जाए (slot दोबारा चलेगा)
     all("customers", {}, F("customerName name phone mobileNo registrationNo regNo vehicleModel chassisNo invoiceDate insDate")),
     all("rtorecords", {}, F("name phone model regNo rtoDate insDate saleDate doneInApp chassisNo customerId")),
     all("invoices", { invoiceType: { $ne: "vehicle" } }, F("invoiceType invoiceNumber invoiceDate customerName customerPhone vehicle regNo frameNo serviceKm serviceNumber serviceType serviceDetails.service serviceDetails.serviceKm serviceDetails.serviceType vehicleDetails.name vehicleDetails.regNo vehicleDetails.chassisNo items.partNo items.description items.quantity items.qty parts.partNo parts.description parts.quantity")),
     all("servicerecords", {}),
-    all("parts", {}, F("partNumber partNo aliases stock"))
+    all("parts", {}, F("partNumber partNo aliases stock")),
+    all("shopsettings", { key: "main" }, { service: 1 })
+    // ⚙️ सर्विस कितने दिन / KM पर
   ]);
-  return buildBook({ sd, customers, rto, invoices, records, parts }, today);
+  return buildBook({ sd, customers, rto, invoices, records, parts, gaps: shop[0]?.service }, today);
 }
 async function listAll(db, today) {
   const all = async (name, q = {}, projection) => {
@@ -1228,6 +1238,7 @@ async function statusOf(db, deviceId = "", now = Date.now()) {
   activeSubs,
   collect,
   countsOf,
+  linkRecords,
   listAll,
   pushTo,
   readBook,

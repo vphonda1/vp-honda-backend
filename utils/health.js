@@ -1,0 +1,136 @@
+// ════════════════════════════════════════════════════════════════════════════
+// utils/health.js — 🩺 Reports पेज: ऐप में क्या ख़राबी है, क्यों है, और कैसे ठीक होगी 🆕
+// ════════════════════════════════════════════════════════════════════════════
+// हर दिक़्क़त = { k, a: विभाग, lv: 1 ज़रूरी / 2 ध्यान दें / 3 सुझाव, ic, t: क्या, why: क्यों / असर, fix: [कदम], to + btn: वहीं ले जाने वाला बटन, act: एक बटन से ठीक, who: [नाम] }
+// हिसाब utils/homeData.js से (Dashboard वाला ही). कोई data यहाँ से नहीं बदलता; बदलना सिर्फ़ मालिक के "ठीक करें" दबाने पर (routes/home.js POST /fix).
+// ════════════════════════════════════════════════════════════════════════════
+const mongoose = require('mongoose');
+const H = require('./homeData');
+const C = require('./assistantCore');
+const K = require('./billKey');
+const V = require('./inventory');
+const A = require('./accounts');
+const SL = require('./salaryCalc');
+const { stockOf, isWork } = require('./partStock');
+const { ErrorLog, explain } = require('./errorLog');
+const HM = ['जनवरी', 'फ़रवरी', 'मार्च', 'अप्रैल', 'मई', 'जून', 'जुलाई', 'अगस्त', 'सितंबर', 'अक्टूबर', 'नवंबर', 'दिसंबर'];
+const hiMon = k => `${HM[+k.slice(5, 7) - 1]} ${k.slice(0, 4)}`, iso = ms => (ms === null || ms === undefined ? '' : C.isoDay(ms));
+const names = (l, f, n = 5) => l.slice(0, n).map(f).filter(Boolean), some = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+const AREA = { app: '📱 ऐप और सर्वर', data: '📥 Excel और data', bill: '🧾 bill', cust: '👥 ग्राहक', veh: '🏍️ गाड़ी और RTO', parts: '🔩 Parts', money: '💰 पैसा', staff: '👔 स्टाफ़', set: '⚙️ सेटिंग्स' };
+
+async function report() {
+  const auth = { role: 'admin', staffId: '', name: '' }, B = await H.base(), me = await H.meOf(auth), P = H.period('month'), T = B.today, out = [], good = [], miss = [];
+  const add = (a, lv, k, ic, t, why, fix, more = {}) => out.push({ a, lv, k, ic, t, why, fix, ...more }), ok = (a, t) => good.push({ a, t });
+  const part = async (name, f) => { try { await f(); } catch (e) { console.error('[health]', name, e.message); miss.push(name); } };
+  const age = d => (d ? Math.round((Date.parse(T) - Date.parse(d)) / 864e5) : null), app = H.SEC.app(B), last = l => app.last.find(x => x.l === l)?.d || '';
+
+  await part('ऐप और सर्वर', async () => {
+    const errs = await ErrorLog.find({ last: { $gte: new Date(Date.now() - 3 * 864e5) } }).sort({ last: -1 }).limit(12).lean();
+    for (const e of errs) { const x = explain(e.msg); add('app', e.kind === 'page' || e.n >= 5 ? 1 : 2, `err:${e._id}`, e.kind === 'page' ? '💥' : '🖥️', e.kind === 'page' ? `"${e.where}" पेज ${some(e.n, 'बार टूटा', 'बार टूटा')}` : `सर्वर पर ${some(e.n, 'बार गड़बड़ी', 'बार गड़बड़ी')}: ${e.where}`, x.why, x.fix, { tech: e.msg, at: e.last, by: e.who }); }
+    if (!errs.length) ok('app', 'पिछले 3 दिन में न कोई पेज टूटा, न सर्वर पर गड़बड़ी हुई');
+    if (B.bank?.mb > 300) add('app', B.bank.mb > 420 ? 1 : 2, 'space', '💾', `Database ${B.bank.mb} MB भर चुका है (मुफ़्त सीमा 512 MB)`, 'भर गया तो ऐप में कुछ भी सेव होना बंद हो जाएगा।', ['MongoDB Atlas → Browse Collections में देखें कि सबसे बड़ा collection कौन-सा है (backups, auditlogs अक्सर बड़े होते हैं)।', 'पुराने backup हटाएँ, या Atlas का plan बढ़ाएँ।']);
+    else if (B.bank) ok('app', `Database में जगह है: ${B.bank.mb} MB, 512 MB में से`);
+    if (B.push === 0) add('app', 1, 'phones', '📲', 'रिमाइंडर किसी फ़ोन पर नहीं जा रहे', 'किसी फ़ोन में notification चालू नहीं है, इसलिए सर्विस, पैसे, बीमा और RTO की याद नहीं पहुँचती।', ['अपने फ़ोन पर रिमाइंडर पेज खोलें।', 'ऊपर "🔔 इस फ़ोन पर चालू करें" दबाएँ और Allow करें।', 'स्टाफ़ से भी उनके फ़ोन पर यही करवाएँ।'], { to: '/reminders', btn: 'रिमाइंडर पेज खोलें' });
+    else if (B.push) {
+      const s = await require('./reminderSender').statusOf(mongoose.connection.db, '').catch(() => null), off = (s?.slots || []).filter(x => x.state === 'missed');
+      if (off.length) add('app', 2, 'slots', '⏰', `आज ${some(off.length, 'बार', 'बार')} रिमाइंडर अपने समय पर नहीं गए`, `${off.map(x => x.at).join(', ')} वाले छूटे। सर्वर सोया हो या cron रुका हो तो ऐसा होता है। अगला समय इनका काम भी कर देता है।`, ['रिमाइंडर पेज → "जाँचें" → "🧪 इस फ़ोन पर जाँच भेजें" दबाकर देखें।', 'रोज़ छूटे तो Vercel → Project → Settings → Cron Jobs चालू है या नहीं देखें।'], { to: '/reminders', btn: 'जाँचें' });
+      else ok('app', `रिमाइंडर ${some(B.push, 'फ़ोन', 'फ़ोनों')} पर जा रहे हैं`);
+    }
+    const st = await A.mailState().catch(e => ({ ok: false, why: e.message }));
+    if (!st.ok) { add('app', 2, 'mail', '📧', 'OTP ईमेल पर नहीं जा रही', st.why || 'Render में Brevo की key या भेजने वाला ईमेल नहीं मिला। तब तक OTP सिर्फ़ आपके फ़ोन पर आती है।', ['Render → vp-honda-backend → Environment खोलें।', 'BREVO_API_KEY (xkeysib- से शुरू) और EMAIL_FROM भरें, फिर Save करें।', 'यहाँ वापस आकर 🔄 दबाएँ।']); }
+    else ok('app', 'OTP ईमेल पर जा सकती है');
+  });
+
+  await part('Excel और data', async () => {
+    const D = await require('./billDates').health(), imp = { to: '/data-import', btn: '📥 इंपोर्ट केंद्र खोलें' };
+    if (!D.records) add('data', 1, 'records', '📗', 'सर्विस की असली तारीख़ें अभी नहीं आईं', 'Excel की Record sheet नहीं चढ़ी है। तब तक bill अपनी छपी तारीख़ में गिने जाते हैं, और 24-11 जैसे दिन पर 49 bill एक साथ दिखते हैं।', ['इंपोर्ट केंद्र में वही Excel चुनें।', '"📗 सर्विस का रिकॉर्ड" पर टिक रहने दें और import करें।'], imp);
+    else {
+      if (D.pending) add('data', 1, 'dates', '📅', `${some(D.pending, 'bill', 'bill')} की गिनती अभी पुरानी तारीख़ में है`, 'Record sheet में सर्विस की असली तारीख़ है, पर इन पर अभी लगी नहीं।', ['नीचे का बटन दबाएँ, कुछ सेकंड में ठीक हो जाएगा।'], { act: 'dates', btn: 'अभी ठीक करें' });
+      if (D.heapBills) add('data', 2, 'heap', '📚', `${D.heapBills} bill एक ही दिन में चढ़े हुए हैं`, `${D.heap.map(h => `${C.fmtD(C.parseD(h.d))} को ${h.n}`).join(', ')}। इनकी Record sheet वाली पंक्ति नहीं मिली, इसलिए असली दिन पता नहीं।`, ['Excel की Record sheet में इन ग्राहकों की पंक्ति और Invoice No भरें।', 'फिर Excel दोबारा import करें।'], imp);
+      if (!D.pending && !D.heapBills) ok('data', `${D.bills} सर्विस bill अपनी असली तारीख़ में गिने जा रहे हैं`);
+    }
+    for (const [l, w, max, form] of [['बिक्री', 'नई बिक्री', 10, 'नई बिक्री का फ़ॉर्म भरें'], ['सर्विस', 'सर्विस', 4, 'सर्विस का फ़ॉर्म भरें'], ['रसीद', 'पैसे की रसीद', 7, 'रसीदें पेज पर रसीद बनाएँ'], ['माल की ख़रीद', 'Parts की ख़रीद', 25, 'Parts का फ़ॉर्म भरें']]) {
+      const d = last(l), n = age(d);
+      if (n === null) add('data', 3, `none:${l}`, '📥', `${w} अभी तक एक भी दर्ज नहीं`, 'इसके बिना Dashboard में यह हिस्सा ख़ाली दिखेगा।', [`${form}, या Excel import करें।`], imp);
+      else if (n > max) add('data', 2, `old:${l}`, '📥', `${n} दिन से कोई ${w} दर्ज नहीं`, `आख़िरी ${C.fmtD(C.parseD(d))} की है। सच में नहीं हुई तो ठीक है, नहीं तो Dashboard अधूरा है।`, [`${form}, या नई Excel import करें।`], imp);
+      else ok('data', `${w}: आख़िरी ${n === 0 ? 'आज' : n === 1 ? 'कल' : `${n} दिन पहले`}`);
+    }
+    const [y, m] = T.split('-').map(Number), prevM = m === 1 ? `${y - 1}-12` : `${y}-${String(m - 1).padStart(2, '0')}`, xl = B.pnl.filter(r => r.source !== 'app').map(r => `${r.y}-${String(['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'].indexOf(r.m) + 1).padStart(2, '0')}`);
+    if (!xl.length) add('data', 2, 'pnl', '💹', 'मुनाफ़े का हिसाब (P&L) अभी नहीं आया', 'यह Excel की Summary sheet से आता है।', ['इंपोर्ट केंद्र में Excel चुनकर "📊 Profit & Loss" import करें।'], imp);
+    else if (!xl.includes(prevM) && +T.slice(8) >= 5) add('data', 2, 'pnl', '💹', `${hiMon(prevM)} का मुनाफ़ा अभी नहीं आया`, `आख़िरी महीना ${hiMon(xl.sort().at(-1))} है।`, ['Excel की Summary में नया महीना भरें।', 'इंपोर्ट केंद्र से वही Excel दोबारा import करें।'], imp);
+    else ok('data', `P&L ${hiMon(xl.sort().at(-1))} तक आ चुका है`);
+  });
+
+  await part('bill', async () => {
+    const { planDuplicates } = require('../routes/invoices'), Inv = mongoose.models.Invoice, all = await Inv.find({}).lean(), plan = planDuplicates(all), dup = { to: '/data-import', btn: '🧹 दोहरे bill देखें' };
+    if (plan.drop.length) add('bill', 1, 'dup', '🧹', `${some(plan.drop.length, 'दोहरा bill', 'दोहरे bill')}`, 'एक ही bill दो बार गिना जा रहा है, इसलिए बिक्री और parts ज़्यादा दिख सकते हैं।', ['इंपोर्ट केंद्र में "🧹 दोहरे bill" खोलें।', 'सूची देखकर एक बार में हटाएँ। 60 दिन तक वापस ला सकते हैं।'], { ...dup, who: names(plan.drop, d => `#${d.number || '—'} ${d.customer || ''}`) }); else ok('bill', 'कोई दोहरा bill नहीं');
+    if (plan.clash?.length) add('bill', 2, 'clash', '🔀', `${some(plan.clash.length, 'नंबर पर', 'नंबरों पर')} दो अलग bill हैं`, 'एक ही नंबर दो ग्राहकों पर है। ऐप ने कोई bill छोड़ा नहीं है।', ['इंपोर्ट केंद्र → "🧹 दोहरे bill" में "आप देखें" वाली सूची खोलें।', 'जिसका नंबर ग़लत है उसे खोलकर Edit करें।'], dup);
+    const junk = all.filter(K.isJunkNo); if (junk.length) add('bill', 2, 'junk', '🔢', `${some(junk.length, 'bill', 'bill')} का नंबर नहीं पढ़ा गया`, 'PDF से नंबर साफ़ नहीं आया था, इसलिए ऐप ने अस्थायी नंबर दिया है।', ['Invoice पेज पर bill खोलें और "✏️ Edit" से सही नंबर लिखें।'], { to: '/invoice-management', btn: 'Invoice पेज खोलें', who: names(junk, i => i.customerName) });
+    const zero = all.filter(i => K.amountOf(i) <= 0 && !plan.drop.some(d => d.id === String(i._id))); if (zero.length) add('bill', 2, 'zero', '0️⃣', `${some(zero.length, 'bill', 'bill')} ₹0 के हैं`, 'इनकी रक़म बिक्री या सर्विस की कमाई में नहीं जुड़ रही।', ['bill खोलकर रक़म देखें। free सर्विस का हो तो ठीक है।', 'नहीं तो "✏️ Edit" से parts और दाम भरें।'], { to: '/invoice-management', btn: 'Invoice पेज खोलें', who: names(zero, i => `#${i.invoiceNumber || '—'} ${i.customerName || ''}`) });
+    const nodate = all.filter(i => !K.countDay(i)); if (nodate.length) add('bill', 2, 'nodate', '📆', `${some(nodate.length, 'bill', 'bill')} में तारीख़ नहीं`, 'ये किसी महीने में नहीं गिने जाते।', ['bill खोलकर तारीख़ भरें।'], { to: '/invoice-management', btn: 'Invoice पेज खोलें', who: names(nodate, i => `#${i.invoiceNumber || '—'} ${i.customerName || ''}`) });
+    if (!junk.length && !zero.length && !nodate.length) ok('bill', 'हर bill में नंबर, तारीख़ और रक़म है');
+  });
+
+  await part('ग्राहक', async () => {
+    const nm = c => c.customerName || c.name || '—', full = await mongoose.models.Customer.find({}).select('customerName name phone mobileNo chassisNo registrationNo invoiceDate').lean(), go = { to: '/customers', btn: 'ग्राहक पेज खोलें' };
+    const noPh = full.filter(c => C.phone10(c.phone || c.mobileNo).length !== 10); if (noPh.length) add('cust', 2, 'phone', '📵', `${some(noPh.length, 'ग्राहक', 'ग्राहकों')} का फ़ोन नंबर नहीं या ग़लत`, 'इन्हें सर्विस, बीमा या पैसे की याद नहीं दिलाई जा सकती।', ['ग्राहक खोलें → ✏️ → सही 10 अंक का नंबर भरें।'], { ...go, who: names(noPh, nm) }); else ok('cust', 'हर ग्राहक का फ़ोन नंबर है');
+    const noDate = full.filter(c => C.parseD(c.invoiceDate) === null); if (noDate.length) add('cust', 2, 'saledate', '📆', `${some(noDate.length, 'ग्राहक', 'ग्राहकों')} की बिक्री की तारीख़ ख़ाली है`, 'ये बिक्री की गिनती में नहीं आते और इनकी पहली सर्विस की याद नहीं बनती।', ['Excel की Customer Detail (cost_detl) में तारीख़ भरकर दोबारा import करें, या ग्राहक खोलकर भरें।'], { ...go, who: names(noDate, nm) });
+    const by = new Map(); for (const c of full) { const k = K.frameKey(c.chassisNo); if (k) by.set(k, [...(by.get(k) || []), c]); }
+    const twice = [...by.values()].filter(l => l.length > 1); if (twice.length) add('cust', 2, 'twice', '👯', `${some(twice.length, 'गाड़ी', 'गाड़ियाँ')} दो ग्राहकों के नाम पर`, 'एक ही चेसिस नंबर दो जगह है, इसलिए बिक्री एक ज़्यादा गिनी जा रही है।', ['दोनों ग्राहक खोलकर देखें कि सही कौन है।', 'ग़लत वाले का चेसिस नंबर सुधारें या उसे हटाएँ।'], { ...go, who: names(twice, l => l.map(nm).join(' / ')) });
+    const noCh = full.filter(c => C.parseD(c.invoiceDate) !== null && !K.frameKey(c.chassisNo)); if (noCh.length) add('cust', 3, 'chassis', '🔖', `${some(noCh.length, 'ग्राहक', 'ग्राहकों')} का चेसिस नंबर नहीं`, 'चेसिस से ही बिक्री, स्टॉक, RTO और सर्विस एक गाड़ी पर जुड़ते हैं।', ['ग्राहक खोलकर चेसिस नंबर भरें।'], { ...go, who: names(noCh, nm) });
+    const bad = B.docs.length ? H.SEC.legal(B, P, me).docs.bad : 0; if (bad) add('cust', 3, 'docs', '📂', `${some(bad, 'ग्राहक', 'ग्राहकों')} के काग़ज़ अधूरे`, 'बीमा और claim के लिए VP बिल, आधार, PAN और Chassis Trace चाहिए।', ['काग़ज़ पेज पर ग्राहक खोलकर बाक़ी फ़ोटो डालें।'], { to: '/documents', btn: 'काग़ज़ खोलें' });
+  });
+
+  await part('गाड़ी और RTO', async () => {
+    const st = B.stock, over = (st?.models || []).filter(m => m.over > 0), R = B.rto.rows;
+    if (!st?.hasChallan) add('veh', 2, 'challan', '🚚', 'गाड़ियों का स्टॉक नहीं आया', 'चालान sheet import नहीं हुई, इसलिए कितनी गाड़ियाँ खड़ी हैं यह पता नहीं।', ['इंपोर्ट केंद्र से Excel की Challan sheet import करें।'], { to: '/data-import', btn: '📥 इंपोर्ट केंद्र खोलें' });
+    else if (over.length) add('veh', 2, 'over', '🚚', `${some(over.length, 'मॉडल', 'मॉडल')} आए कम, बिके ज़्यादा दिखते हैं`, 'कोई चालान ऐप में नहीं चढ़ा, या बिक्री में मॉडल का नाम अलग लिखा है। स्टॉक की गिनती इनमें ग़लत होगी।', ['Excel की Challan sheet में छूटी गाड़ियाँ भरें और दोबारा import करें।', 'नाम अलग हो तो ग्राहक में मॉडल का नाम ठीक करें।'], { to: '/vehicle-stock', btn: 'गाड़ी स्टॉक खोलें', who: names(over, m => `${m.model}: ${m.over} ज़्यादा`) }); else ok('veh', 'गाड़ी स्टॉक और बिक्री आपस में मिलते हैं');
+    const old = (st?.models || []).filter(m => m.inStock && m.ageDays > 60); if (old.length) add('veh', 3, 'aged', '🕰️', `${old.reduce((t, m) => t + m.inStock, 0)} नई गाड़ियाँ 60 दिन से ज़्यादा से खड़ी`, 'पुरानी गाड़ी में पैसा अटकता है और दाम घटता है।', ['ग्राहक को पहले यही गाड़ियाँ दिखाएँ।', 'इन पर छोटा ऑफ़र या accessories दें।'], { to: '/vehicle-stock', btn: 'गाड़ी स्टॉक खोलें', who: names(old, m => `${m.model} (${m.inStock})`) });
+    const pen = R.filter(x => x.stage === 'penalty'), nod = R.filter(x => x.stage === 'nodate');
+    if (pen.length) add('veh', 1, 'rto', '🚗', `${pen.length} RTO पर पेनल्टी लग रही है`, 'बीमे के 7 दिन बाद RTO न कटे तो रोज़ का नुक़सान है।', ['RTO पेज पर सबसे ऊपर वालों का आज ही कटवाएँ।', 'कट चुका हो तो वहीं "✅ RTO हो गया" दबाएँ।'], { to: '/rto', btn: 'RTO पेज खोलें', who: names(pen, x => x.name) }); else if (B.rto.has) ok('veh', 'किसी RTO पर पेनल्टी नहीं');
+    if (nod.length) add('veh', 3, 'rtonod', '🚗', `${nod.length} RTO में बीमे की तारीख़ नहीं`, 'तारीख़ के बिना ऐप नहीं बता सकता कि कब तक कटवाना है।', ['RTO पेज पर नाम खोलकर बीमे की तारीख़ भरें।'], { to: '/rto', btn: 'RTO पेज खोलें', who: names(nod, x => x.name) });
+  });
+
+  await part('Parts', async () => {
+    const S = H.SEC.parts(B, P, me), goods = B.parts.filter(p => !isWork(V.codeOf(p), V.nameOf(p))), est = goods.filter(p => p.est && !p.stockSetAt), noP = goods.filter(p => !Number(p.mrp) && !Number(p.unitPrice)), tw = V.twins(B.parts), go = (tab, btn) => ({ to: `/parts?tab=${tab}`, btn });
+    if (S.need.length) add('parts', 1, 'need', '🔧', `${some(S.need.length, 'part', 'parts')} आने वाली सर्विस में कम पड़ेंगे`, 'ग्राहक आएगा और part नहीं होगा।', ['ऊपर लिखे parts मँगा लें।', 'आते ही "＋ Parts" फ़ॉर्म से stock जोड़ें।'], { to: '/reminders?type=parts', btn: 'पूरी सूची देखें', who: names(S.need, p => `${p.name}: ${p.short} कम`) });
+    if (S.order.length) add('parts', 2, 'order', '📦', `${some(S.order.length, 'चलने वाला part', 'चलने वाले parts')} ख़त्म या कम`, 'ये पिछले 90 दिन में लगे हैं।', ['Parts पेज के "🛒 क्या मँगाना है" से सूची copy करके मँगाएँ।'], { ...go('board', 'Parts पेज खोलें'), who: names(S.order, p => p.name) }); else ok('parts', 'जो parts चलते हैं वे सब दुकान में हैं');
+    if (est.length) add('parts', 3, 'count', '🔢', `${est.length} parts कभी गिने नहीं गए`, 'इनका stock ख़रीद में से bill घटाकर निकाला है, दुकान में असल गिनती अलग हो सकती है।', ['रोज़ 10–15 parts गिनकर Parts पेज पर "गिनकर भरें" करें।'], go('list&show=est', 'गिनना शुरू करें'));
+    if (tw.length) add('parts', 3, 'twins', '👯', `${some(tw.length, 'part', 'parts')} दो नाम से हैं`, 'एक ही part दो पंक्तियों में है, इसलिए stock बँटा हुआ दिखता है।', ['Parts पेज → stock सूची में "जोड़ें" दबाकर एक करें।'], { ...go('list', 'stock सूची खोलें'), who: names(tw, l => V.nameOf(l[0])) });
+    if (noP.length) add('parts', 3, 'price', '💲', `${some(noP.length, 'part', 'parts')} का दाम नहीं`, 'इनसे bill बनाते समय दाम हाथ से भरना पड़ेगा।', ['Parts पेज पर part खोलकर MRP भरें।'], { ...go('list', 'stock सूची खोलें'), who: names(noP, V.nameOf) });
+  });
+
+  await part('पैसा', async () => {
+    const p = B.brief?.payment, tr = await (mongoose.models.PaymentTracker.find({ status: 'active' }).select('customerName type dueDate startDate pendingAmount entries.amount emiAmount totalEmis').lean()), nod = tr.filter(t => t.type !== 'emi' && !t.dueDate && C.trackerDue(t).remaining > 0);
+    if (p?.overdue) add('money', 1, 'overdue', '💳', `${some(p.overdue, 'ग्राहक', 'ग्राहकों')} के पैसे की तारीख़ निकल गई`, `कुल बाक़ी ${C.rs(B.due.total)} है।`, ['रिमाइंडर पेज से WhatsApp या फ़ोन करें।', 'नई तारीख़ दें तो वहीं बदलें, पैसा आए तो दर्ज करें।'], { to: '/reminders?type=payment', btn: 'सूची खोलें', who: names([...p.late, ...p.top.filter(x => x.left < 0)].filter((x, i, a) => a.findIndex(y => y.id === x.id) === i), x => x.name) }); else ok('money', 'किसी के पैसे की तारीख़ नहीं निकली');
+    if (nod.length) add('money', 3, 'nodue', '📆', `${some(nod.length, 'बाक़ी पैसे में', 'बाक़ी पैसों में')} देने की तारीख़ नहीं`, 'तारीख़ के बिना ऐप याद नहीं दिला सकता।', ['Payments पेज पर नाम खोलकर तारीख़ भरें।'], { to: '/payments', btn: 'Payments खोलें', who: names(nod, t => t.customerName) });
+  });
+
+  await part('स्टाफ़', async () => {
+    const S = mongoose.models.Staff, list = S ? await S.find({ active: { $ne: false } }).select('staffId name position phone email monthlySalary joinDate').lean() : [], sid = s => String(s.staffId ?? s._id), go = { to: '/staff-management', btn: 'स्टाफ़ पेज खोलें' };
+    const miss1 = (k, lv, ic, l, t, why, fix) => { if (l.length) add('staff', lv, k, ic, t, why, fix, { ...go, who: names(l, s => s.name) }); };
+    miss1('pos', 2, '🏷️', list.filter(s => !s.position), `${list.filter(s => !s.position).length} स्टाफ़ का पद नहीं लिखा`, 'पद से ही तय होता है कि popup और Dashboard में उन्हें क्या दिखे।', ['स्टाफ़ पेज → नाम → ✏️ → पद भरें।']);
+    miss1('mailS', 2, '📧', list.filter(s => !/@/.test(s.email || '')), `${list.filter(s => !/@/.test(s.email || '')).length} स्टाफ़ का ईमेल नहीं`, 'उनके login की OTP उन्हें नहीं, सिर्फ़ आपके फ़ोन पर आएगी।', ['स्टाफ़ पेज → नाम → ✏️ → ईमेल भरें।']);
+    miss1('phS', 3, '📵', list.filter(s => C.phone10(s.phone).length !== 10), `${list.filter(s => C.phone10(s.phone).length !== 10).length} स्टाफ़ का फ़ोन नंबर नहीं`, 'छुट्टी और काम की सूचना में नंबर काम आता है।', ['स्टाफ़ पेज → नाम → ✏️ → फ़ोन भरें।']);
+    const noSal = B.books.filter(L => L.active && L.e.type !== 'rent' && !(L.rateNow > 0)); if (noSal.length) add('staff', 2, 'sal', '💵', `${some(noSal.length, 'कर्मचारी', 'कर्मचारियों')} का वेतन नहीं भरा`, 'इनका हिसाब ₹0 दिख रहा है।', ['सैलरी पेज → नाम → वेतन भरें।'], { to: '/salary-management', btn: 'सैलरी पेज खोलें', who: names(noSal, L => L.e.name) });
+    const days = []; for (let d = T; days.length < 4; d = SL.addDays(d, -1)) if (new Date(`${d}T00:00:00Z`).getUTCDay() && d !== T) days.push(d);
+    const att = await mongoose.models.Attendance.find({ date: { $gte: days.at(-1) } }).select('staffId date checkInTime checkOutTime status').lean(), seen = new Set(att.filter(a => a.checkInTime || a.status === 'Leave').map(a => `${a.staffId}|${a.date}`));
+    const gone = list.filter(s => (!s.joinDate || String(s.joinDate).slice(0, 10) <= days.at(-1)) && days.slice(0, 3).every(d => !seen.has(`${sid(s)}|${d}`)) && !B.leaves.some(l => String(l.staffId) === sid(s) && l.status === 'approved'));
+    if (gone.length) add('staff', 1, 'gone', '🕘', `${some(gone.length, 'कर्मचारी', 'कर्मचारियों')} की 3 दिन से हाज़िरी नहीं`, 'हाज़िरी न लगे तो वेतन में छुट्टी गिनी जाती है।', ['उनसे पूछें कि फ़ोन से हाज़िरी क्यों नहीं लगी (GPS बंद, दूरी, login)।', 'आए थे तो हाज़िरी डैशबोर्ड से दिन ठीक करें।', 'काम छोड़ चुके हों तो स्टाफ़ पेज से "काम छोड़ा" करें।'], { to: '/attendance-dashboard', btn: 'हाज़िरी डैशबोर्ड खोलें', who: names(gone, s => s.name) });
+    const y1 = days[0], noOut = att.filter(a => a.date === y1 && a.checkInTime && !a.checkOutTime); if (noOut.length) add('staff', 3, 'out', '🚪', `${some(noOut.length, 'कर्मचारी ने', 'कर्मचारियों ने')} ${C.fmtD(C.parseD(y1))} को जाने का समय नहीं लगाया`, 'पूरे दिन के घंटे नहीं गिने जा सके।', ['शाम को check-out दबाने की याद दिलाएँ।'], { to: '/attendance-dashboard', btn: 'हाज़िरी डैशबोर्ड खोलें', who: names(noOut, a => list.find(s => sid(s) === String(a.staffId))?.name) });
+    const wait = B.leaves.filter(l => l.status === 'manager_ok' || l.status === 'pending'); if (wait.length) add('staff', 2, 'leave', '🌴', `छुट्टी के ${wait.length} आवेदन पर फ़ैसला बाक़ी`, 'फ़ैसला न हो तो दिन "बिना मंज़ूरी" गिना जाता है।', ['छुट्टी पेज पर मंज़ूर या नामंज़ूर करें।'], { to: '/leave', btn: 'छुट्टी पेज खोलें', who: names(wait, l => l.staffName) });
+    if (!out.some(x => x.a === 'staff')) ok('staff', 'हर स्टाफ़ का पद, ईमेल, वेतन और हाज़िरी ठीक है');
+  });
+
+  await part('सेटिंग्स', async () => {
+    const s = B.shop || {}, stamp = await mongoose.models.ShopSettings.findOne({ key: 'stamp' }).select('stamp').lean(), go = sec => ({ to: `/reports?tab=set&open=${sec}`, btn: '⚙️ यहीं भरें' });
+    if (!s.shopLat) add('set', 1, 'gps', '📍', 'शोरूम की GPS जगह नहीं भरी', 'बिना इसके फ़ोन से हाज़िरी की दूरी नहीं जाँची जा सकती।', ['शोरूम के दरवाज़े पर खड़े होकर सेटिंग्स → हाज़िरी में "📍 यही जगह लें" दबाएँ।'], go('att')); else ok('set', `हाज़िरी ${s.allowedRadius || 100} मीटर के अंदर लगती है`);
+    if (!s.leaveManagerId) add('set', 2, 'mgr', '🌴', 'छुट्टी का मैनेजर नहीं चुना', 'ऐप पद देखकर अंदाज़ा लगा रहा है कि पहली मंज़ूरी कौन देगा।', ['सेटिंग्स → छुट्टी में मैनेजर चुनें।'], go('leave'));
+    if (!s.attendanceRulesStartDate) add('set', 3, 'rules', '📋', 'वेतन कटने के नियम चालू नहीं', 'अभी ग़ैरहाज़िरी और देर पर अपने-आप कटौती नहीं हो रही।', ['सेटिंग्स → हाज़िरी में "नियम कब से" में 1 जनवरी 2027 भरें।'], go('att'));
+    if (!s.salesTarget) add('set', 3, 'goal', '🎯', 'महीने की बिक्री का लक्ष्य नहीं लिखा', 'लक्ष्य हो तो Dashboard और सेल्स के popup में रफ़्तार दिखती है।', ['सेटिंग्स → लक्ष्य में गाड़ियों की संख्या भरें।'], go('goal')); else ok('set', `लक्ष्य: महीने में ${s.salesTarget} गाड़ियाँ`);
+    if (!stamp?.stamp) add('set', 3, 'stamp', '🔏', 'bill की मुहर और हस्ताक्षर नहीं डाले', 'गाड़ी का Tax Invoice बिना मुहर के छपेगा।', ['सेटिंग्स → मुहर में फ़ोटो डालें।'], go('stamp')); else ok('set', 'गाड़ी के bill पर मुहर छपती है');
+  });
+  out.sort((x, y) => x.lv - y.lv);
+  return { at: Date.now(), today: T, areas: AREA, bad: out, good, ...(miss.length || B.miss.length ? { miss: [...new Set([...miss, ...B.miss])] } : {}) };
+}
+module.exports = { report };
