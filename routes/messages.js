@@ -1,239 +1,101 @@
-// routes/messages.js — VP Honda Team Chat (WhatsApp features + push notif)
-const express  = require('express');
-const { isStaff, sameName } = require('../utils/apiLock');      // 🆕
-const router   = express.Router();
-const mongoose = require('mongoose');
-const Message  = require('../models/Message');
-const webpush  = require('web-push');
+// ════════════════════════════════════════════════════════════════════════════
+// routes/messages.js — 💬 Team Chat 🆕 (पूरा नया)
+// ════════════════════════════════════════════════════════════════════════════
+//   GET    /home              मेरे ग्रुप और लोग: आख़िरी संदेश, कितने नए
+//   GET    /unread            { n }   ऊपर के 💬 पर गिनती
+//   GET    /r/:room           ?since=  ?before=     (पहली बार: सबसे नए 40)
+//   POST   /r/:room           संदेश     · POST /r/:room/read
+//   GET    /file/:id          फ़ोटो / आवाज़ / फ़ाइल — दबाने पर ही आती है
+//   PATCH  /m/:id             { text } | { emoji } | { star }      · DELETE /m/:id
+//   GET    /search?q=  /starred      · PUT /groups/:id { ids }  ग्रुप में कौन (मालिक)
+//
+// पहले की ग़लतियाँ जो अब नहीं हैं: 200 संदेश के बाद नए दिखते ही नहीं थे (सबसे पुराने 200 आते थे); दो लोगों की
+// निजी बात कोई भी पढ़ सकता था और उसकी notification सबके फ़ोन पर जाती थी; दूसरे के नाम से संदेश जा सकता था.
+// भेजने वाला अब login से तय होता है, और हर ग्रुप / निजी बात सिर्फ़ उसके लोगों को दिखती है.
+// ════════════════════════════════════════════════════════════════════════════
+const router = require('express').Router(), mongoose = require('mongoose');
+const Message = require('../models/Message'), { MessageFile } = Message, Shop = require('../models/ShopSettings'), N = require('../utils/notify');
 
-const VAPID_PUBLIC_KEY  = 'BKwecIw_aOdebFYVONRm-ZF3au68bNWU1uHPSXkwr1LvV7dIS-b-v614SMT6UgjHbcqigskmSAhFBWHxV9a__TM';
-const VAPID_PRIVATE_KEY = 'BphjFle5WwJGYAMWYMIF2bFT1BypFyCmT35JFXsGYYI';
-webpush.setVapidDetails('mailto:admin@vphonda.com', VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY);
-
-let PushSubscription;
-try { PushSubscription = require('../models/PushSubscription'); } catch { console.warn('[Messages] PushSubscription model missing'); }
-
-// Send push to all EXCEPT sender's device (avoid self-notify)
-async function sendPushToAll(title, body, url, excludeEndpoint) {
-  if (!PushSubscription) return;
-  try {
-    const subs = await PushSubscription.find().lean();
-    if (!subs.length) return;
-    const payload = JSON.stringify({ title, body, url: url || '/chat', icon:'/icons/icon-192x192.png', badge:'/icons/icon-96x96.png' });
-    for (const sub of subs) {
-      if (excludeEndpoint && sub.endpoint === excludeEndpoint) continue;
-      try { await webpush.sendNotification(sub, payload); }
-      catch (err) {
-        if (err.statusCode === 410 || err.statusCode === 404) {
-          await PushSubscription.deleteOne({ endpoint: sub.endpoint });
-        }
-      }
-    }
-  } catch (e) { console.error('[Push]', e.message); }
+const GROUPS = [['general', '🏢 पूरी दुकान'], ['sales', '🏍️ सेल्स'], ['service', '🔧 सर्विस'], ['accounts', '💰 हिसाब'], ['manager', '👔 मैनेजर']];
+const OWNER = 'Admin', MAX = 4 * 1024 * 1024, ROOM_CAP = 40 * 1024 * 1024, LEAN = '-fileData -photo';
+const fail = (http, m) => { throw Object.assign(new Error(m), { http }); };
+const people = async () => { const S = mongoose.models.Staff; return S ? (await S.find({ active: { $ne: false } }).select('staffId name position').lean()).filter(s => String(s.name || '').trim()).map(s => ({ id: String(s.staffId ?? s._id), name: String(s.name).trim(), pos: s.position || '' })) : []; };
+const dm = (a, b) => `dm_${[a, b].sort().join('_')}`;
+async function who(req) {
+  const a = req.auth || { role: 'admin' }, [st, shop] = await Promise.all([people(), Shop.findOne({ key: 'main' }).select('chatGroups').lean()]), owner = a.role === 'admin', s = owner ? null : st.find(x => x.id === String(a.staffId));
+  if (!owner && !s) fail(403, 'आपका नाम चालू स्टाफ़ सूची में नहीं है।');
+  const set = shop?.chatGroups || {}, inG = (g, x) => { const l = Array.isArray(set[g]) && set[g].length ? set[g] : null; return l ? l.includes(x.id) : g === 'manager' ? /manager|मैनेजर/i.test(x.pos) : true; };
+  const me = { id: owner ? 'admin-1' : s.id, name: owner ? OWNER : s.name, owner }, groups = GROUPS.filter(([g]) => owner || inG(g, s)).map(([g, l]) => ({ id: g, room: `group_${g}`, name: l, ids: st.filter(x => inG(g, x)).map(x => x.id), set: !!set[g]?.length }));
+  const others = [...(owner ? [] : [{ id: 'admin-1', name: OWNER, pos: 'मालिक' }]), ...st.filter(x => x.id !== me.id)].map(x => ({ ...x, room: dm(me.name, x.name) }));
+  const rooms = new Map([...groups.map(g => [g.room, { label: g.name, to: [...g.ids, 'admin-1'] }]), ...others.map(o => [o.room, { label: '', to: [o.id] }])]);
+  return { me, groups, others, rooms };
 }
+const wrap = fn => async (req, res) => {
+  try { await fn(req, res, await who(req), req.body || {}); }
+  catch (e) { if (!e.http) console.error('[chat]', e.message); res.status(e.http || 500).json({ error: e.http ? e.message : 'सर्वर पर गड़बड़ी, थोड़ी देर बाद फिर करें।' }); }
+};
+const roomOf = (w, r) => w.rooms.get(String(r)) || fail(403, '🔒 इस बातचीत में आप नहीं हैं।');
+async function one(w, id) { const m = mongoose.isValidObjectId(id) ? await Message.findById(id).select(LEAN).lean() : null; if (!m) fail(404, 'यह संदेश नहीं मिला।'); roomOf(w, m.room); return m; }
+const slim = m => { const o = { ...m, hasFile: m.hasFile || (!m.deleted && ['image', 'video', 'audio', 'document'].includes(m.fileType)) }; delete o.fileData; delete o.photo; delete o.__v; delete o.senderRole; for (const k of Object.keys(o)) if (o[k] === null || o[k] === '' || o[k] === false || o[k] === 0 || (Array.isArray(o[k]) && !o[k].length)) delete o[k]; return o; };
+const KIND = { image: '📷 फ़ोटो', audio: '🎤 आवाज़', document: '📄 फ़ाइल', location: '📍 जगह', video: '🎥 वीडियो' }, brief = m => (m.deleted ? '🚫 हटाया गया' : m.text ? String(m.text).slice(0, 80) : KIND[m.fileType] || 'संदेश');
+const newOnes = w => ({ room: { $in: [...w.rooms.keys()] }, sender: { $ne: w.me.name }, readBy: { $ne: w.me.name }, deleted: { $ne: true } });
 
-// ── SPECIFIC routes FIRST ────────────────────────────────────────────────────
-router.post('/save-subscription', async (req, res) => {
-  try {
-    if (!PushSubscription) return res.status(503).json({ error: 'Push not available' });
-    const sub = req.body;
-    if (!sub?.endpoint) return res.status(400).json({ error: 'Invalid subscription' });
-    await PushSubscription.findOneAndUpdate(
-      { endpoint: sub.endpoint },
-      { endpoint: sub.endpoint, keys: { p256dh: sub.keys?.p256dh, auth: sub.keys?.auth } },
-      { upsert: true, new: true }
-    );
-    res.status(201).json({ message: 'Saved ✅' });
-  } catch (err) { res.status(500).json({ error: err.message }); }
-});
+router.get('/home', wrap(async (_q, res, w) => {
+  const rooms = [...w.rooms.keys()], [last, fresh] = await Promise.all([Promise.all(rooms.map(r => Message.find({ room: r }).sort({ createdAt: -1 }).limit(1).select('room sender text fileType deleted createdAt').lean())), Message.find(newOnes(w)).select('room').limit(500).lean()]);
+  const L = {}, U = {}; last.flat().forEach(m => { L[m.room] = { t: brief(m), by: m.sender, at: m.createdAt }; }); fresh.forEach(m => { U[m.room] = (U[m.room] || 0) + 1; });
+  const add = x => ({ ...x, last: L[x.room] || null, un: U[x.room] || 0 });
+  res.json({ me: w.me, groups: w.groups.map(add), people: w.others.map(add) });
+}));
+router.get('/unread', wrap(async (_q, res, w) => res.json({ n: await Message.countDocuments(newOnes(w)) })));
+router.get('/search', wrap(async (req, res, w) => { const q = String(req.query.q || '').trim().slice(0, 60); if (q.length < 2) return res.json([]); res.json((await Message.find({ room: { $in: [...w.rooms.keys()] }, text: { $regex: q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), $options: 'i' }, deleted: { $ne: true } }).sort({ createdAt: -1 }).limit(40).select(LEAN).lean()).map(slim)); }));
+router.get('/starred', wrap(async (_q, res, w) => res.json((await Message.find({ room: { $in: [...w.rooms.keys()] }, starredBy: w.me.name, deleted: { $ne: true } }).sort({ createdAt: -1 }).limit(60).select(LEAN).lean()).map(slim))));
+router.get('/file/:id', wrap(async (req, res, w) => {
+  const m = await one(w, req.params.id); if (m.deleted) fail(404, 'यह फ़ाइल हटा दी गई है।');
+  const f = m.hasFile ? (await MessageFile.findById(String(m._id)).lean())?.data : await Message.findById(m._id).select('fileData photo').lean().then(x => x?.fileData || x?.photo); if (!f) fail(404, 'फ़ाइल नहीं मिली (90 दिन बाद अपने-आप मिट जाती है)।');
+  res.set('Cache-Control', 'private, max-age=604800').json({ data: f, name: m.fileName || '', type: m.fileType });
+}));
+router.put('/groups/:id', wrap(async (req, res, w, b) => {
+  if (!w.me.owner) fail(403, '🔒 ग्रुप के लोग सिर्फ़ मालिक चुन सकते हैं।'); if (!GROUPS.some(g => g[0] === req.params.id)) fail(404, 'यह ग्रुप नहीं मिला।');
+  const ok = new Set(w.others.map(o => o.id)), ids = [...new Set((Array.isArray(b.ids) ? b.ids : []).map(String))].filter(i => ok.has(i));
+  const s = await Shop.findOne({ key: 'main' }).select('chatGroups').lean(); await Shop.updateOne({ key: 'main' }, { $set: { chatGroups: { ...(s?.chatGroups || {}), [req.params.id]: ids } } }, { upsert: true }); res.json({ ok: true });
+}));
 
-router.delete('/save-subscription', async (req, res) => {
-  try {
-    if (PushSubscription && req.body?.endpoint) {
-      await PushSubscription.deleteOne({ endpoint: req.body.endpoint });
-    }
-    res.json({ ok: true });
-  } catch (err) { res.status(500).json({ error: err.message }); }
-});
+router.get('/r/:room', wrap(async (req, res, w) => {
+  const room = req.params.room, r = roomOf(w, room), at = v => { const d = new Date(String(v)); return Number.isNaN(+d) ? null : d; }, since = at(req.query.since), before = at(req.query.before);
+  if (since) return res.json({ now: new Date(), list: (await Message.find({ room, updatedAt: { $gt: since } }).sort({ createdAt: 1 }).limit(200).select(LEAN).lean()).map(slim) });
+  const now = new Date(), l = await Message.find({ room, ...(before ? { createdAt: { $lt: before } } : {}) }).sort({ createdAt: -1 }).limit(41).select(LEAN).lean();
+  res.json({ now, more: l.length > 40, n: r.to.length, list: l.slice(0, 40).reverse().map(slim) });
+}));
+let size = { at: 0, n: 0 };
+async function room4(bytes) { if (Date.now() - size.at > 10 * 60000) size = { at: Date.now(), n: (await Message.find({ fileSize: { $gt: 0 }, deleted: { $ne: true } }).select('fileSize').lean()).reduce((s, m) => s + (Number(m.fileSize) || 0), 0) }; if (size.n + bytes > ROOM_CAP) fail(413, 'चैट की फ़ाइलों की जगह (40 MB) भर गई है। यह फ़ाइल WhatsApp पर भेजें; पुरानी फ़ाइलें 90 दिन बाद अपने-आप हटती हैं।'); size.n += bytes; }
+router.post('/r/:room', wrap(async (req, res, w, b) => {
+  const room = req.params.room, r = roomOf(w, room), text = String(b.text || '').trim().slice(0, 4000), type = ['image', 'audio', 'document', 'location'].includes(b.fileType) ? b.fileType : 'text', cid = String(b.cid || '').slice(0, 40);
+  const lat = Number(b.location?.lat), lng = Number(b.location?.lng), loc = type === 'location' && Math.abs(lat) <= 90 && Math.abs(lng) <= 180 ? { lat, lng, address: String(b.location.address || '').slice(0, 120) } : undefined;
+  let data = ['image', 'audio', 'document'].includes(type) ? String(b.fileData || '') : '', from = null;
+  if (!data && b.from) { from = await one(w, String(b.from)); if (from.deleted) fail(400, 'यह संदेश हटाया जा चुका है।'); data = from.hasFile ? (await MessageFile.findById(String(from._id)).lean())?.data || '' : (await Message.findById(from._id).select('fileData photo').lean().then(x => x?.fileData || x?.photo || '')); }
+  if (data && !/^data:[\w.+/;= -]{3,100};base64,[A-Za-z0-9+/]/.test(data.slice(0, 140))) fail(400, 'यह फ़ाइल पढ़ी नहीं गई।');
+  const bytes = Math.round(data.length * 0.75); if (bytes > MAX) fail(413, 'फ़ाइल 4 MB से बड़ी है। इसे WhatsApp पर भेजें।');
+  if (!text && !data && !loc && !from) fail(400, 'संदेश ख़ाली है।');
+  if (cid) { const had = await Message.findOne({ room, sender: w.me.name, cid }).select(LEAN).lean(); if (had) return res.json(slim(had)); }
+  if (data) await room4(bytes);
+  const rp = b.replyTo?.id ? { id: String(b.replyTo.id), sender: String(b.replyTo.sender || '').slice(0, 60), text: String(b.replyTo.text || '').slice(0, 80), fileType: String(b.replyTo.fileType || '').slice(0, 12) } : undefined, thumb = type === 'image' && /^data:image\/jpeg;base64,/.test(b.thumb || '') && b.thumb.length < 40000 ? b.thumb : from?.thumb;
+  const m = await Message.create({ room, sender: w.me.name, senderRole: w.me.owner ? 'admin' : 'staff', text: from ? from.text : text, fileType: from ? from.fileType : type, hasFile: !!data, thumb, fileName: String(from?.fileName || b.fileName || '').slice(0, 120) || null, fileSize: bytes, duration: Math.min(600, Math.round(Number(from?.duration || b.duration) || 0)), location: from?.location?.lat ? from.location : loc, replyTo: rp, forwarded: !!from, readBy: [], cid: cid || undefined }), d = m.toObject ? m.toObject() : m;
+  if (data) await MessageFile.create({ _id: String(d._id), data }).catch(async e => { await Message.deleteOne({ _id: d._id }); throw e; });
+  const name = w.me.owner ? 'मालिक' : w.me.name; N.push(r.to.filter(i => i !== w.me.id), r.label ? `${name} · ${r.label.replace(/^\S+\s/, '')}` : `💬 ${name}`, brief(d), `/chat?room=${encodeURIComponent(room)}`, `vph-chat-${room}`, { chat: room });
+  res.status(201).json(slim(d));
+}));
+router.post('/r/:room/read', wrap(async (req, res, w) => { roomOf(w, req.params.room); const r = await Message.updateMany({ room: req.params.room, sender: { $ne: w.me.name }, readBy: { $ne: w.me.name } }, { $addToSet: { readBy: w.me.name } }); res.json({ ok: true, n: r?.modifiedCount || 0 }); }));
 
-router.get('/vapid-public-key', (req, res) => res.json({ publicKey: VAPID_PUBLIC_KEY }));
-
-// ✅ GET starred messages for a user (MUST be before /:room wildcard)
-router.get('/starred/:user', async (req, res) => {
-  try {
-    const msgs = await Message.find({ starredBy: req.params.user, deleted: { $ne: true } })
-      .sort({ createdAt: -1 }).limit(100).lean();
-    res.json(msgs);
-  } catch (err) { res.status(500).json({ error: err.message }); }
-});
-
-// ✅ Search messages (MUST be before /:room wildcard)
-router.get('/search/:user', async (req, res) => {
-  try {
-    const q = (req.query.q || '').trim();
-    if (!q) return res.json([]);
-    const msgs = await Message.find({
-      text: { $regex: q, $options: 'i' },
-      deleted: { $ne: true },
-    }).sort({ createdAt: -1 }).limit(50).lean();
-    res.json(msgs);
-  } catch (err) { res.status(500).json({ error: err.message }); }
-});
-
-// ── WILDCARD routes ─────────────────────────────────────────────────────────
-
-// GET messages
-router.get('/:room', async (req, res) => {
-  try {
-    const { room } = req.params;
-    const limit = parseInt(req.query.limit) || 200;
-    // ✅ since-based: नए + edited + deleted messages sync के लिए deleted को EXCLUDE नहीं करते
-    if (req.query.since) {
-      const query = { room, updatedAt: { $gt: new Date(req.query.since) } };
-      const messages = await Message.find(query).sort({ createdAt: 1 }).limit(limit).lean();
-      return res.json(messages);
-    }
-    // after (_id) based — legacy
-    if (req.query.after) {
-      const query = { room, deleted: { $ne: true } };
-      try { query._id = { $gt: new mongoose.Types.ObjectId(req.query.after) }; } catch {}
-      const messages = await Message.find(query).sort({ createdAt: 1 }).limit(limit).lean();
-      return res.json(messages);
-    }
-    // Initial load — deleted messages को placeholder रखने के लिए include करते हैं
-    const messages = await Message.find({ room }).sort({ createdAt: 1 }).limit(limit).lean();
-    res.json(messages);
-  } catch (err) { res.status(500).json({ error: err.message }); }
-});
-
-// POST message — ✅ FIXED: accept all WhatsApp-style fields
-router.post('/:room', async (req, res) => {
-  try {
-    const { room } = req.params;
-    const {
-      sender, senderRole, text,
-      fileType, fileData, fileName, fileSize, duration, location,
-      photo, forwarded,  // legacy + forward flag
-      replyTo, senderEndpoint,
-    } = req.body;
-    if (!sender) return res.status(400).json({ error: 'sender required' });
-    if (!text && !fileData && !photo && !location) return res.status(400).json({ error: 'message content required' });
-
-    const msg = new Message({
-      room, sender, senderRole: senderRole || 'staff', text: text || '',
-      fileType: fileType || (photo ? 'image' : 'text'),
-      fileData: fileData || photo || null,
-      fileName, fileSize: fileSize || 0, duration: duration || 0,
-      location: location || undefined,
-      photo: photo || null,
-      forwarded: !!forwarded,
-      replyTo,
-    });
-    await msg.save();
-
-    // Push notification — साझेदार sender को छोड़कर सब devices को
-    const roomLabel = room.startsWith('group_') ? `📢 ${room.replace('group_', '').toUpperCase()}` : '💬 DM';
-    let preview = text;
-    if (!preview) {
-      if (fileType === 'image') preview = '📷 Photo भेजी';
-      else if (fileType === 'video') preview = '🎥 Video भेजी';
-      else if (fileType === 'audio') preview = '🎤 Voice message';
-      else if (fileType === 'document') preview = `📄 ${fileName || 'Document'}`;
-      else if (fileType === 'location' || location) preview = '📍 Location share की';
-      else preview = '📩 Message';
-    }
-    sendPushToAll(`${sender} — ${roomLabel}`, preview, `/chat?room=${encodeURIComponent(room)}`, senderEndpoint).catch(() => {});
-
-    res.json(msg);
-  } catch (err) { res.status(500).json({ error: err.message }); }
-});
-
-// ✅ NEW: Edit message (PATCH /:room/:id/edit)
-router.patch('/:room/:id/edit', async (req, res) => {
-  try {
-    const { text, sender } = req.body;
-    const msg = await Message.findById(req.params.id);
-    if (!msg) return res.status(404).json({ error: 'Message not found' });
-    if (msg.sender !== sender || (isStaff(req) && !sameName(msg.sender, req.auth.name))) return res.status(403).json({ error: '🔒 सिर्फ़ अपना संदेश बदल सकते हैं।' });
-    msg.text   = text;
-    msg.edited = true;
-    await msg.save();
-    res.json(msg);
-  } catch (err) { res.status(500).json({ error: err.message }); }
-});
-
-// ✅ Star/unstar message (PATCH /:room/:id/star)
-router.patch('/:room/:id/star', async (req, res) => {
-  try {
-    const { user, star } = req.body;
-    const msg = await Message.findById(req.params.id);
-    if (!msg) return res.status(404).json({ error: 'Message not found' });
-    if (!Array.isArray(msg.starredBy)) msg.starredBy = [];
-    if (star) {
-      if (!msg.starredBy.includes(user)) msg.starredBy.push(user);
-    } else {
-      msg.starredBy = msg.starredBy.filter(u => u !== user);
-    }
-    await msg.save();
-    res.json(msg);
-  } catch (err) { res.status(500).json({ error: err.message }); }
-});
-
-// React to message (PATCH /:room/:id/react) — optional emoji reactions
-router.patch('/:room/:id/react', async (req, res) => {
-  try {
-    const { emoji, user } = req.body;
-    const msg = await Message.findById(req.params.id);
-    if (!msg) return res.status(404).json({ error: 'Message not found' });
-    if (!msg.reactions) msg.reactions = new Map();
-    const current = msg.reactions.get(emoji) || [];
-    const updated = current.includes(user) ? current.filter(u => u !== user) : [...current, user];
-    if (updated.length === 0) msg.reactions.delete(emoji);
-    else msg.reactions.set(emoji, updated);
-    await msg.save();
-    res.json(msg);
-  } catch (err) { res.status(500).json({ error: err.message }); }
-});
-
-// DELETE message
-router.delete('/:room/:id', async (req, res) => {
-  try {
-    // 🆕 स्टाफ़ सिर्फ़ अपना संदेश हटा सकता है
-    if (isStaff(req) && !sameName((await Message.findById(req.params.id).select('sender').lean())?.sender, req.auth.name)) return res.status(403).json({ error: '🔒 सिर्फ़ अपना संदेश हटा सकते हैं।' });
-    // deleted:true + content clear → updatedAt bump होगा → दूसरे devices sync कर लेंगे
-    await Message.findByIdAndUpdate(req.params.id, {
-      deleted: true,
-      text: '🚫 This message was deleted',
-      fileData: null,
-      fileType: 'text',
-      photo: null,
-    });
-    res.json({ ok: true });
-  } catch (err) { res.status(500).json({ error: err.message }); }
-});
-
-// Unread count
-router.get('/:room/unread/:user', async (req, res) => {
-  try {
-    const count = await Message.countDocuments({
-      room: req.params.room,
-      sender: { $ne: req.params.user },
-      readBy: { $nin: [req.params.user] },
-      deleted: { $ne: true },
-    });
-    res.json({ count });
-  } catch (err) { res.status(500).json({ error: err.message }); }
-});
-
-// Mark as read
-router.patch('/:room/read/:user', async (req, res) => {
-  try {
-    await Message.updateMany(
-      { room: req.params.room, sender: { $ne: req.params.user }, readBy: { $nin: [req.params.user] } },
-      { $addToSet: { readBy: req.params.user } },
-    );
-    res.json({ ok: true });
-  } catch (err) { res.status(500).json({ error: err.message }); }
-});
-
+router.patch('/m/:id', wrap(async (req, res, w, b) => {
+  const m = await one(w, req.params.id), me = w.me.name, set = {}; if (m.deleted) fail(400, 'यह संदेश हटाया जा चुका है।');
+  if (b.text !== undefined) { const t = String(b.text).trim().slice(0, 4000); if (m.sender !== me) fail(403, '🔒 सिर्फ़ अपना संदेश बदल सकते हैं।'); if (!t) fail(400, 'संदेश ख़ाली है।'); set.text = t; set.edited = true; }
+  else if (b.emoji) { const e = String(b.emoji); if (!['👍', '❤️', '😂', '🙏', '✅'].includes(e)) fail(400, 'यह निशान नहीं चलता।'); const r = { ...(m.reactions || {}) }, was = (r[e] || []).includes(me); for (const k of Object.keys(r)) { r[k] = r[k].filter(n => n !== me); if (!r[k].length) delete r[k]; } if (!was) r[e] = [...(r[e] || []), me]; set.reactions = r; }
+  else if (b.star !== undefined) set.starredBy = b.star ? [...new Set([...(m.starredBy || []), me])] : (m.starredBy || []).filter(n => n !== me);
+  else fail(400, 'क्या बदलना है, नहीं पहचाना।');
+  await Message.updateOne({ _id: m._id }, { $set: set }); res.json(slim({ ...m, ...set }));
+}));
+router.delete('/m/:id', wrap(async (req, res, w) => {
+  const m = await one(w, req.params.id); if (m.sender !== w.me.name && !w.me.owner) fail(403, '🔒 सिर्फ़ अपना संदेश हटा सकते हैं।');
+  await Message.updateOne({ _id: m._id }, { $set: { deleted: true, text: '', fileType: 'text', fileData: null, photo: null, hasFile: false, fileSize: 0 }, $unset: { thumb: 1, reactions: 1, location: 1 } }); await MessageFile.deleteOne({ _id: String(m._id) }); size.at = 0; res.json({ ok: true });
+}));
 module.exports = router;

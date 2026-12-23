@@ -1278,6 +1278,18 @@ REPORTS.leave = async (req) => {
   };
 };
 
+// 🎂 जन्मदिन — ग्राहक और नॉमिनी (utils/birthday.js, 🎂 पन्ने वाला ही हिसाब)
+REPORTS.birthday = async (req, p) => {
+  const BD = require('../utils/birthday'), T = SL.istToday(), { list } = await BD.people(), q = String(p.q || '').toLowerCase().trim(), all = list.map(x => ({ x, w: BD.when(x.md, T) }));
+  const HI = ['जनवरी', 'फ़रवरी', 'मार्च', 'अप्रैल', 'मई', 'जून', 'जुलाई', 'अगस्त', 'सितंबर', 'अक्टूबर', 'नवंबर', 'दिसंबर'], on = z => `${+z.x.md.slice(3)} ${HI[+z.x.md.slice(0, 2) - 1]}`, line = z => row({ name: z.x.name, sub: [z.x.of ? `${z.x.rel || 'नॉमिनी'} · ग्राहक ${z.x.of}` : 'ग्राहक', z.x.veh].filter(Boolean).join(' · '), right: z.w.n === 0 ? 'आज 🎂' : z.w.n === 1 ? 'कल' : on(z), phone: z.x.ph, link: '/birthdays' });
+  if (q) { const sk = C.skel(q), like = n => { const w = C.skel(n); return sk.length > 0 && sk.every(k => w.some(x => x === k || x.startsWith(k))); }, hit = all.filter(z => `${z.x.name} ${z.x.of || ''}`.toLowerCase().includes(q) || like(z.x.name) || like(z.x.of)); return { type: 'birthday', title: '🎂 जन्मदिन', say: hit.length ? `${hit[0].x.name}: ${on(hit[0])}${hit[0].x.jan1 ? ' (आधार में सिर्फ़ साल हो तो 1 जनवरी छपता है, असली तारीख़ अलग हो सकती है)' : ''}।` : 'इस नाम का जन्मदिन दर्ज नहीं मिला।', tiles: [], rows: hit.slice(0, 40).map(line), total: hit.length, link: '/birthdays' }; }
+  const real = all.filter(z => !z.x.jan1), R = { today: ['आज', z => z.w.n === 0], tomorrow: ['कल', z => z.w.n === 1], week: ['अगले 7 दिन में', z => z.w.n >= 0 && z.w.n <= 7], nextweek: ['अगले हफ़्ते', z => z.w.n > 7 && z.w.n <= 14], month: ['इस महीने', z => z.x.md.slice(0, 2) === T.slice(5, 7)] }, [l, f] = R[p.range] || ['अगले 30 दिन में', z => z.w.n >= 0 && z.w.n <= 30];
+  const hit = real.filter(f).sort((a, b) => a.w.n - b.w.n), n = g => real.filter(g).length;
+  return { type: 'birthday', title: `🎂 ${l} जन्मदिन`, say: hit.length ? `${l} ${hit.length} जन्मदिन ${hit.length === 1 ? 'है' : 'हैं'}: ${hit.slice(0, 3).map(z => z.x.name).join(', ')}${hit.length > 3 ? ' …' : ''}।` : `${l} किसी का जन्मदिन नहीं है।`,
+    tiles: [{ label: 'आज', value: n(z => z.w.n === 0), link: '/birthdays' }, { label: '7 दिन में', value: n(z => z.w.n >= 0 && z.w.n <= 7), link: '/birthdays' }, { label: 'इस महीने', value: n(z => z.x.md.slice(0, 2) === T.slice(5, 7)), link: '/birthdays' }],
+    note: 'जिनकी तारीख़ आधार में सिर्फ़ साल वाली (1 जनवरी) है, वे इसमें नहीं गिने।', rows: hit.slice(0, 60).map(line), total: hit.length, link: '/birthdays' };
+};
+
 // 🧾 महीने के ख़र्च — सैलरी पेज के "🧾 ख़र्च" टैब वाला ही हिसाब (किराया + मद-वार); सिर्फ़ मालिक
 const EXP_LABEL = { electricity: '⚡ बिजली बिल', maintenance: '🔧 मेंटेनेंस', water: '💧 पानी', internet: '📶 इंटरनेट / फ़ोन', repair: '🛠️ मरम्मत', cleaning: '🧹 सफ़ाई', security: '🛡️ चौकीदार / सुरक्षा', tea: '☕ चाय-पानी', stationery: '🖨️ स्टेशनरी / प्रिंट', tax: '🏛️ टैक्स / लाइसेंस', other: '📦 अन्य' };
 REPORTS.expense = async (req, p) => {
@@ -1626,7 +1638,7 @@ router.post('/feedback', limit('feedback', 30, 60 * 1000), wrap(async (req, res)
 // ════════════════════════════════════════════════════════════════════════════
 const GUIDE_KEYS = ['new-sale', 'service-entry', 'parts-entry', 'acc-entry', 'vehicle-stock', 'customers', 'jobcard', 'payment-tracker', 'receipt', 'documents', 'reminders', 'enquiry', 'quotation',
   'price-list', 'attendance', 'incentive-penalty', 'salary', 'pnl', 'chat', 'parts', 'pickup', 'login-pin', 'offline',
-  'sop', 'import-center', 'invoices', 'attendance-dashboard', 'rto', 'salary-slip', 'salary-structure', 'rent', 'notifications', 'my-salary', 'leave', 'expenses'];
+  'sop', 'import-center', 'invoices', 'attendance-dashboard', 'rto', 'salary-slip', 'salary-structure', 'rent', 'notifications', 'my-salary', 'leave', 'expenses', 'birthday', 'meeting'];
 
 async function callClaude(system, user) {
   const key = process.env.ANTHROPIC_API_KEY;

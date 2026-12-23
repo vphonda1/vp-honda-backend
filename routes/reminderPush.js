@@ -23,10 +23,11 @@ function run(opts) {                                // एक साथ दो �
   return busy;
 }
 const leaves = () => require('./leaves').nudge();       // 🆕 🌴 छुट्टी पर फ़ैसला बाक़ी → जिसके पास रुकी है उसे याद
+const more = () => { require('../utils/birthday').morning(); require('./meetings').nudge(); };      // 🆕 🎂 सुबह: आज किसका जन्मदिन · 🎥 मीटिंग से 15 मिनट पहले याद
 const wrap = fn => async (req, res) => { try { await fn(req, res); } catch (e) { console.error('[reminder-push]', e.message); res.status(503).json({ ok: false, error: 'सर्वर अभी तैयार नहीं — 1 मिनट बाद देखें' }); } };
 
 router.post('/run', wrap(async (req, res) => {
-  leaves();
+  leaves(); more();
   res.json(await run({ slot: Number(req.query.slot) || null, note: req.query.note === 'vercel-db' ? 'vercel-db' : '' }));
 }));
 router.get('/list', wrap(async (_req, res) => {
@@ -56,7 +57,7 @@ router.post('/test', wrap(async (req, res) => {
 function start() {
   const tick = async () => {
     if (mongoose.connection.readyState !== 1) return;
-    leaves();
+    leaves(); more();
     try { const r = await run({}); if (r.mode === 'sent') console.log('[reminders] छूटे हुए भेजे:', r.slots, r.sent); }
     catch (e) { console.error('[reminders]', e.message); }
   };
