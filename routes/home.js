@@ -44,6 +44,7 @@ router.get('/sheet', wrap(async (req, res) => {
 const PG = require('../utils/pageData');
 router.get('/vehicles', wrap(async (req, res) => res.json(await PG.vehicles(authOf(req), String(req.query.range || 'all').slice(0, 12)))));
 router.get('/customer/:id', wrap(async (req, res) => { const d = await PG.customer(authOf(req), String(req.params.id)); if (!d) return res.status(404).json({ error: 'यह ग्राहक नहीं मिला।' }); res.json(d); }));
+router.get('/outside', wrap(async (req, res) => res.json(await PG.outside(authOf(req)))));      // 🆕 बाहर की गाड़ियाँ
 router.get('/calendar', wrap(async (req, res) => res.json(await PG.calendar(authOf(req), String(req.query.m || '')))));
 router.get('/payments', wrap(async (req, res) => res.json(await PG.payments(authOf(req)))));
 

@@ -40,26 +40,31 @@ router.post('/', async (req, res) => {
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
+/** खाते में पैसा जमा (रसीद पेज भी यही चलाता है) → { doc, entryId } */
+async function addPayment(id, { amount, date, mode, note, receivedBy }) {
+  const doc = await PT.findById(id); if (!doc) return null;
+  doc.entries.push({ amount: +amount, date: date || new Date(), mode: ['cash', 'upi', 'cheque', 'neft', 'other'].includes(mode) ? mode : mode ? 'other' : 'cash', note, receivedBy });
+  const paid = doc.entries.reduce((s, e) => s + (e.amount || 0), 0);
+  if (doc.type === 'emi' && doc.emiAmount > 0) doc.paidEmis = Math.min(doc.totalEmis, Math.floor(paid / doc.emiAmount));
+  if (paid >= (doc.type === 'emi' ? doc.emiAmount * doc.totalEmis : doc.pendingAmount)) doc.status = 'completed';
+  await doc.save(); await tellDue(doc);
+  return { doc, entryId: String(doc.entries[doc.entries.length - 1]._id || '') };
+}
+async function removePayment(id, entryId) {
+  const doc = await PT.findById(id); if (!doc) return null;
+  doc.entries = doc.entries.filter(e => String(e._id) !== String(entryId));
+  if (doc.type === 'emi' && doc.emiAmount > 0) doc.paidEmis = Math.floor(doc.entries.reduce((s, e) => s + (e.amount || 0), 0) / doc.emiAmount);
+  doc.status = 'active';
+  await doc.save(); await tellDue(doc);
+  return doc;
+}
 // POST add payment entry
 router.post('/:id/payment', async (req, res) => {
   try {
-    const { amount, date, mode, note, receivedBy } = req.body;
-    if (!amount || amount <= 0) return res.status(400).json({ error: 'Valid amount required' });
-    const doc = await PT.findById(req.params.id);
-    if (!doc) return res.status(404).json({ error: 'Not found' });
-    doc.entries.push({ amount: +amount, date: date || new Date(), mode: mode || 'cash', note, receivedBy });
-    // Auto-update paidEmis for EMI type
-    if (doc.type === 'emi' && doc.emiAmount > 0) {
-      const totalPaid = doc.entries.reduce((s, e) => s + (e.amount || 0), 0);
-      doc.paidEmis = Math.min(doc.totalEmis, Math.floor(totalPaid / doc.emiAmount));
-    }
-    // Auto-complete if fully paid
-    const totalPaid = doc.entries.reduce((s, e) => s + (e.amount || 0), 0);
-    const totalDue = doc.type === 'emi' ? doc.emiAmount * doc.totalEmis : doc.pendingAmount;
-    if (totalPaid >= totalDue) doc.status = 'completed';
-    await doc.save();
-    await tellDue(doc);
-    res.json(doc);
+    if (!(Number(req.body.amount) > 0)) return res.status(400).json({ error: 'कितना पैसा मिला, भरें।' });
+    const r = await addPayment(req.params.id, req.body);
+    if (!r) return res.status(404).json({ error: 'यह खाता नहीं मिला।' });
+    res.json(r.doc);
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
@@ -76,17 +81,8 @@ router.patch('/:id', async (req, res) => {
 // DELETE payment entry
 router.delete('/:id/payment/:entryId', async (req, res) => {
   try {
-    const doc = await PT.findById(req.params.id);
-    if (!doc) return res.status(404).json({ error: 'Not found' });
-    doc.entries = doc.entries.filter(e => String(e._id) !== req.params.entryId);
-    // Recalculate paidEmis
-    if (doc.type === 'emi' && doc.emiAmount > 0) {
-      const totalPaid = doc.entries.reduce((s, e) => s + (e.amount || 0), 0);
-      doc.paidEmis = Math.floor(totalPaid / doc.emiAmount);
-    }
-    doc.status = 'active';
-    await doc.save();
-    await tellDue(doc);
+    const doc = await removePayment(req.params.id, req.params.entryId);
+    if (!doc) return res.status(404).json({ error: 'यह खाता नहीं मिला।' });
     res.json(doc);
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
@@ -131,3 +127,4 @@ router.get('/summary/stats', async (req, res) => {
 });
 
 module.exports = router;
+Object.assign(module.exports, { addPayment, removePayment });

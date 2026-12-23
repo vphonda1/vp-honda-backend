@@ -1443,7 +1443,7 @@ REPORTS.customers = async () => {
   const [c, s, v] = await Promise.all([Customer.estimatedDocumentCount(), SD ? SD.estimatedDocumentCount() : 0, Visitor.estimatedDocumentCount()]);
   return {
     type: 'customers', title: '👥 ग्राहक', say: `कुल ${c} बिक्री वाले ग्राहक और ${s} गाड़ियों का सर्विस रिकॉर्ड है।`,
-    tiles: [{ label: 'बिक्री ग्राहक', value: c, link: '/customers' }, { label: 'सर्विस रिकॉर्ड', value: s, link: '/service-customers' }, { label: 'इंक्वायरी (कुल)', value: v, link: '/visitors' }],
+    tiles: [{ label: 'बिक्री ग्राहक', value: c, link: '/customers' }, { label: 'सर्विस रिकॉर्ड', value: s, link: '/customers?tab=outside' }, { label: 'इंक्वायरी (कुल)', value: v, link: '/visitors' }],
     rows: [], total: 0, link: '/customers',
   };
 };
