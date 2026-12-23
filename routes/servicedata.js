@@ -4,6 +4,8 @@
 
 const router   = require('express').Router();
 const mongoose = require('mongoose');
+const { serial } = require('../utils/partStock');
+const { settleDates } = require('../utils/billDates');       // 🆕 📅
 
 let ServiceData;
 try { ServiceData = mongoose.model('ServiceData'); } catch {
@@ -191,7 +193,9 @@ router.post('/records/import', async (req, res) => {
     for (const [key, d] of seen) { const o = old.get(key); if (!o) added++; else if (F.some(f => String(o[f] ?? '') !== String(d[f]))) changed++; else continue; ops.push({ updateOne: { filter: { key }, update: { $set: d }, upsert: true } }); }
     for (let i = 0; i < ops.length; i += 500) await M.bulkWrite(ops.slice(i, i + 500), { ordered: false });
     const gone = [...old.keys()].filter(k => !seen.has(k)); if (gone.length) await M.deleteMany({ key: { $in: gone } });
-    res.json({ ok: true, total: seen.size, added, changed, removed: gone.length });
+    // 📅 सर्विस की असली तारीख़ आ गई → bill, रक़म और parts उसी दिन में गिनें
+    const dates = await serial(settleDates).catch(e => { console.error('bill की तारीख़:', e.message); return null; });
+    res.json({ ok: true, total: seen.size, added, changed, removed: gone.length, dates });
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
 

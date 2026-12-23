@@ -160,8 +160,8 @@ const CUST_FIELDS = 'customerName name fatherName phone mobileNo vehicleModel va
 const SD_FIELDS = 'regNo customerName phone vehicle purchaseDate firstServiceDate secondServiceDate thirdServiceDate fourthServiceDate fifthServiceDate sixthServiceDate seventhServiceDate pendingAmount paymentDueDate paymentReceivedDate insuranceDate insuranceStartDate insuranceRenewed rtoDoneDate reminderState';
 const PT_FIELDS = 'customerName customerPhone vehicleModel regNo chassisNo type status emiAmount totalEmis pendingAmount startDate entries.amount entries.date financer';
 
-/** bill का दिन (IST, ms) — import का दिन नहीं, bill पर लिखी तारीख़ */
-const billDay = (i) => parseD(i.invoiceDate) ?? C.istDay(new Date(i.createdAt || Date.now()).getTime());
+/** bill का दिन (IST, ms) — जिस दिन सर्विस हुई / invoice कटा; चढ़ाने का दिन नहीं (utils/billDates.js) */
+const billDay = (i) => parseD(i.svcDate) ?? parseD(i.invoiceDate) ?? C.istDay(new Date(i.createdAt || Date.now()).getTime());
 const custName = (c) => c.customerName || c.name || '';
 const custPhone = (c) => c.phone || c.mobileNo || '';
 const regKey = (r) => String(r || '').toUpperCase().replace(/[\s-]/g, '');
@@ -380,7 +380,7 @@ async function buildCard(kind, id, intents, tier) {
     if (invQ) {
       // सिर्फ़ पार्ट्स / सर्विस bill — पहले यहाँ गाड़ी का bill भी आ जाता था
       const list = (await Invoice.find({ ...invQ, invoiceType: { $nin: ['sales', 'vehicle'] } })
-        .select('invoiceNumber invoiceType invoiceDate serviceType serviceKm importedFrom totals.totalAmount createdAt').limit(40).lean())
+        .select('invoiceNumber invoiceType invoiceDate svcDate serviceType serviceKm importedFrom totals.totalAmount createdAt').limit(40).lean())
         .filter(i => K.typeOf(i) === 'service' && !K.isJunkNo(i))
         .map(i => ({ i, d: billDay(i) })).sort((a, z) => z.d - a.d);
       if (list.length) {
@@ -699,6 +699,7 @@ REPORTS.stock = async (req, p) => {
 const nearDates = (b) => [
   { createdAt: { $gte: new Date(b.from - 3 * DAY), $lt: new Date(b.to + 3 * DAY) } },
   { invoiceDate: { $gte: C.isoDay(b.from - 2 * DAY), $lt: C.isoDay(b.to + 2 * DAY) } },
+  { svcDate: { $gte: C.isoDay(b.from - 2 * DAY), $lt: C.isoDay(b.to + 2 * DAY) } },
   { invoiceDate: /^\d{1,2}[/.-]/ },                                      // बहुत पुराने bill: 21/12/2026
 ];
 
@@ -708,7 +709,7 @@ REPORTS.jobcard = async (req, p) => {
   const q = { invoiceType: { $nin: ['sales', 'vehicle'] } };
   // bill की अपनी तारीख़ से — import आज हुआ हो तो भी पुराना bill अपने महीने में गिने
   if (b.from !== null) q.$or = nearDates(b);
-  const docs = await Invoice.find(q).select('invoiceNumber invoiceType importedFrom customerName customerPhone vehicle regNo invoiceDate serviceType totals.totalAmount createdAt').sort({ createdAt: -1 }).limit(5000).lean();
+  const docs = await Invoice.find(q).select('invoiceNumber invoiceType importedFrom customerName customerPhone vehicle regNo invoiceDate svcDate serviceType totals.totalAmount createdAt').sort({ createdAt: -1 }).limit(5000).lean();
   const rows = [];
   let sum = 0;
   for (const d of docs) {
@@ -848,7 +849,8 @@ REPORTS.rto = async (req, p) => {
 };
 
 // ⏳ बाक़ी पैसा — PaymentTracker (+ ServiceData का बाक़ी, अगर tracker में नहीं)
-REPORTS.pending = async (req, p) => {
+/** किसका कितना बाक़ी — Payment Tracker + सर्विस data (एक ग्राहक दो बार नहीं). Dashboard भी यही लेता है */
+async function pendingOf(p) {
   const ranged = p.range && p.range !== 'all';
   const b = C.rangeBounds(p.range || 'all', 'pending');
   const [trackers, sds] = await Promise.all([
@@ -885,8 +887,13 @@ REPORTS.pending = async (req, p) => {
         right: rs(amt), phone: ph, phoneMasked: maskPhone(sd.phone), pick: pickOf('sd', sd), _v: amt }));
     }
   }
-  rows.sort((a, z) => z._v - a._v); rows.forEach(r => delete r._v);
-  const lbl = p.status === 'defaulted' ? 'डिफ़ॉल्टर' : ranged ? `${b.label} देय` : 'बाक़ी पैसा';
+  rows.sort((a, z) => z._v - a._v);
+  return { rows, total, defaulted, ranged, label: b.label };
+}
+REPORTS.pending = async (req, p) => {
+  const { rows, total, defaulted, ranged, label } = await pendingOf(p);
+  rows.forEach(r => delete r._v);
+  const lbl = p.status === 'defaulted' ? 'डिफ़ॉल्टर' : ranged ? `${label} देय` : 'बाक़ी पैसा';
   return {
     type: 'pending', title: `⏳ ${lbl}`,
     say: `${rows.length} ग्राहकों का कुल ${rs(total)} बाक़ी है${defaulted ? `, ${defaulted} डिफ़ॉल्टर` : ''}।`,
@@ -1003,7 +1010,7 @@ REPORTS.staff = async (req, p) => {
     };
   }
   // महीने का रजिस्टर (मालिक / मैनेजर)
-  if (p.status === 'monthly' || p.range === 'month' || p.range === 'lastmonth') return attendanceReport(req, p);
+  if (p.status === 'monthly' || p.range === 'month' || p.range === 'lastmonth' || /^\d{4}-\d\d$/.test(p.range)) return attendanceReport(req, p);
   // एक दिन की हाज़िरी
   const attLink = req.tier === 'owner' ? '/attendance-dashboard' : '/staff-management';
   const day = C.isoDay(p.range === 'yesterday' ? Date.now() - DAY : Date.now());
@@ -1030,7 +1037,7 @@ REPORTS.staff = async (req, p) => {
 };
 
 // 🗓️ महीने की हाज़िरी — हाज़िरी डैशबोर्ड वाला ही हिसाब
-const monthOf = (p) => { const t = SL.istToday(); if (p.range !== 'lastmonth') return t.slice(0, 7); const [y, m] = t.split('-').map(Number); return m === 1 ? `${y - 1}-12` : `${y}-${String(m - 1).padStart(2, '0')}`; };
+const monthOf = (p) => { const t = SL.istToday(); if (/^\d{4}-\d\d/.test(p.range || '')) return p.range.slice(0, 7); if (p.range !== 'lastmonth') return t.slice(0, 7); const [y, m] = t.split('-').map(Number); return m === 1 ? `${y - 1}-12` : `${y}-${String(m - 1).padStart(2, '0')}`; };
 const isMe = (req, L) => (L.e.staffRef && String(L.e.staffRef) === String(req.user.staffId)) || String(L.e.name || '').trim().toLowerCase() === String(req.user.name || '').trim().toLowerCase();
 const LV_ST = { paid: '🌴 छुट्टी मंज़ूर — वेतन नहीं कटा', cut: '🌴 छुट्टी मंज़ूर — वेतन कटा', pending: '⏳ आवेदन मंज़ूर नहीं हुआ', manager_ok: '⏳ आवेदन मंज़ूर नहीं हुआ', rejected: '❌ छुट्टी नामंज़ूर' };
 const attLine = (m) => !m.days.some(d => d.a) ? 'हाज़िरी दर्ज नहीं' : `आए ${m.present}${m.half ? ` (${m.half} आधे)` : ''} · छुट्टी ${m.autoAbsent}${m.penCount ? ` (${m.penCount} बिना मंज़ूरी)` : ''} · देर ${m.late}`;
@@ -1194,7 +1201,7 @@ REPORTS.parts = async (req, p) => {
 // 🧾 बिल — गाड़ी और पार्ट्स अलग-अलग; नंबर से एक bill; दोहरे bill
 REPORTS.bills = async (req, p) => {
   const link = '/invoice-management', imp = '/data-import';
-  const F = 'invoiceNumber invoiceType invKey importedFrom isManualEntry customerName customerPhone vehicle regNo frameNo invoiceDate totals.totalAmount createdAt';
+  const F = 'invoiceNumber invoiceType invKey importedFrom isManualEntry customerName customerPhone vehicle regNo frameNo invoiceDate svcDate totals.totalAmount createdAt';
   const TY = { vehicle: '🏍️ गाड़ी', service: '🔩 पार्ट्स' };
   const line = (i) => row({ name: `${TY[K.typeOf(i)]} #${i.invoiceNumber || '—'} — ${i.customerName || '—'}`, sub: [i.vehicle, i.regNo, fmtD(billDay(i))].filter(Boolean).join(' · '),
     right: rs(i.totals?.totalAmount), phone: phone10(i.customerPhone), phoneMasked: maskPhone(i.customerPhone), link: `/invoice/${i._id}` });
@@ -1255,7 +1262,7 @@ REPORTS.leave = async (req) => {
 // 🧾 महीने के ख़र्च — सैलरी पेज के "🧾 ख़र्च" टैब वाला ही हिसाब (किराया + मद-वार); सिर्फ़ मालिक
 const EXP_LABEL = { electricity: '⚡ बिजली बिल', maintenance: '🔧 मेंटेनेंस', water: '💧 पानी', internet: '📶 इंटरनेट / फ़ोन', repair: '🛠️ मरम्मत', cleaning: '🧹 सफ़ाई', security: '🛡️ चौकीदार / सुरक्षा', tea: '☕ चाय-पानी', stationery: '🖨️ स्टेशनरी / प्रिंट', tax: '🏛️ टैक्स / लाइसेंस', other: '📦 अन्य' };
 REPORTS.expense = async (req, p) => {
-  const now = SL.istToday().slice(0, 7), last = SL.addDays(`${now}-01`, -1).slice(0, 7), all = p.range === 'all', mk = p.range === 'lastmonth' ? last : now;
+  const all = p.range === 'all', mk = monthOf(p);
   const link = '/salary-management?tab=exp', label = all ? 'अब तक' : SL.fmtMonth(mk);
   const [list, L] = await Promise.all([Expense.find({ cancelled: { $ne: true }, ...(all ? {} : { month: mk }) }).lean(), books()]);
   const rent = L.filter(x => x.e.type === 'rent').reduce((t, x) => t + x.months.filter(m => !m.notStarted && (all || m.mk === mk)).reduce((a, m) => a + (m.earned || 0), 0), 0);
@@ -1304,15 +1311,17 @@ function pnlNums(r) {
 }
 REPORTS.profit = async (req, p) => {
   if (req.tier !== 'owner') throw Object.assign(new Error('forbidden'), { code: 403 });
-  const rows = await withPurchases(await PnlMonth.find({ key: { $ne: '_meta' } }).select('m y veh fin cash access rto ins service ew gift accesory rent other parts pft').lean());     // Dashboard वाला ही हिसाब
+  const rows = (await withPurchases(await PnlMonth.find({ key: { $ne: '_meta' } }).select('m y veh fin cash access rto ins service ew gift accesory rent other parts pft').lean())).filter(r => r.source !== 'app');      // जिस महीने का Excel नहीं आया, सिर्फ़ ऐप की ख़रीद है — उसे घाटा न कहो
+      // Dashboard वाला ही हिसाब
   const ord = (r) => r.y * 12 + MON.indexOf(r.m);
   rows.sort((a, z) => ord(a) - ord(z));
   const { y, m } = C.istParts();
-  const want = p.range === 'lastmonth' ? (y * 12 + m - 2) : (y * 12 + m - 1);
+  const pm = /^(\d{4})-(\d\d)$/.exec(p.range || '');
+  const want = pm ? +pm[1] * 12 + +pm[2] - 1 : p.range === 'lastmonth' ? (y * 12 + m - 2) : (y * 12 + m - 1);
   let cur = rows.find(r => ord(r) === want);
   let note = 'अनुमानित — पक्का हिसाब CA से मिलाएँ। (P&L में Access = गाड़ी बिक्री का मुनाफ़ा, कमाई में जोड़ा है)';
-  if (!cur && rows.length) { cur = rows[rows.length - 1]; note = `इस महीने का P&L अभी import नहीं हुआ — आख़िरी (${cur.m} ${cur.y}) दिखा रहे हैं। ` + note; }
-  if (!cur) return { type: 'profit', title: '💹 मुनाफ़ा', say: 'P&L का कोई महीना अभी दर्ज नहीं — Dashboard के Profit टैब में Excel import करें।', tiles: [], rows: [], total: 0, link: '/dashboard?tab=profit' };
+  if (!cur && rows.length) { cur = rows[rows.length - 1]; note = `इस अवधि का P&L अभी import नहीं हुआ — आख़िरी (${cur.m} ${cur.y}) दिखा रहे हैं। ` + note; }
+  if (!cur) return { type: 'profit', title: '💹 मुनाफ़ा', say: 'P&L का कोई महीना अभी दर्ज नहीं — इंपोर्ट केंद्र से Excel import करें।', tiles: [], rows: [], total: 0, link: '/dashboard?open=profit' };
   const prev = rows.find(r => ord(r) === ord(cur) - 1);
   const a = pnlNums(cur), b = pnlNums(prev);
   const diff = b ? a.pft - b.pft : null;
@@ -1321,12 +1330,12 @@ REPORTS.profit = async (req, p) => {
     type: 'profit', title: `💹 मुनाफ़ा — ${a.label}`,
     say: `${a.label} में शुद्ध मुनाफ़ा ${rs(a.pft)}${diff !== null ? `, पिछले महीने से ${diff >= 0 ? rs(diff) + ' ज़्यादा' : rs(-diff) + ' कम'}` : ''}।`,
     tiles: [
-      { label: 'कुल कमाई', value: rs(a.inc), link: '/dashboard?tab=profit' }, { label: 'ख़र्च', value: rs(a.exp) },
+      { label: 'कुल कमाई', value: rs(a.inc), link: '/dashboard?open=profit' }, { label: 'ख़र्च', value: rs(a.exp) },
       { label: 'शुद्ध मुनाफ़ा', value: rs(a.pft) }, { label: 'गाड़ियाँ', value: a.veh },
       ...(b ? [{ label: `पिछला (${b.label})`, value: rs(b.pft) }] : []),
       ...(ytd !== null ? [{ label: 'अब तक कुल', value: rs(ytd) }] : []),
     ],
-    note, rows: [], total: 0, link: '/dashboard?tab=profit',
+    note, rows: [], total: 0, link: '/dashboard?open=profit',
   };
 };
 
@@ -1491,17 +1500,16 @@ router.get('/brief', limit('brief', 20, 60 * 1000), wrap(async (req, res) => {
     const sopRep = await mongoose.models.SopEntry?.findOne({ kind: 'report', date: today, staffId: String(u.staffId) })
       .select('status formKey data.checks').lean().catch(() => null);
     const sopRole = await require('./sop').roleOfStaff(u.staffId).catch(() => '');
-    // 🆕 🚗 RTO की याद — सेल्स / रिसेप्शन / मैनेजर को (मैकेनिक को नहीं)
-    const rto = (['sales', 'reception'].includes(sopRole) || req.tier === 'manager')
-      ? await require('./rto').dueList(15).catch(() => []) : [];
+    const leave = await require('./leaves').forBrief(u).catch(() => null);      // 🆕 🌴 मेरी छुट्टी; मैनेजर को मंज़ूरी बाक़ी
+    // 🆕 👋 "आज आपके लिए" — पद के हिसाब से (utils/popup.js); मालिक ⚙️ सेटिंग्स से बदल सकते हैं
+    const isMgr = req.tier === 'manager' || await require('./leaves').isManager(u.staffId).catch(() => false);
+    const mine2 = await require('../utils/popup').cardsFor(u, sopRole, isMgr).catch(e => { console.error('[popup]', e.message); return { cards: [], notice: '' }; });
     return res.json({
       role: 'staff', tier: req.tier, name: u.name, staffId: u.staffId, today,
       attendance: att ? { in: att.checkInTime, out: att.checkOutTime, late: !!att.isLate, status: att.status } : null,
       tasks: list, upcoming, reportSent: mine > 0,
       sop: sopRep ? { status: sopRep.status, formKey: sopRep.formKey, checks: Object.values(sopRep.data?.checks || {}).filter(Boolean).length } : null,
-      sopRole, rto,
-      remind: await RD.brief().catch(() => null),                              // 🆕 🔔 आज किन ग्राहकों को याद करना है
-      leave: await require('./leaves').forBrief(u).catch(() => null),      // 🆕 🌴 मेरी छुट्टी; मैनेजर को मंज़ूरी बाक़ी
+      sopRole, cards: mine2.cards, notice: mine2.notice, leave,
     });
   }
 
@@ -1643,3 +1651,6 @@ router.post('/ask', limit('ai', 40, 60 * 60 * 1000), wrap(async (req, res) => {
 }));
 
 module.exports = router;
+// 🆕 Dashboard (utils/homeData.js) इन्हीं से गिनता है — ताकि सहायक और Dashboard में कभी अलग आँकड़ा न आए
+RD.also.push(() => { C.cacheDrop('r:'); C.cacheDrop('live-rem'); });      // कुछ भी सेव हुआ → सहायक भी उसी पल ताज़ा
+Object.assign(module.exports, { REPORTS, pendingOf, billDay, pnlNums, attLine, isMe });

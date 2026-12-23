@@ -9,6 +9,7 @@ const K = require('../utils/billKey');        // 🆕 bill की पहचा�
 const { serial, applyInvoice, revertBills, countMissing } = require('../utils/partStock');
 const { cool, brief, score, ensureKeys, forgetKeys, importCtx, importOne, healVehicles, sameService } = require('../utils/billImport');
 const { partyOf } = require('../utils/billParty');   // 🆕 bill कहाँ जाएगा — सारे नियम वहीं
+const { soon: datesSoon } = require('../utils/billDates');   // 🆕 📅 bill सर्विस की असली तारीख़ में गिने
 const { settle } = require('../utils/inventory');         // 🆕 आख़िर में stock का मिलान
 
 // ════════════════════════════════════════════════════════════
@@ -149,7 +150,7 @@ const extractTextFromPDF = async (pdfBuffer, filename) => {
 // ════════════════════════════════════════════════════════════
 
 // import के अलावा यहीं से bill जुड़े / बदले / हटे → import की याद रखी सूची बेकार
-router.use((req, res, next) => { if (req.method !== 'GET' && !/^\/(import|import-batch|import-excel|parse-pdf)$/.test(req.path)) cool(); next(); });
+router.use((req, res, next) => { if (req.method !== 'GET' && !/^\/(import|import-batch|import-excel|parse-pdf)$/.test(req.path)) cool(); if (req.method !== 'GET' && !/^\/(stamp|parse-pdf)$/.test(req.path)) res.on('finish', () => datesSoon()); next(); });
 
 const isId = (v) => /^[0-9a-fA-F]{24}$/.test(String(v || ''));
 /** id या नंबर से bill. एक ही नंबर गाड़ी और पार्ट्स दोनों में हो तो ?type= देखो; न दिया हो तो पार्ट्स वाला */
@@ -168,7 +169,7 @@ router.get('/', async (req, res) => {
     const type = ['vehicle', 'service'].includes(req.query.type) ? req.query.type : '';
     if (type) await ensureKeys();
     let q = Invoice.find(type ? { invoiceType: type } : {}).sort({ createdAt: -1 });
-    if (req.query.lite) q = q.select('invoiceNumber invoiceType customerName customerPhone vehicle regNo frameNo invoiceDate totals.totalAmount importedFrom createdAt');
+    if (req.query.lite) q = q.select('invoiceNumber invoiceType customerName customerPhone vehicle regNo frameNo invoiceDate svcDate totals.totalAmount importedFrom createdAt');
     const list = await q.lean();                                            // lean = तेज़
     if (req.query.lite) return res.json(list);
     res.json(list.map(i => ({ invoiceType: 'service', customerName: '', items: [], totals: {}, ...i })));

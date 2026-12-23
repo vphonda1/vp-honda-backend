@@ -81,7 +81,7 @@ router.get('/moves', wrap(async (req, res) => {
 // एक गाड़ी के कई bill. bill में कभी गाड़ी नंबर होता है, कभी chassis, कभी बिक्री का S No — तीनों से एक ही गाड़ी पहचानो
 async function vehicles() {
   const [bills, custs] = await Promise.all([
-    Invoice.find({ invoiceType: { $nin: ['vehicle', 'sales'] } }).select('invoiceNumber invoiceType invoiceDate customerName customerPhone vehicle regNo frameNo saleNo serviceNumber serviceKm serviceType totals totalAmount grandTotal items parts needsNo importedFrom isManualEntry').lean(),
+    Invoice.find({ invoiceType: { $nin: ['vehicle', 'sales'] } }).select('invoiceNumber invoiceType invoiceDate svcDate customerName customerPhone vehicle regNo frameNo saleNo serviceNumber serviceKm serviceType totals totalAmount grandTotal items parts needsNo importedFrom isManualEntry').lean(),
     Customer.find({}).select('sNo chassisNo registrationNo customerName name phone vehicleModel invoiceDate').lean(),
   ]);
   const saleNo = new Map(custs.filter(c => c.sNo).map(c => [K.noKey(c.sNo), c])), saleFr = new Map(custs.filter(c => K.frameKey(c.chassisNo)).map(c => [K.frameKey(c.chassisNo), c]));
@@ -97,9 +97,9 @@ async function vehicles() {
   const g = new Map();
   for (const x of keyed) { const r = top(x.k); g.set(r, [...(g.get(r) || []), x]); }
   return [...g.entries()].map(([key, l]) => {
-    l.sort((a, b) => (K.ymd(a.b.invoiceDate) < K.ymd(b.b.invoiceDate) ? -1 : 1));
+    l.sort((a, b) => (K.countDay(a.b) < K.countDay(b.b) ? -1 : 1));
     const pick = f => { for (let i = l.length - 1; i >= 0; i--) if (String(l[i].b[f] || '').trim()) return l[i].b[f]; return ''; }, c = l.map(x => x.c).find(Boolean);
-    const visits = l.map(({ b }, i) => ({ n: i + 1, id: String(b._id), bill: b.invoiceNumber, d: K.ymd(b.invoiceDate), svc: Number(b.serviceNumber) || null, km: Number(b.serviceKm) || 0, type: b.serviceType || '', total: Math.round(K.amountOf(b)),
+    const visits = l.map(({ b }, i) => ({ n: i + 1, id: String(b._id), bill: b.invoiceNumber, d: K.countDay(b), svc: Number(b.serviceNumber) || null, km: Number(b.serviceKm) || 0, type: b.serviceType || '', total: Math.round(K.amountOf(b)),
       parts: K.itemsOf(b).map(i2 => ({ code: i2.partNo || '', name: i2.description || i2.partName || '', q: saneQty(i2), ...(isWork(i2.partNo, i2.description) ? { work: true } : {}) })) }));
     return { key, name: pick('customerName') || c?.customerName || '', phone: pick('customerPhone') || c?.phone || '', vehicle: pick('vehicle') || c?.vehicleModel || '', reg: K.regKey(pick('regNo')) || K.regKey(c?.registrationNo), frame: String(pick('frameNo') || c?.chassisNo || ''), sale: c?.sNo || '', sold: c?.invoiceDate || '', count: visits.length, last: visits[visits.length - 1].d, spent: visits.reduce((s, v) => s + v.total, 0), visits: visits.reverse() };
   });

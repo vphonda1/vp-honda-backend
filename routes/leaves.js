@@ -347,4 +347,6 @@ async function forBrief(auth) {
 module.exports = router;
 module.exports.forBrief = forBrief;
 module.exports.managerOf = managerOf;
+/** छुट्टी की पहली मंज़ूरी देने वाला यही है? */
+module.exports.isManager = async sid => { const [shop, staff] = await Promise.all([settings(), staffList()]), m = managerOf(shop, staff); return !!m && sidOf(m) === String(sid); };
 module.exports.nudge = nudge;
