@@ -240,7 +240,12 @@ var SERVICE_KEY_MAP = {
   "7th": "seventhService"
 };
 var nthName = (n) => n >= 1 && n <= 20 ? `${n}${["st", "nd", "rd"][n - 1] || "th"}` : "";
-var fmtDate = (d) => d ? new Date(d).toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric", timeZone: "Asia/Kolkata" }) : "—";
+var DAY_FMT = new Intl.DateTimeFormat("en-IN", { day: "2-digit", month: "short", year: "numeric", timeZone: "Asia/Kolkata" });
+var fmtDate = (d) => {
+  if (!d) return "—";
+  const x = new Date(d);
+  return Number.isNaN(+x) ? "Invalid Date" : DAY_FMT.format(x);
+};
 function buildReminders(sdMap, custs = [], followUps = {}, manual = [], leads = [], today = istToday(), opts = {}) {
   const { clean, merges } = opts.book ? { clean: sdMap || {}, merges: [] } : consolidateServiceData(sdMap || {});
   const trackers = (opts.trackers || []).filter((t) => t.type !== "emi" && (t.status || "active") === "active").map((t) => ({ ...t, left: Math.max(0, (Number(t.pendingAmount) || 0) - (t.entries || []).reduce((s, e) => s + (Number(e.amount) || 0), 0)) })).filter((t) => t.left > 0), usedT = /* @__PURE__ */ new Set();

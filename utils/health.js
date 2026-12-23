@@ -28,8 +28,8 @@ async function report() {
     const errs = await ErrorLog.find({ last: { $gte: new Date(Date.now() - 3 * 864e5) } }).sort({ last: -1 }).limit(12).lean();
     for (const e of errs) { const x = explain(e.msg); add('app', e.kind === 'page' || e.n >= 5 ? 1 : 2, `err:${e._id}`, e.kind === 'page' ? '💥' : '🖥️', e.kind === 'page' ? `"${e.where}" पेज ${some(e.n, 'बार टूटा', 'बार टूटा')}` : `सर्वर पर ${some(e.n, 'बार गड़बड़ी', 'बार गड़बड़ी')}: ${e.where}`, x.why, x.fix, { tech: e.msg, at: e.last, by: e.who }); }
     if (!errs.length) ok('app', 'पिछले 3 दिन में न कोई पेज टूटा, न सर्वर पर गड़बड़ी हुई');
-    if (B.bank?.mb > 300) add('app', B.bank.mb > 420 ? 1 : 2, 'space', '💾', `Database ${B.bank.mb} MB भर चुका है (मुफ़्त सीमा 512 MB)`, 'भर गया तो ऐप में कुछ भी सेव होना बंद हो जाएगा।', ['MongoDB Atlas → Browse Collections में देखें कि सबसे बड़ा collection कौन-सा है (backups, auditlogs अक्सर बड़े होते हैं)।', 'पुराने backup हटाएँ, या Atlas का plan बढ़ाएँ।']);
-    else if (B.bank) ok('app', `Database में जगह है: ${B.bank.mb} MB, 512 MB में से`);
+    if (B.bank?.mb > 300) add('app', B.bank.mb > 420 ? 1 : 2, 'space', '💾', `Database ${B.bank.mb} MB भर चुका है (मुफ़्त सीमा 512 MB)`, 'भर गया तो ऐप में कुछ भी सेव होना बंद हो जाएगा।', ['नीचे का बटन दबाएँ: किस चीज़ ने कितनी जगह ली है, सूची में दिखेगा।', 'दोहरी copy हो तो वहीं से हट जाएगी।', 'फिर भी भरा रहे तो MongoDB Atlas में पुराने backup हटाएँ या plan बढ़ाएँ।'], { to: '/reports?tab=tools&open=space', btn: '💾 किसने जगह ली, देखें' });
+    else if (B.bank) ok('app', `Database में जगह है: ${B.bank.mb} MB भरा, 512 MB में से`);
     if (B.push === 0) add('app', 1, 'phones', '📲', 'रिमाइंडर किसी फ़ोन पर नहीं जा रहे', 'किसी फ़ोन में notification चालू नहीं है, इसलिए सर्विस, पैसे, बीमा और RTO की याद नहीं पहुँचती।', ['अपने फ़ोन पर रिमाइंडर पेज खोलें।', 'ऊपर "🔔 इस फ़ोन पर चालू करें" दबाएँ और Allow करें।', 'स्टाफ़ से भी उनके फ़ोन पर यही करवाएँ।'], { to: '/reminders', btn: 'रिमाइंडर पेज खोलें' });
     else if (B.push) {
       const s = await require('./reminderSender').statusOf(mongoose.connection.db, '').catch(() => null), off = (s?.slots || []).filter(x => x.state === 'missed');

@@ -21,8 +21,21 @@ function full() {
   memo = mine; mine.p.catch(() => { if (memo === mine) memo = null; });
   return mine.p;
 }
+// 🆕 ⚡ इनसे दुकान का कोई आँकड़ा नहीं बदलता (सहायक से सवाल, login, chat, notification) — पहले हर सवाल पर पूरा हिसाब दोबारा बनता था
+const QUIET = /^\/(assistant|push|messages)(\/|$)|^\/auth\/(captcha|login|forgot|otp|me|account$|owner-check|staff-check|staff-list)|^\/home\/crash/;
 /** server.js में सबसे ऊपर: कुछ भी बदला तो याद किया हुआ हिसाब हटाओ */
-const watch = (req, res, next) => { if (req.method !== 'GET' && req.method !== 'HEAD' && req.method !== 'OPTIONS') res.on('finish', clear); next(); };
+const watch = (req, res, next) => { if (!/^(GET|HEAD|OPTIONS)$/.test(req.method) && !QUIET.test(req.path)) res.on('finish', clear); next(); };
+
+/** 🆕 ⚡ कोई भी भारी जवाब: 3 मिनट तक वही, और कुछ सेव होते ही ताज़ा (Parts पेज, गाड़ी-वार सर्विस, pulse) */
+const kept = new Map();
+also.push(() => kept.clear());
+function keep(key, make) {
+  const k = `${istToday()}|${key}`, was = kept.get(k);
+  if (was && Date.now() - was.at < HOLD) return was.p;
+  const mine = { at: Date.now(), p: Promise.resolve().then(make) };
+  kept.set(k, mine); mine.p.catch(() => { if (kept.get(k) === mine) kept.delete(k); });
+  return mine.p;
+}
 
 const HIDE = ['vd', 'next', 'rto', 'olds', 'reg', 'chassis', 'ours'];
 /** हर गाड़ी की एक पंक्ति — servicedatas जैसी ही, पर bill / Excel / बिक्री से भरी हुई */
@@ -51,4 +64,4 @@ async function brief(names = 4) {
   out.parts = need.parts.filter(p => p.short > 0).slice(0, 8).map(p => ({ name: p.name, need: p.need, stock: p.stock, short: p.short })); out.lapsed = reminders.filter(r => r.lapsed && !r.closed).length;
   return out;
 }
-module.exports = { also, full, brief, rowOf, rows, carOf, clear, watch, istToday };
+module.exports = { also, keep, full, brief, rowOf, rows, carOf, clear, watch, istToday };

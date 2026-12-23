@@ -70,7 +70,7 @@ async function load() {
     get('छुट्टी', () => list('Leave', { status: { $in: ['pending', 'manager_ok', 'approved'] }, to: { $gte: SL.addDays(today, -1) } }, 'staffId staffName from to days status category'), []),
     get('SOP', () => require('../routes/sop').todayCount(), null),
     get('सेटिंग', () => M('ShopSettings').findOne({ key: 'main' }).lean(), null),
-    get('जगह', async () => { const s = await mongoose.connection.db.stats(); return s && s.storageSize ? { mb: Math.round((n0(s.storageSize) + n0(s.indexSize)) / 1048576) } : null; }, null),
+    get('जगह', () => require('./dbSpace').used(), null),
     get('फ़ोन', () => mongoose.connection.db.collection('pushsubscriptions').countDocuments({}), null),
   ]);
   const states = await get('Parts की हालत', () => V.states(parts), new Map());

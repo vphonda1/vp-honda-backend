@@ -22,7 +22,8 @@ const r2 = (n) => Math.round(n * 100) / 100;
 
 // एक समय में एक ही काम — दो फ़ोन एक साथ bill डालें तो भी गिनती न बिगड़े
 let queue = Promise.resolve();
-const serial = (fn) => { const run = queue.then(fn, fn); queue = run.catch(() => {}); return run; };
+const fresh = () => { try { require('./reminderData').clear(); } catch { /* server अभी चालू हो रहा है */ } };                // 🆕 stock बदला → याद रखा हिसाब हटाओ
+const serial = (fn) => { const run = queue.then(fn, fn); queue = run.then(fresh, fresh); return run; };
 
 /** पुराना PDF-parser कभी-कभी "Service KM" (जैसे 7648) को मात्रा समझ लेता था */
 const saneQty = (it) => {
