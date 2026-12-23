@@ -27,6 +27,7 @@ const rtoSchema = new mongoose.Schema({
   doneAt:    { type: String, default: '' },
   note:      { type: String, default: '' },
   source:    { type: String, default: 'excel' },
+  customerId:{ type: String, default: '', index: true },     // 🆕 बिक्री फ़ॉर्म वाला ग्राहक
 }, { timestamps: true });
 
 rtoSchema.index({ rtoDate: 1 });

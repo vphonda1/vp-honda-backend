@@ -44,6 +44,11 @@ const PaymentTrackerSchema = new mongoose.Schema({
   type:     { type: String, enum: ['emi','balance','udhaari'], default: 'balance' },
   status:   { type: String, enum: ['active','completed','defaulted'], default: 'active' },
   invoiceId:{ type: String, default: '' },
+  // 🆕 बिक्री / सर्विस फ़ॉर्म से बना बाक़ी (utils/saleSync.js)
+  source:   { type: String, default: '' },           // 'sale-form' | 'service-form'
+  dueDate:  { type: String, default: '' },           // YYYY-MM-DD कब देगा
+  sdKey:    { type: String, default: '' },           // सर्विस data की चाबी — याद वहीं से बनती है
+  sdLeft:   { type: Number, default: 0 },            // उसमें अभी कितना जुड़ा है
   notes:    { type: String, default: '' },
 }, { timestamps: true });
 
