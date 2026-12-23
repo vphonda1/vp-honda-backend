@@ -21,7 +21,11 @@ const WATCH = [
   'servicedatas', 'invoices', 'parts', 'staffs', 'salarypayments',
   'attendances', 'oldbikes', 'visitors', 'reminders', 'pnlmonths',
   'messages', 'vpdocuments', 'pickupdrops', 'appointments',
+  'salaryentities', 'partconsumptions', 'rtorecords', 'customers', 'leaves', 'expenses',      // 🆕 इनके बदलने पर भी Dashboard ताज़ा हो
 ];
+// किनका "आख़िरी बदलाव" देखना है. 🆕 stock बदला, वेतन दिया, check-out हुआ, RTO हुआ — इनमें गिनती
+// नहीं बदलती, इसलिए पहले Dashboard पुराना आँकड़ा ही दिखाता रहता था.
+const FRESH = ['servicedatas', 'invoices', 'reminders', 'visitors', 'parts', 'attendances', 'salarypayments', 'salaryentities', 'rtorecords', 'pnlmonths', 'leaves', 'expenses'];
 
 let cache = { at: 0, data: null };
 const CACHE_MS = 20000;   // 20 सेकंड — कई tab एक साथ पूछें तो DB पर बोझ न पड़े
@@ -41,14 +45,14 @@ router.get('/', async (req, res) => {
 
     // सबसे नया बदलाव कब हुआ — इसी से पता चलता है कि कुछ नया है या नहीं
     let latest = null;
-    for (const name of ['servicedatas', 'invoices', 'reminders', 'visitors']) {
+    await Promise.all(FRESH.map(async (name) => {
       try {
         const d = await db.collection(name).find({}, { projection: { updatedAt: 1, createdAt: 1 } })
           .sort({ updatedAt: -1 }).limit(1).toArray();
         const t = d[0]?.updatedAt || d[0]?.createdAt;
         if (t && (!latest || new Date(t) > new Date(latest))) latest = t;
       } catch {}
-    }
+    }));
 
     // एक छोटी सी "मुहर" — यह बदले तभी पूरा डेटा माँगें
     const stamp = Object.values(counts).join('.') + '|' + (latest ? new Date(latest).getTime() : 0);

@@ -3,9 +3,11 @@
 const router = require('express').Router();
 const Part = require('../models/Part');
 const PartConsumption = require('../models/PartConsumption');
+const { serial, applyBill, revertBills, stockOf } = require('../utils/partStock');   // 🆕 सारा हिसाब एक ही जगह
 
 // ── Helper: calculate effective stock ────────────────────────────────────────
-const getStock = (p) => Number(p.stock || p.quantity || 0);
+// ⚠️ पहले `stock || quantity` था — stock 0 होते ही पुरानी quantity दिखने लगती थी
+const getStock = stockOf;
 
 // ── GET all parts with low-stock flag ────────────────────────────────────────
 router.get('/', async (req, res) => {
@@ -23,14 +25,15 @@ router.get('/', async (req, res) => {
 
 // ════════════════════════════════════════════════════════════════════════════
 // CONSUMPTION HISTORY (must come BEFORE /:id route to prevent collision)
-// GET /api/parts/history/all       → all consumptions (last 500)
+// GET /api/parts/history/all       → all consumptions (last 4000, सिर्फ़ ज़रूरी fields)
 // GET /api/parts/history/invoice/:invoiceId → parts used in invoice
 // GET /api/parts/history/:partId   → specific part history
 // ════════════════════════════════════════════════════════════════════════════
 router.get('/history/all', async (req, res) => {
   try {
     const list = await PartConsumption.find({ reverted: { $ne: true } })
-      .sort({ consumedAt: -1 }).limit(500).lean();
+      .select('partId partNumber partName quantity unitPrice totalValue invoiceId invoiceNumber customerName regNo consumedAt')
+      .sort({ consumedAt: -1 }).limit(4000).lean();
     res.json(list);
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
@@ -60,74 +63,13 @@ router.post('/consume', async (req, res) => {
     if (!Array.isArray(parts) || parts.length === 0) {
       return res.status(400).json({ error: 'parts array required' });
     }
-
-    const deducted = [];
-    const alerts = [];
-    const errors = [];
-
-    for (const item of parts) {
-      const qty = Number(item.quantity || 0);
-      if (qty <= 0) continue;
-
-      // Find part by id, then partNumber, then partName
-      let part = null;
-      if (item.partId)        part = await Part.findById(item.partId).catch(() => null);
-      if (!part && item.partNumber) part = await Part.findOne({ partNumber: item.partNumber });
-      if (!part && item.partName)   part = await Part.findOne({ partName: item.partName });
-
-      if (!part) {
-        errors.push(`Part not found: ${item.partName || item.partNumber}`);
-        continue;
-      }
-
-      const stockBefore = getStock(part);
-      const stockAfter = Math.max(0, stockBefore - qty);
-
-      // Deduct
-      part.stock = stockAfter;
-      part.quantity = stockAfter;
-      await part.save();
-
-      // Audit log
-      await PartConsumption.create({
-        partId: part._id.toString(),
-        partNumber: part.partNumber || '',
-        partName: part.partName || '',
-        quantity: qty,
-        invoiceId: invoiceId || '',
-        invoiceNumber: invoiceNumber || '',
-        customerId: customerId || '',
-        customerName: customerName || '',
-        regNo: regNo || '',
-        consumedBy: consumedBy || 'System',
-        unitPrice: Number(item.unitPrice || part.salePrice || part.unitPrice || 0),
-        totalValue: qty * Number(item.unitPrice || part.salePrice || part.unitPrice || 0),
-        stockBefore,
-        stockAfter,
-      });
-
-      deducted.push({
-        partName: part.partName,
-        partNumber: part.partNumber,
-        qty,
-        stockBefore,
-        stockAfter,
-      });
-
-      // Low-stock alert
-      const minStock = Number(part.minStock || 0);
-      if (minStock > 0 && stockAfter <= minStock) {
-        alerts.push({
-          partName: part.partName,
-          partNumber: part.partNumber,
-          currentStock: stockAfter,
-          minStock,
-          severity: stockAfter === 0 ? 'OUT_OF_STOCK' : 'LOW_STOCK',
-        });
-      }
-    }
-
-    res.json({ success: true, deducted, alerts, errors });
+    // वही bill दोबारा आए तो सिर्फ़ फ़र्क़ लगेगा — stock दो बार नहीं कटता (utils/partStock.js)
+    const out = await serial(() => applyBill(
+      { invoiceId, invoiceNumber, customerId, customerName, regNo, consumedBy },
+      parts.map(i => ({ partId: i.partId, partNo: i.partNumber || i.partNo, name: i.partName || i.description, qty: Number(i.quantity || 0), unitPrice: Number(i.unitPrice || 0) })),
+      { force: true },
+    ));
+    res.json({ success: true, deducted: out.deducted, alerts: out.alerts, errors: out.errors });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -141,25 +83,8 @@ router.post('/restore', async (req, res) => {
   try {
     const { invoiceId } = req.body;
     if (!invoiceId) return res.status(400).json({ error: 'invoiceId required' });
-
-    const consumptions = await PartConsumption.find({ invoiceId, reverted: { $ne: true } });
-    if (consumptions.length === 0) {
-      return res.json({ success: true, restored: 0, message: 'No consumption records for this invoice' });
-    }
-
-    const restored = [];
-    for (const c of consumptions) {
-      const part = await Part.findById(c.partId);
-      if (!part) continue;
-      const newStock = getStock(part) + c.quantity;
-      part.stock = newStock;
-      part.quantity = newStock;
-      await part.save();
-      c.reverted = true;
-      await c.save();
-      restored.push({ partName: c.partName, qty: c.quantity, newStock });
-    }
-    res.json({ success: true, restored: restored.length, items: restored });
+    const out = await serial(() => revertBills([invoiceId]));
+    res.json({ success: true, ...out, ...(out.restored ? {} : { message: 'No consumption records for this invoice' }) });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -178,7 +103,11 @@ router.post('/sync', async (req, res) => {
 
 // ── CREATE ───────────────────────────────────────────────────────────────────
 router.post('/', async (req, res) => {
-  try { res.status(201).json(await Part.create(req.body)); }
+  try {
+    const body = { ...req.body };
+    if (Number(body.stock) > 0) { body.quantity = Number(body.stock); body.stockSetAt = new Date(); }   // stock हाथ से भरा
+    res.status(201).json(await Part.create(body));
+  }
   catch (err) { res.status(400).json({ error: err.message }); }
 });
 
@@ -197,7 +126,16 @@ router.get('/:id', async (req, res) => {
 // ── UPDATE ───────────────────────────────────────────────────────────────────
 router.put('/:id', async (req, res) => {
   try {
-    const p = await Part.findByIdAndUpdate(req.params.id, req.body, { new: true });
+    const body = { ...req.body };
+    delete body.stockSetAt; delete body.stockAsOf;
+    if (body.stock !== undefined) {
+      const old = await Part.findById(req.params.id).select('stock quantity stockSetAt stockAsOf updatedAt').lean();
+      if (old && !old.stockSetAt && !old.stockAsOf) body.stockAsOf = old.updatedAt;     // नाम/दाम बदलने से stock की तारीख़ न खिसके
+      body.stock = Math.max(0, Number(body.stock) || 0);
+      body.quantity = body.stock;                                                   // दोनों हमेशा बराबर
+      if (old && stockOf(old) !== body.stock) body.stockSetAt = new Date();          // आज गिनकर बदला
+    }
+    const p = await Part.findByIdAndUpdate(req.params.id, body, { new: true });
     if (!p) return res.status(404).json({ error: 'Not found' });
     res.json(p);
   } catch (err) { res.status(400).json({ error: err.message }); }

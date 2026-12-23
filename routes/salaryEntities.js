@@ -37,6 +37,12 @@ router.get('/', async (req, res) => {
 // SPECIFIC ROUTES (must come before /:id to prevent collision)
 // ═══════════════════════════════════════════════════════════════════════════
 
+// 🆕 GET /dues — किसे कितना देना है (सैलरी पेज वाला ही हिसाब). Dashboard, Reports, Admin यहीं से लेते हैं.
+router.get('/dues', async (req, res) => {
+  try { res.json(await require('../utils/salaryBooks').dues()); }
+  catch (err) { res.status(500).json({ error: err.message }); }
+});
+
 // GET overview (for dashboard)
 router.get('/overview', async (req, res) => {
   try {
@@ -197,7 +203,7 @@ router.post('/:id/revise/remove', async (req, res) => {
 });
 
 // ── 🆕 🌴 किसी महीने की छुट्टी / देरी गिनती बदलें या माफ़ करें ─────────────────
-//    { month:'YYYY-MM', absent?: दिन, late?: बार }  — दोनों null = वापस "हाज़िरी से अपने-आप"
+//    { month:'YYYY-MM', absent?: दिन, late?: बार, pen?: बिना मंज़ूरी छुट्टी के जुर्माने वाले दिन }  — दोनों null = वापस "हाज़िरी से अपने-आप"
 // 🆕 वेतन ढाँचा (Basic / DA / HRA / भत्ता, PF / ESI / PT, PAN / UAN) — null भेजें तो हटे
 router.post('/:id/structure', async (req, res) => {
   try {
@@ -224,11 +230,11 @@ router.post('/:id/leave', async (req, res) => {
     const month = String(req.body.month || req.body.cycle || '').slice(0, 7);
     if (!/^\d{4}-\d{2}$/.test(month)) return res.status(400).json({ error: 'महीना चुनें' });
     const num = v => (v === null || v === undefined || v === '' ? undefined : Math.max(0, Math.min(31, Number(v) || 0)));
-    const absent = num(req.body.absent ?? req.body.days), late = num(req.body.late);
+    const absent = num(req.body.absent ?? req.body.days), late = num(req.body.late), pen = num(req.body.pen);
     const leaves = { ...(e.leaves || {}) };
     Object.keys(leaves).forEach(k => { if (k.length === 10 && k.slice(0, 7) === month) delete leaves[k]; });   // पुरानी तारीख़ वाली कुंजी
-    if (absent === undefined && late === undefined) delete leaves[month];
-    else leaves[month] = { ...(absent !== undefined ? { absent } : {}), ...(late !== undefined ? { late } : {}) };
+    if (absent === undefined && late === undefined && pen === undefined) delete leaves[month];
+    else leaves[month] = { ...(absent !== undefined ? { absent } : {}), ...(late !== undefined ? { late } : {}), ...(pen !== undefined ? { pen } : {}) };
     e.leaves = leaves;
     e.markModified('leaves');
     await e.save();

@@ -18,7 +18,7 @@ try {
     ifscCode: { type: String, default: '' },
     bankName: { type: String, default: '' },
     bankBranch: { type: String, default: '' },
-    pin: { type: String, default: '1234' },
+    pin: { type: String, default: '' },               // पुराना PIN — नया password बनते ही ख़ाली
     active: { type: Boolean, default: true },
   }, { timestamps: true, strict: false });
   Staff = mongoose.models.Staff || mongoose.model('Staff', staffSchema);
@@ -58,9 +58,10 @@ router.get('/', async (req, res) => {
       phone: s.phone,
       email: s.email,
       position: s.position,
+      department: s.department || '',          // 🆕 न भेजने से "संपादित" करते ही विभाग मिट जाता था
       monthlySalary: s.monthlySalary,
       joinDate: s.joinDate,
-      pin: s.pin || '1234',
+      // 🆕 PIN अब किसी को नहीं भेजा जाता — login सर्वर पर जाँचा जाता है (routes/auth.js)
       aadharNo: s.aadharNo,
       panNo: s.panNo,
       bankAccount: s.bankAccount,
@@ -82,24 +83,29 @@ router.post('/sync', async (req, res) => {
     const off = await Staff.find({ active: false }).select('staffId name').lean();
     const offIds = new Set(off.map(o => String(o.staffId)));
     const offNames = new Set(off.map(o => String(o.name || '').trim().toLowerCase()));
+    // 🆕 PIN सूची से नहीं बदलता — पुराना जैसा था वैसा; नए कर्मचारी को पहला password मालिक देते हैं (🔑)
+    const old = new Map((await Staff.find({ active: { $ne: false } }).lean()).map(o => [String(o.staffId), o]));
+    // 🆕 सूची में कोई ख़ाना आया ही नहीं (undefined) → पुराना मान रहे; जान-बूझकर ख़ाली किया ('') → ख़ाली
+    const keep = (s, k, d) => s[k] ?? old.get(String(s.id))?.[k] ?? d;
+    const pinOf = s => { const o = old.get(String(s.id)); return !o ? '' : o.pin == null ? '1234' : o.pin; };
     await Staff.deleteMany({ active: { $ne: false } });
     const docs = staffList.filter(s => !offIds.has(String(s.id)) && !offNames.has(String(s.name || '').trim().toLowerCase())).map(s => ({
       staffId: s.id,
-      name: s.name || '',
-      father: s.father || '',
-      phone: s.phone || '',
-      email: s.email || '',
-      aadharNo: s.aadharNo || '',
-      panNo: s.panNo || '',
-      position: s.position || 'Mechanic',
-      department: s.department || '',         // 🆕 पहले यह sync में छूट जाता था
-      monthlySalary: s.monthlySalary || 0,
-      joinDate: s.joinDate || '',
-      bankAccount: s.bankAccount || '',
-      ifscCode: s.ifscCode || '',
-      bankName: s.bankName || '',
-      bankBranch: s.bankBranch || '',
-      pin: s.pin || '1234',
+      name: keep(s, 'name', ''),
+      father: keep(s, 'father', ''),
+      phone: keep(s, 'phone', ''),
+      email: keep(s, 'email', ''),
+      aadharNo: keep(s, 'aadharNo', ''),
+      panNo: keep(s, 'panNo', ''),
+      position: keep(s, 'position', 'Mechanic'),
+      department: keep(s, 'department', ''),         // 🆕 पहले यह sync में छूट जाता था
+      monthlySalary: keep(s, 'monthlySalary', 0),
+      joinDate: keep(s, 'joinDate', ''),
+      bankAccount: keep(s, 'bankAccount', ''),
+      ifscCode: keep(s, 'ifscCode', ''),
+      bankName: keep(s, 'bankName', ''),
+      bankBranch: keep(s, 'bankBranch', ''),
+      pin: pinOf(s),
       active: true,
     }));
     await Staff.insertMany(docs);
@@ -107,30 +113,10 @@ router.post('/sync', async (req, res) => {
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
-router.put('/change-pin', async (req, res) => {
-  try {
-    if (!Staff) return res.status(500).json({ error: 'DB not available' });
-    const { staffId, oldPin, newPin } = req.body;
-    const staff = await Staff.findOne({ staffId: staffId });
-    if (!staff) return res.status(404).json({ error: 'Staff not found' });
-    if (staff.pin !== oldPin) return res.status(403).json({ error: 'Wrong old PIN' });
-    staff.pin = newPin;
-    await staff.save();
-    res.json({ success: true });
-  } catch (err) { res.status(500).json({ error: err.message }); }
-});
-
-router.put('/reset-pin', async (req, res) => {
-  try {
-    if (!Staff) return res.status(500).json({ error: 'DB not available' });
-    const { staffId, newPin } = req.body;
-    const staff = await Staff.findOne({ staffId: staffId });
-    if (!staff) return res.status(404).json({ error: 'Staff not found' });
-    staff.pin = newPin || '1234';
-    await staff.save();
-    res.json({ success: true, newPin: staff.pin });
-  } catch (err) { res.status(500).json({ error: err.message }); }
-});
+// 🆕 PIN की जगह अब username + password है (routes/auth.js). ये दोनों पते बिना पहचान के
+//    किसी का भी PIN बदल देते थे — इसलिए बंद. पुराना खुला ऐप यह संदेश दिखाएगा.
+router.put(['/change-pin', '/reset-pin'], (req, res) =>
+  res.status(410).json({ error: 'ऐप का नया version आ गया है — ऐप बंद करके दोबारा खोलें।' }));
 
 // 🆕 कर्मचारी बंद / चालू — { staffId, active }
 router.put('/active', async (req, res) => {

@@ -136,3 +136,24 @@ router.put('/:id', wrap(async (req, res) => {
 module.exports = router;
 module.exports.dueList = dueList;
 module.exports.stateOf = stateOf;
+/** सारे बाक़ी (सहायक / Dashboard के लिए) — { has, rows } ; has=false → RTO Excel अभी import नहीं हुई */
+module.exports.pending = async () => {
+  const today = istToday();
+  const all = await Rto.find().lean();
+  const rank = { penalty: 0, last: 1, due: 2, wait: 3, nodate: 4 };
+  return { has: all.length > 0, rows: all.map(r => out(r, today)).filter(r => !r.done).sort((a, b) => (rank[a.stage] - rank[b.stage]) || ((a.left ?? 99) - (b.left ?? 99))) };
+};
+/** एक गाड़ी का RTO — chassis / गाड़ी नंबर / मोबाइल से (सहायक के ग्राहक-कार्ड के लिए) */
+module.exports.stateFor = async ({ chassis, regNo, phone }) => {
+  const end = (v, n) => String(v || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(-n);
+  const ch = end(chassis, 6), rg = end(regNo, 10), ph = String(phone || '').replace(/\D/g, '').slice(-10);
+  const or = [];
+  if (ch.length === 6) or.push({ chassisNo: new RegExp(ch + '$', 'i') });
+  if (rg.length >= 6) or.push({ regNo: new RegExp('^' + rg.split('').join('[\\s-]*') + '$', 'i') });
+  if (ph.length === 10) or.push({ phone: new RegExp(ph + '$') });
+  if (!or.length) return null;
+  const list = await Rto.find({ $or: or }).limit(5).lean();
+  // एक मोबाइल पर दो गाड़ियाँ हों तो चेसिस / नंबर वाली पहले
+  const r = list.find(x => ch.length === 6 && end(x.chassisNo, 6) === ch) || list.find(x => rg.length >= 6 && end(x.regNo, 10) === rg) || (list.length === 1 ? list[0] : null);
+  return r ? out(r, istToday()) : null;
+};
