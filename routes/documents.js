@@ -133,7 +133,7 @@ router.put('/:id', async (req, res) => {
     const allowed = [
       'fileUrl', 'fileData', 'fileType', 'fileName', 'storageType', 'compressedKB',
       'customerName', 'customerPhone', 'aadharNo', 'vehicleModel', 'chassisNo',
-      'nomineeName', 'hypothecation', 'docType', 'docTypeLabel', 'expiryDate', 'notes',
+      'nomineeName', 'hypothecation', 'docType', 'docTypeLabel', 'docIcon', 'expiryDate', 'expiryOff', 'expiryOk', 'notes',
     ];
     const $set = {};
     for (const k of allowed) if (updates[k] !== undefined) $set[k] = updates[k];
@@ -153,6 +153,17 @@ router.put('/:id', async (req, res) => {
 
     res.json(doc);
   } catch(e) { res.status(500).json({ error: e.message }); }
+});
+
+// ── 🆕 📅 बीमे का साल ग़लत भर गया (2027 की जगह 2026) → सिर्फ़ साल बदलता है, दिन-महीना नहीं. इसलिए स्टाफ़ भी कर सकता है ──
+router.post('/:id/year', async (req, res) => {
+  try {
+    const d = await VpDoc.findById(req.params.id).select('expiryDate').lean(), was = String(d?.expiryDate || '').slice(0, 10), to = String(req.body?.expiryDate || '');
+    if (!d) return res.status(404).json({ error: 'यह काग़ज़ नहीं मिला।' });
+    const md = x => x.slice(5) === '02-29' ? '02-28' : x.slice(5), y = +to.slice(0, 4) - +was.slice(0, 4);
+    if (!/^\d{4}-\d\d-\d\d$/.test(to) || Number.isNaN(Date.parse(to)) || md(to) !== md(was) || y < 1 || y > 6) return res.status(400).json({ error: 'यहाँ सिर्फ़ साल आगे हो सकता है। पूरी तारीख़ मालिक बदल सकते हैं।' });
+    res.json(await VpDoc.findByIdAndUpdate(req.params.id, { $set: { expiryDate: to, expiryWas: was, updatedAt: new Date() } }, { new: true }).select('-fileData').lean());
+  } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
 // ── DELETE ───────────────────────────────────────────────────────────────────
