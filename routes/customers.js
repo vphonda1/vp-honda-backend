@@ -2,10 +2,13 @@ const router = require('express').Router();
 const Customer = require('../models/Customer');
 // 🔗 🏍️ गाड़ी स्टॉक — ग्राहक जुड़ते/बदलते ही बिकी गाड़ी स्टॉक से हटे (जवाब रुके बिना)
 const { syncSoon: stockSyncSoon } = require('./vehicleStock');
+const S = require('../utils/saleSync');                 // 🆕 Excel और ऐप की बिक्री एक record में
+const { withCodes } = S;
+const HIDE = S.LIST_HIDE.map(f => `-${f}`).join(' ');    // सूची हल्की; दाम का अंदरूनी हिसाब स्टाफ़ के फ़ोन पर नहीं
 
 router.get('/', async (req, res) => {
   try {
-    const customers = await Customer.find().sort({ createdAt: -1 });
+    const customers = await Customer.find().select(HIDE).sort({ createdAt: -1 });
     res.json(customers);
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -31,7 +34,7 @@ router.post('/', async (req, res) => {
         return res.json(existing);
       }
     }
-    const customer = await Customer.create(withCodes([req.body])[0]);
+    const customer = await Customer.create(withCodes([{ source: 'app', inExcel: false, appFields: S.FIELDS.filter(f => req.body[f] !== undefined && !S.blank(f, req.body[f])), ...req.body }])[0]);
     stockSyncSoon();
     res.status(201).json(customer);
   } catch (err) {
@@ -39,35 +42,19 @@ router.post('/', async (req, res) => {
   }
 });
 
-// ─────────────────────────────────────────────────────────────────────────────
-// 🛡️ /sync — पूरी customer list बदलता है (पहले सब मिटाकर नई लिस्ट डालता है)।
-//    सुरक्षा (नया):
-//    1) हर sync से पहले पुरानी लिस्ट का backup (collection: customer_backups, आख़िरी 8 रखे जाते हैं)
-//    2) अगर नई लिस्ट पुरानी से आधे से ज़्यादा छोटी हो (और पुरानी में 5+ customers हों) तो
-//       तब तक रोक देता है जब तक body में force:true न हो — ताकि कोई दूसरा पेज/पुराना
-//       local data गलती से सारे customers न मिटा दे। Customer Management पेज force:true भेजता है।
-//    3) अगर डालते समय सब fail हो जाए तो backup से अपने-आप वापस
-// ─────────────────────────────────────────────────────────────────────────────
+// ════════════════════════════════════════════════════════════════════════════
+// 🛡️ /sync — 🆕 अब मिटाकर नहीं, मिलाकर (नियम: utils/saleSync.js)
+//    source:'excel' (इंपोर्ट केंद्र) → पूरी cost_detl: जो Excel में है वही चलेगा, ऐप से भरी बिक्री
+//        और Excel में ख़ाली खाने बने रहेंगे, जो Excel से हट गए वे हटेंगे. पहले backup (आख़िरी 8).
+//        सूची पुरानी से आधी से छोटी हो तो force:true के बिना रुकता है.
+//    बाक़ी (Vehicle Sales / ग्राहक पेज) → सिर्फ़ भेजे हुए ग्राहक जुड़ते/बदलते हैं, हटता कोई नहीं
+//        (हटाने के लिए DELETE) — ताकि किसी फ़ोन की पुरानी सूची नई बिक्री न मिटा दे.
+// ════════════════════════════════════════════════════════════════════════════
 const mongoose = require('mongoose');
 const BACKUP_KEEP = 8;
 const backupCol = () => mongoose.connection.collection('customer_backups');
 
-// 🔑 MongoDB में customers पर customerCode का UNIQUE index बना हुआ है (error: E11000 ... customerCode_1 dup key: null)।
-//    जिन customers में customerCode नहीं होता वे सब "null" गिने जाते हैं, इसलिए सिर्फ़ पहला customer डल पाता था, बाकी सब reject।
-//    हल: जिस customer में code न हो उसे अपने-आप अलग (unique) code देना। पहले से जो code है वो वैसा ही रहता है।
-const genCode = (i) => 'VPC-' + Date.now().toString(36).toUpperCase() + '-' + String(i + 1).padStart(4, '0') + '-' + Math.random().toString(36).slice(2, 5).toUpperCase();
-const withCodes = (list) => {
-  const seen = new Set();
-  return list.map((c, i) => {
-    const o = { ...c };
-    let code = o.customerCode ? String(o.customerCode) : '';
-    if (!code || seen.has(code)) code = genCode(i);
-    seen.add(code);
-    o.customerCode = code;
-    return o;
-  });
-};
-
+// (customerCode का UNIQUE index: withCodes — अब utils/saleSync.js में)
 async function takeBackup(reason) {
   const existing = await Customer.find({}).lean();
   if (!existing.length) return { count: 0, id: null };
@@ -77,11 +64,18 @@ async function takeBackup(reason) {
   return { count: existing.length, id: r.insertedId };
 }
 
+let syncing = Promise.resolve();                        // दो import एक साथ न चलें
 router.post('/sync', async (req, res) => {
   try {
     const list = req.body.customers || req.body;
     const force = req.body && req.body.force === true;
     if (!Array.isArray(list)) return res.status(400).json({ error: 'Array required' });
+
+    if (req.body.source !== 'excel') {
+      const out = await S.upsertFromApp(list);
+      stockSyncSoon();
+      return res.json({ success: true, count: await Customer.countDocuments({}), ...out });
+    }
 
     const existingCount = await Customer.countDocuments({});
     if (!force && existingCount >= 5 && list.length < existingCount * 0.5) {
@@ -91,24 +85,10 @@ router.post('/sync', async (req, res) => {
         existing: existingCount, incoming: list.length,
       });
     }
-
-    const backup = existingCount > 0 ? await takeBackup(force ? 'sync-force' : 'sync') : { count: 0, id: null };
-    await Customer.deleteMany({});
-    try {
-      if (list.length > 0) await Customer.insertMany(withCodes(list), { ordered: false });
-    } catch (insErr) {
-      const nowCount = await Customer.countDocuments({});
-      if (nowCount === 0 && backup.id) {
-        const b = await backupCol().findOne({ _id: backup.id });
-        if (b && b.customers && b.customers.length) await Customer.insertMany(withCodes(b.customers), { ordered: false });
-        console.error('❌ /sync insert fail — backup से वापस किया:', insErr.message);
-        return res.status(500).json({ error: 'Insert fail हुआ, पुराना data वापस रखा गया: ' + insErr.message });
-      }
-      console.warn('⚠️ /sync partial insert:', insErr.message);
-    }
-    const finalCount = await Customer.countDocuments({});
+    const run = () => S.mergeExcel(list, { beforeWrite: () => takeBackup(force ? 'sync-force' : 'sync') });
+    const out = await (syncing = syncing.then(run, run));
     stockSyncSoon();
-    res.json({ success: true, count: finalCount, ...(finalCount < list.length ? { warning: `${list.length} में से ${finalCount} ही सेव हुए` } : {}) });
+    res.json({ success: true, count: await Customer.countDocuments({}), ...out });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -137,7 +117,12 @@ router.post('/restore/:id', async (req, res) => {
 
 router.put('/:id', async (req, res) => {
   try {
-    const customer = await Customer.findByIdAndUpdate(req.params.id, req.body, { new: true });
+    // 🆕 ऐप से क्या भरा, याद रखो — अगले Excel import में वह खाना ख़ाली हो तो यही बना रहे
+    const old = await Customer.findById(req.params.id).lean();
+    const { appFields, source, inExcel, ...body } = req.body || {};
+    const mine = new Set(old?.appFields || []);
+    for (const f of S.FIELDS) if (body[f] !== undefined && S.val(f, old?.[f]) !== S.val(f, body[f])) { if (S.blank(f, body[f])) mine.delete(f); else mine.add(f); }
+    const customer = await Customer.findByIdAndUpdate(req.params.id, { ...body, appFields: [...mine] }, { new: true });
     stockSyncSoon();
     res.json(customer);
   } catch (err) {
@@ -148,6 +133,7 @@ router.put('/:id', async (req, res) => {
 router.delete('/:id', async (req, res) => {
   try {
     await Customer.findByIdAndDelete(req.params.id);
+    await S.unlinkSale(req.params.id).catch(e => console.warn('[customers] unlink:', e.message));      // 🆕 फ़ॉर्म से बना RTO / बाक़ी भी
     stockSyncSoon();
     res.json({ success: true });
   } catch (err) {

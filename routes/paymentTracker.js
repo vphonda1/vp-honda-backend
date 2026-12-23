@@ -2,6 +2,8 @@
 const express = require('express');
 const router  = express.Router();
 const PT      = require('../models/PaymentTracker');
+const { dueChanged } = require('../utils/saleSync');      // 🆕 फ़ॉर्म वाला बाक़ी → रिमाइंडर भी उतना ही
+const tellDue = (d, gone) => dueChanged(d?.toObject ? d.toObject() : d, gone).catch(e => console.warn('[payments] due:', e.message));
 
 // GET all (with optional filters)
 router.get('/', async (req, res) => {
@@ -56,6 +58,7 @@ router.post('/:id/payment', async (req, res) => {
     const totalDue = doc.type === 'emi' ? doc.emiAmount * doc.totalEmis : doc.pendingAmount;
     if (totalPaid >= totalDue) doc.status = 'completed';
     await doc.save();
+    await tellDue(doc);
     res.json(doc);
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
@@ -65,6 +68,7 @@ router.patch('/:id', async (req, res) => {
   try {
     const doc = await PT.findByIdAndUpdate(req.params.id, req.body, { new: true });
     if (!doc) return res.status(404).json({ error: 'Not found' });
+    await tellDue(doc);
     res.json(doc);
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
@@ -82,6 +86,7 @@ router.delete('/:id/payment/:entryId', async (req, res) => {
     }
     doc.status = 'active';
     await doc.save();
+    await tellDue(doc);
     res.json(doc);
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
@@ -89,7 +94,9 @@ router.delete('/:id/payment/:entryId', async (req, res) => {
 // DELETE tracker
 router.delete('/:id', async (req, res) => {
   try {
+    const old = await PT.findById(req.params.id).lean();
     await PT.findByIdAndDelete(req.params.id);
+    if (old) await tellDue(old, true);
     res.json({ ok: true });
   } catch (err) { res.status(500).json({ error: err.message }); }
 });

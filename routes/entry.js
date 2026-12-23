@@ -1,0 +1,382 @@
+// ════════════════════════════════════════════════════════════════════════════
+// routes/entry.js — 🆕 ✍️ फ़ॉर्म से entry: 🏍️ नई बिक्री और 🔧 गाड़ी सर्विस
+// server.js में:  app.use('/api/entry', require('./routes/entry'));
+// ════════════════════════════════════════════════════════════════════════════
+//  बिक्री (Excel की cost_detl sheet वाले ही खाने)
+//   GET  /sale/options      स्टॉक की गाड़ियाँ (इंजन, रंग, दाम तैयार), Rate List, अगला S No, सुझाव
+//   GET  /sale/find?q=      पुरानी बिक्री ढूँढो (ख़ाली q = हाल की)
+//   GET  /sale/excel        ऐप से भरी, Excel में अभी नहीं — Excel में चिपकाने के लिए
+//   GET  /sale/:id          पूरा ब्योरा (सुधारने के लिए)
+//   POST /sale              नई बिक्री, या _id हो तो सुधार → ग्राहक, Vehicle Sales, RTO, स्टॉक, याद, बाक़ी
+//  सर्विस
+//   GET  /service/find?q=   गाड़ी / ग्राहक ढूँढो + अब तक की सर्विस
+//   GET  /service/recent    हाल की entries
+//   POST /service           सर्विस दर्ज → सर्विस data, अगली याद, bill (पार्ट्स का stock), बाक़ी
+//   POST /service/undo      { key, id } ग़लत entry वापस
+// नियम: utils/saleSync.js
+// ════════════════════════════════════════════════════════════════════════════
+const router         = require('express').Router();
+const mongoose       = require('mongoose');
+const Customer       = require('../models/Customer');
+const VehicleStock   = require('../models/VehicleStock');
+const PriceList      = require('../models/PriceList');
+const Invoice        = require('../models/Invoice');
+const ServiceCustomer = require('../models/ServiceCustomer');
+const PaymentTracker = require('../models/PaymentTracker');
+const K              = require('../utils/billKey');
+const S              = require('../utils/saleSync');
+const { serial, applyBill, revertBills } = require('../utils/partStock');
+const stockRoute     = require('./vehicleStock');
+
+const fail = (http, message, extra) => Object.assign(new Error(message), { http, extra });
+const wrap = fn => async (req, res) => {
+  try { await fn(req, res, req.body || {}); }
+  catch (e) {
+    if (!e.http) console.error('[entry]', req.path, e.message);
+    res.status(e.http || 500).json({ error: e.http ? e.message : 'सर्वर पर गड़बड़ी — थोड़ी देर बाद फिर करें।', ...(e.extra || {}) });
+  }
+};
+const isOwner = req => !req.auth || req.auth.role === 'admin';
+const by = req => (isOwner(req) ? 'मालिक' : req.auth.name || 'स्टाफ़');
+const txt = (v, n) => String(v ?? '').replace(/\s+/g, ' ').trim().slice(0, n);
+const num = v => { const n = Number(String(v ?? '').replace(/[₹,\s]/g, '')); return Number.isFinite(n) ? Math.round(n * 100) / 100 : 0; };
+const esc = s => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const SD = () => mongoose.models.ServiceData;
+
+// ════════════════════════════════════════════════════════════════════════════
+// 🏍️ बिक्री — गाड़ी चुनते ही मॉडल, इंजन, रंग, दाम
+// ════════════════════════════════════════════════════════════════════════════
+// स्टॉक में नाम छोटे हैं ("ACT 110 · STD 2B · BLACK · G-1370689"), बिक्री में पूरे
+// ("ACTIVA STD-OBD2B · P BLACK · JK36EG1370689"). पूरा रूप पिछली बिकी गाड़ियों से सीखते हैं.
+const stockName = v => `${v.model || ''} ${v.variant || ''}`.toUpperCase().replace(/\bACT\b/g, 'ACTIVA').replace(/\bSH\b/g, 'SHINE').replace(/\b2B\b|OBD\S*/g, ' ')
+  .replace(/([A-Z])(\d)/g, '$1 $2').replace(/[^A-Z0-9]+/g, ' ').trim();
+const colorKey = c => String(c || '').toUpperCase().replace(/[^A-Z0-9]+/g, ' ').trim();
+const up = s => String(s || '').trim().toUpperCase();
+const vote = (m, k, v) => { if (!k || !v) return; const o = m.get(k) || new Map(); o.set(v, (o.get(v) || 0) + 1); m.set(k, o); };
+const top = (m, k, n = 1) => { const l = [...(m.get(k) || new Map()).entries()].sort((a, b) => b[1] - a[1]).map(x => x[0]); return n === 1 ? l[0] || '' : l.slice(0, n); };
+
+/** Rate List में नाम ढूँढो — पहले कभी न बिका मॉडल हो तब */
+function guessModel(name, models) {
+  const w = new Set(name.split(' ')), fam = name.split(' ')[0];
+  const want = [...w].filter(x => /^\d{3}$/.test(x));
+  const alias = { STD: ['STD', 'DRUM'], DLX: ['DLX', 'DX', 'DISK', 'DISC', 'DELUXE'], DX: ['DX', 'DLX'], AE: ['AE'] };
+  let best = null, bs = 0;
+  for (const m of models) {
+    const t = new Set(up(m.model).replace(/OBD\S*(\s*2B)?/g, ' ').replace(/([A-Z])(\d)/g, '$1 $2').split(/[^A-Z0-9]+/));
+    if (!t.has(fam)) continue;
+    const nums = [...t].filter(x => /^\d{3}$/.test(x));
+    if (want.length && nums.length && !want.some(x => nums.includes(x)) && !(fam === 'ACTIVA' && want[0] === '110')) continue;
+    if (fam === 'ACTIVA' && want[0] === '110' && nums.includes('125')) continue;
+    let s = 1;
+    for (const [k, l] of Object.entries(alias)) if (w.has(k)) s += l.some(x => t.has(x)) ? 2 : -1;
+    if (t.has('AE') !== w.has('AE')) s -= 2;
+    if (s > bs) { bs = s; best = m; }
+  }
+  return best ? best.model : '';
+}
+
+async function saleOptions() {
+  await stockRoute.syncStockWithSales().catch(() => {});
+  const [stock, sold, custs, pl] = await Promise.all([
+    VehicleStock.find({ status: 'in_stock' }).select('chassisNo engineNo model variant color keyNo batteryNo price challanDate').sort({ challanDate: -1 }).limit(1000).lean(),
+    VehicleStock.find({ status: 'sold' }).select('model variant color customerId').lean(),
+    Customer.find({}).select('vehicleModel variant vehicleColor engineNo chassisNo invoiceDate financeCompany district ew helmet swAccsr price insurance rto').lean(),
+    PriceList.findOne().sort({ createdAt: -1 }).lean(),
+  ]);
+  const models = [], seen = new Set();
+  for (const r of pl?.rows || []) {
+    if (r.type !== 'model' || seen.has(up(r.model))) continue;             // एक नाम दो बार हो तो पहला (Excel का VLOOKUP भी वही लेता है)
+    seen.add(up(r.model));
+    models.push({ model: r.model, cc: r.cc || '', price: r.exShowroom || 0, insurance: r.insurance || 0, rto: r.rto || 0 });
+  }
+  // नई से पुरानी — हाल की 25 बिक्री से हर मॉडल की आदत (इंजन/चेसिस की शुरुआत, दुकान के ख़र्च)
+  const recent = [...custs].filter(c => S.isDay(c.invoiceDate)).sort((a, b) => String(b.invoiceDate).localeCompare(String(a.invoiceDate)));
+  const byId = new Map(custs.map(c => [String(c._id), c]));
+  const mModel = new Map(), mColor = new Map(), ePre = new Map(), cPre = new Map(), nth = new Map(), last = {};
+  for (const c of recent) {
+    const k = up(c.vehicleModel); if (!k) continue;
+    const n = (nth.get(k) || 0) + 1; nth.set(k, n);
+    if (n > 25) continue;
+    if (n === 1) last[k] = { ew: c.ew || 0, helmet: c.helmet || 0, swAccsr: c.swAccsr || 0, cc: c.variant || '', price: c.price || 0, insurance: c.insurance || 0, rto: c.rto || 0 };
+    const en = up(c.engineNo).replace(/[^A-Z0-9]/g, ''), ch = up(c.chassisNo).replace(/[^A-Z0-9]/g, '');
+    if (/^[A-Z0-9]{5}[A-Z]\d{7}$/.test(en)) { vote(ePre, k, en.slice(0, 5)); if (ch.length === 17) vote(cPre, `${k}|${en[6]}`, ch.slice(0, 8)); }
+  }
+  for (const v of sold) {
+    const c = byId.get(String(v.customerId)); if (!c?.vehicleModel) continue;
+    if (seen.size && !seen.has(up(c.vehicleModel))) continue;               // पुराना नाम जो अब Rate List में नहीं
+    vote(mModel, stockName(v), up(c.vehicleModel));
+    vote(mColor, `${up(c.vehicleModel)}|${colorKey(v.color)}`, up(c.vehicleColor)); vote(mColor, `|${colorKey(v.color)}`, up(c.vehicleColor));
+  }
+  const title = new Map(models.map(m => [up(m.model), m.model]));
+  const cars = stock.map(v => {
+    const nm = stockName(v), mk = top(mModel, nm) || up(guessModel(nm, models));
+    const e = up(v.engineNo).replace(/[^A-Z0-9]/g, ''), ok = /^[A-Z]\d{7}$/.test(e), pre = top(ePre, mk);
+    return {
+      id: String(v._id), name: `${v.model || ''} ${v.variant || ''}`.replace(/\s+/g, ' ').trim(), color: up(v.color), chassis: up(v.chassisNo), engine: up(v.engineNo), keyNo: v.keyNo || '', batteryNo: v.batteryNo || '', date: v.challanDate || '',
+      model: title.get(mk) || mk || '', saleColor: top(mColor, `${mk}|${colorKey(v.color)}`) || top(mColor, `|${colorKey(v.color)}`) || up(v.color),
+      fullEngine: ok && pre ? pre + e : e.length >= 13 ? e : '', prefixes: ok ? top(cPre, `${mk}|${e[1]}`, 3) : [],
+    };
+  });
+  const often = (f, n) => { const m = new Map(); recent.slice(0, 250).forEach(c => vote(m, 'x', up(c[f]))); return top(m, 'x', n).filter(v => m.get('x').get(v) > 1 || m.get('x').size < 5); };      // एक बार वाला = अक्सर टाइपिंग की ग़लती
+  return { cars, models, last, colors: often('vehicleColor', 25), financers: often('financeCompany', 12), districts: often('district', 12), priceDate: pl?.createdAt || '', nextNo: await nextSNo(), today: S.istToday() };
+}
+async function nextSNo() {
+  const { next } = await require('./invoices').nextVehicleNo({});
+  return String(next || '').replace(/ (\d+)$/, (_, n) => ` ${n.padStart(3, '0')}`);           // Excel की तरह 003
+}
+
+router.get('/sale/options', wrap(async (req, res) => {
+  const o = await saleOptions();
+  if (!isOwner(req)) for (const k of Object.keys(o.last)) { delete o.last[k].ew; delete o.last[k].helmet; delete o.last[k].swAccsr; }
+  res.json(o);
+}));
+
+const saleCard = c => ({ id: String(c._id), name: c.customerName || c.name || '—', father: c.fatherName || '', phone: S.phone1(c.phone), model: c.vehicleModel || '', color: c.vehicleColor || '', date: c.invoiceDate || '', sNo: c.sNo || '',
+  regNo: c.registrationNo || '', chassis: String(c.chassisNo || '').slice(-7), fromApp: c.source === 'app', inExcel: c.inExcel !== false });
+router.get('/sale/find', wrap(async (req, res) => {
+  const q = txt(req.query.q, 40);
+  let l;
+  if (!q) l = await Customer.find({ source: 'app' }).sort({ createdAt: -1 }).limit(8).lean();
+  else {
+    const rx = new RegExp(esc(q), 'i'), t = new RegExp(`${esc(q.replace(/[\s-]/g, ''))}$`, 'i');
+    l = await Customer.find({ $or: [{ customerName: rx }, { name: rx }, { phone: rx }, { registrationNo: rx }, { sNo: rx }, { chassisNo: t }, { engineNo: t }] }).limit(60).lean();
+    l.sort((a, b) => String(b.invoiceDate || '').localeCompare(String(a.invoiceDate || '')));
+  }
+  res.json(l.slice(0, 15).map(saleCard));
+}));
+
+// Excel (cost_detl) के कॉलम-क्रम में — A से V, और AB से AJ (बीच के W–AA में Excel के अपने formula हैं)
+router.get('/sale/excel', wrap(async (req, res) => {
+  if (!isOwner(req)) throw fail(403, '🔒 यह सिर्फ़ मालिक देख सकते हैं।');
+  const l = (await Customer.find({ source: 'app' }).lean()).filter(c => c.inExcel === false).sort((a, b) => String(a.invoiceDate).localeCompare(String(b.invoiceDate)));
+  const z = v => (Number(v) || 0);
+  res.json(l.map(c => ({
+    ...saleCard(c),
+    a: [c.customerName, c.fatherName, c.sNo, c.invoiceDate, c.vehicleModel, c.vehicleColor, c.variant, c.dob, c.aadhar, c.pan, c.phone, c.address, c.district, c.pinCode, c.mfgDate, c.nomineeName, c.engineNo, c.chassisNo, c.keyNo, z(c.downPay), z(c.oldVehAmt), z(c.disburse)].map(v => String(v ?? '')),
+    b: [z(c.swAccsr), z(c.helmet), c.registrationNo, c.financeCompany, z(c.fincrPay), c.loseBaki || (z(c.dueAmount) ? -z(c.dueAmount) : ''), c.batteryNo, z(c.ew), c.gift].map(v => String(v ?? '')),
+  })));
+}));
+
+router.get('/sale/:id', wrap(async (req, res) => {
+  const c = mongoose.isValidObjectId(req.params.id) ? await Customer.findById(req.params.id).lean() : null;
+  if (!c) throw fail(404, 'यह बिक्री नहीं मिली — शायद Excel import के बाद हट गई।');
+  const pt = await PaymentTracker.findOne({ source: 'sale-form', customerId: String(c._id) }).lean();
+  const out = { ...c, customerName: c.customerName || c.name || '', dueAmount: pt ? pt.pendingAmount : c.dueAmount || 0, dueDate: pt?.dueDate || c.dueDate || '', duePaid: (pt?.entries || []).reduce((s, e) => s + (Number(e.amount) || 0), 0) };
+  if (!isOwner(req)) for (const f of S.OWNER_ONLY) delete out[f];
+  res.json(out);
+}));
+
+function cleanSale(b, old, owner) {
+  const o = {};
+  const T = { customerName: 80, fatherName: 80, address: 200, district: 40, state: 30, nomineeName: 120, vehicleModel: 60, variant: 40, vehicleColor: 40, keyNo: 20, batteryNo: 30, financeCompany: 60, gift: 80, sNo: 30, pinCode: 6, dob: 10, mfgDate: 10, invoiceDate: 10 };
+  for (const [f, n] of Object.entries(T)) if (b[f] !== undefined) o[f] = txt(b[f], n);
+  for (const f of ['chassisNo', 'engineNo', 'registrationNo']) if (b[f] !== undefined) o[f] = up(txt(b[f], 30)).replace(/[^A-Z0-9]/g, '');
+  if (b.aadhar !== undefined) o.aadhar = S.digits(b.aadhar).slice(0, 12);
+  if (b.pan !== undefined) o.pan = up(txt(b.pan, 20));
+  if (b.phone !== undefined) { const p = [...new Set(S.phones(b.phone))].slice(0, 2); o.phone = p.join('/ '); }        // Excel में भी दो नंबर ऐसे ही लिखे हैं
+  for (const f of ['price', 'insurance', 'rto', 'downPay', 'oldVehAmt', 'disburse', ...(owner ? S.OWNER_ONLY : [])]) if (b[f] !== undefined) o[f] = num(b[f]);
+  if (b.insDate !== undefined) o.insDate = S.isDay(b.insDate) ? b.insDate : '';
+  if (b.dueAmount !== undefined) { o.dueAmount = Math.max(0, num(b.dueAmount)); o.dueDate = S.isDay(b.dueDate) ? b.dueDate : ''; }
+  const x = { ...(old || {}), ...o }, today = S.istToday();
+  if (S.nameKey(x.customerName).length < 2) throw fail(400, 'ग्राहक का नाम भरें।', { field: 'customerName' });
+  if (!S.phone1(x.phone)) throw fail(400, 'मोबाइल नंबर 10 अंकों का भरें।', { field: 'phone' });
+  if (!x.vehicleModel) throw fail(400, 'गाड़ी का मॉडल चुनें।', { field: 'vehicleModel' });
+  if (!S.isDay(x.invoiceDate) || x.invoiceDate < '2024-09-01' || x.invoiceDate > S.addDays(today, 1)) throw fail(400, 'बिक्री की तारीख़ जाँचें।', { field: 'invoiceDate' });
+  if (!S.tail(x.chassisNo) && !S.tail(x.engineNo)) throw fail(400, 'चेसिस या इंजन नंबर भरें — कम से कम आख़िरी 6 अंक।', { field: 'chassisNo' });
+  if (o.aadhar && o.aadhar.length !== 12) throw fail(400, 'आधार नंबर 12 अंकों का होता है।', { field: 'aadhar' });
+  if (o.registrationNo && !S.realReg(o.registrationNo)) throw fail(400, 'गाड़ी नंबर ऐसे लिखें: MP04AB1234', { field: 'registrationNo' });
+  for (const f of ['dob', 'mfgDate']) if (o[f] && !S.isDay(o[f])) o[f] = '';
+  return o;
+}
+
+let saleQueue = Promise.resolve();                      // एक समय में एक बिक्री — दो फ़ोन पर एक ही गाड़ी / एक ही नंबर न बने
+const oneByOne = fn => { const r = saleQueue.then(fn, fn); saleQueue = r.catch(() => {}); return r; };
+
+router.post('/sale', wrap(async (req, res, b) => {
+  const out = await oneByOne(async () => {
+    const owner = isOwner(req), id = b._id && mongoose.isValidObjectId(String(b._id)) ? String(b._id) : '';
+    // "सेव" दो बार दबा / net अटककर दोबारा गया → वही record
+    if (!id && b.formId) { const dup = await Customer.findOne({ formId: txt(b.formId, 40) }).lean(); if (dup) return { c: dup, again: true }; }
+    const old = id ? await Customer.findById(id).lean() : null;
+    if (id && !old) throw fail(404, 'यह बिक्री नहीं मिली — शायद Excel import के बाद हट गई।');
+    const x = cleanSale(b, old, owner);
+    if (!old || x.chassisNo !== undefined || x.engineNo !== undefined) {
+      const t = S.tail(x.chassisNo), e = S.tail(x.engineNo);
+      const near = await Customer.find({ $or: [...(t ? [{ chassisNo: new RegExp(`${t}$`) }] : []), ...(e ? [{ engineNo: new RegExp(`${e}$`) }] : [])] }).limit(10).lean();
+      const hit = near.find(c => String(c._id) !== id && ((t && S.tail(c.chassisNo) === t && (S.modelKey(c.vehicleModel) === S.modelKey(x.vehicleModel || old?.vehicleModel) || S.samePerson(c, x))) || (e && S.tail(c.engineNo) === e && S.modelKey(c.vehicleModel) === S.modelKey(x.vehicleModel || old?.vehicleModel))));
+      if (hit) throw fail(409, `यह गाड़ी पहले से ${hit.customerName || hit.name} के नाम पर बिकी हुई है (${hit.invoiceDate || 'तारीख़ नहीं'})।`, { existing: saleCard(hit) });
+    }
+    if (!old && (!x.sNo || b.sNoAuto)) x.sNo = await nextSNo();
+    let c;
+    if (old) {
+      const mine = new Set(old.appFields || []);
+      for (const f of S.FIELDS) if (x[f] !== undefined && S.val(f, old[f]) !== S.val(f, x[f])) { if (S.blank(f, x[f])) mine.delete(f); else mine.add(f); }
+      await Customer.findByIdAndUpdate(id, { $set: { ...x, name: x.customerName || old.name || '', appFields: [...mine], editedBy: by(req) } });
+      c = await Customer.findById(id).lean();
+    } else {
+      const doc = S.withCodes([{ state: 'M.P.', ...x, name: x.customerName, source: 'app', inExcel: false, formId: txt(b.formId, 40), stockId: txt(b.stockId, 30), filledBy: by(req), appFields: S.FIELDS.filter(f => x[f] !== undefined && !S.blank(f, x[f])) }])[0];
+      const made = await Customer.create(doc);
+      c = await Customer.findById(made._id).lean();
+    }
+    const done = await S.linkSale({ ...c, dueAmount: x.dueAmount, dueDate: x.dueDate });
+    // 🚚 स्टॉक — चुनी हुई गाड़ी सीधे, बाक़ी मिलान से
+    let car = b.stockId && mongoose.isValidObjectId(String(b.stockId)) ? await VehicleStock.findById(b.stockId).lean() : null;
+    if (car && car.status === 'in_stock') { await VehicleStock.findByIdAndUpdate(car._id, { $set: { status: 'sold', soldAt: c.invoiceDate, soldTo: c.customerName, customerId: String(c._id), soldBy: 'auto' } }); done.stock = true; }
+    const y = await stockRoute.syncStockWithSales({ force: true }).catch(() => null);
+    if (y?.sold) done.stock = true;
+    if (!done.stock) done.stock = !!(await VehicleStock.findOne({ customerId: String(c._id), status: 'sold' }).lean());
+    return { c, done };
+  });
+  res.status(b._id ? 200 : 201).json({ ok: true, id: String(out.c._id), again: !!out.again, sNo: out.c.sNo || '', name: out.c.customerName, model: out.c.vehicleModel, phone: S.phone1(out.c.phone), fullChassis: String(out.c.chassisNo || '').length >= 17, done: out.done || {} });
+}));
+
+// ════════════════════════════════════════════════════════════════════════════
+// 🔧 सर्विस
+// ════════════════════════════════════════════════════════════════════════════
+const NTH = ['first', 'second', 'third', 'fourth', 'fifth', 'sixth', 'seventh'];
+const doneList = sd => NTH.map((w, i) => ({ n: i + 1, date: sd?.[`${w}ServiceDate`] || '', km: sd?.[`${w}ServiceKm`] || '' })).filter(x => x.date);
+const svcRow = (o, sd) => {
+  const d = doneList(sd), lastN = d.length ? d[d.length - 1].n : 0;
+  const all = [...d, ...(sd?.services || []).filter(s => !s.undone)].filter(x => S.isDay(String(x.date).slice(0, 10))).sort((a, b) => String(a.date).localeCompare(String(b.date)));
+  const l = all[all.length - 1];
+  return { ...o, key: sd?.regNo || '', saleDate: o.saleDate || sd?.purchaseDate || '', done: d, next: Math.min(lastN + 1, 8), last: l ? { date: String(l.date).slice(0, 10), km: Number(l.km) || 0 } : null, due: Number(sd?.pendingAmount) > 0 && !sd?.paymentReceivedDate ? Number(sd.pendingAmount) : 0 };
+};
+
+router.get('/service/find', wrap(async (req, res) => {
+  const q = txt(req.query.q, 40);
+  if (q.replace(/\s/g, '').length < 3) return res.json([]);
+  const c = q.replace(/[\s-]/g, ''), rx = new RegExp(esc(q), 'i'), loose = new RegExp([...c].map(esc).join('[\\s-]*'), 'i'), end = new RegExp(`${esc(c)}$`, 'i');
+  const M = SD();
+  const [cu, sc, sd, inv] = await Promise.all([
+    Customer.find({ $or: [{ customerName: rx }, { name: rx }, { phone: rx }, { registrationNo: loose }, { chassisNo: end }, { engineNo: end }] }).select('customerName name phone vehicleModel vehicleColor registrationNo chassisNo engineNo invoiceDate').limit(40).lean(),
+    ServiceCustomer.find({ $or: [{ customerName: rx }, { phone: rx }, { registrationNo: loose }, { regNo: loose }, { chassisNo: end }] }).limit(30).lean(),
+    M ? M.find({ $or: [{ customerName: rx }, { phone: rx }, { regNo: loose }] }).limit(40).lean() : [],
+    Invoice.find({ invoiceType: 'service', $or: [{ customerName: rx }, { customerPhone: rx }, { regNo: loose }, { frameNo: end }] }).select('customerName customerPhone vehicle regNo frameNo engineNo invoiceDate').sort({ createdAt: -1 }).limit(40).lean(),
+  ]);
+  const out = [], seen = new Set();
+  const add = o => {
+    const reg = S.realReg(o.regNo) ? S.regKey(o.regNo) : '', ks = [reg && `r${reg}`, S.tail(o.chassisNo) && `c${S.tail(o.chassisNo)}`].filter(Boolean);
+    const weak = `p${S.phone1(o.phone)}|${S.nameKey(o.name)}`;
+    if (ks.some(k => seen.has(k)) || (!ks.length && seen.has(weak))) return;
+    ks.forEach(k => seen.add(k)); seen.add(weak);
+    out.push({ ...o, regNo: reg, phone: S.phone1(o.phone) });
+  };
+  cu.forEach(x => add({ customerId: String(x._id), ours: true, name: x.customerName || x.name || '', phone: x.phone, model: x.vehicleModel || '', color: x.vehicleColor || '', regNo: x.registrationNo, chassisNo: x.chassisNo || '', engineNo: x.engineNo || '', saleDate: x.invoiceDate || '' }));
+  sc.forEach(x => add({ serviceCustomerId: String(x._id), name: x.customerName || '', phone: x.phone, model: x.vehicleModel || x.vehicleName || '', color: x.vehicleColor || '', regNo: x.registrationNo || x.regNo, chassisNo: x.chassisNo || '', engineNo: x.engineNo || '', saleDate: x.purchaseDate || x.sellingDate || '' }));
+  sd.forEach(x => add({ name: x.customerName || '', phone: x.phone, model: x.vehicle || '', regNo: x.regNo, chassisNo: '', saleDate: x.purchaseDate || '' }));
+  inv.forEach(x => add({ name: x.customerName || '', phone: x.customerPhone, model: x.vehicle || '', regNo: x.regNo, chassisNo: x.frameNo || '', engineNo: x.engineNo || '', saleDate: '' }));
+  const list = out.filter(o => o.name).slice(0, 12);
+  const keys = [...new Set(list.flatMap(o => [o.regNo, S.tail(o.chassisNo) && `TEMP-${S.tail(o.chassisNo)}`]).filter(Boolean))], ids = list.map(o => o.customerId).filter(Boolean);
+  const state = M && (keys.length || ids.length) ? await M.find({ $or: [{ regNo: { $in: keys } }, { customerId: { $in: ids } }] }).lean() : [];
+  const of = o => state.find(s => o.regNo && S.regKey(s.regNo) === o.regNo) || state.find(s => o.customerId && s.customerId === o.customerId) || state.find(s => S.tail(o.chassisNo) && s.regNo === `TEMP-${S.tail(o.chassisNo)}`);
+  res.json(list.map(o => svcRow(o, of(o))));
+}));
+
+const svcOut = (r, x) => ({ key: r.regNo, id: x.id, name: r.customerName || '', model: r.vehicle || '', regNo: S.realReg(r.regNo) ? r.regNo : '', n: x.n, date: x.date, km: x.km, type: x.type, total: x.total || 0, billNo: x.billNo || '', by: x.by || '', at: x.at });
+router.get('/service/recent', wrap(async (req, res) => {
+  const M = SD(); if (!M) return res.json([]);
+  const since = new Date(Date.now() - 45 * 864e5).toISOString();
+  const l = await M.find({ 'services.at': { $gte: since } }).select('regNo customerName vehicle services').limit(300).lean();
+  res.json(l.flatMap(r => (r.services || []).filter(x => !x.undone && x.at >= since).map(x => svcOut(r, x))).sort((a, b) => String(b.at).localeCompare(String(a.at))).slice(0, 25));
+}));
+
+/** पार्ट का हिसाब — जॉब कार्ड पेज वाला ही: दाम × मात्रा − छूट% + GST% */
+const lineOf = p => {
+  const quantity = Math.max(0, Math.min(100, num(p.quantity))), unitPrice = Math.max(0, num(p.unitPrice)), discount = Math.max(0, Math.min(100, num(p.discount))), gstRate = Math.max(0, Math.min(40, num(p.gstRate)));
+  const taxable = unitPrice * quantity * (1 - discount / 100), tax = taxable * gstRate / 100;
+  return { partId: txt(p.partId, 30), partNo: txt(p.partNo, 40), description: txt(p.description, 100), hsnCode: txt(p.hsnCode, 20), unitPrice, quantity, qty: quantity, discount, gstRate, taxableAmount: Math.round(taxable * 100) / 100, gstAmount: Math.round(tax * 100) / 100, total: Math.round((taxable + tax) * 100) / 100 };
+};
+const wordsOf = n => { const a = ['', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine', 'Ten', 'Eleven', 'Twelve', 'Thirteen', 'Fourteen', 'Fifteen', 'Sixteen', 'Seventeen', 'Eighteen', 'Nineteen'], t = ['', '', 'Twenty', 'Thirty', 'Forty', 'Fifty', 'Sixty', 'Seventy', 'Eighty', 'Ninety'];
+  const f = x => (x < 20 ? a[x] : x < 100 ? `${t[Math.floor(x / 10)]} ${a[x % 10]}` : x < 1000 ? `${a[Math.floor(x / 100)]} Hundred ${f(x % 100)}` : x < 1e5 ? `${f(Math.floor(x / 1000))} Thousand ${f(x % 1000)}` : `${f(Math.floor(x / 1e5))} Lakh ${f(x % 1e5)}`);
+  return `${f(Math.round(n)).replace(/\s+/g, ' ').trim() || 'Zero'} Only`; };
+
+router.post('/service', wrap(async (req, res, b) => {
+  const M = SD(), today = S.istToday();
+  if (!M) throw fail(503, 'सर्विस data तैयार नहीं — थोड़ी देर बाद फिर करें।');
+  const name = txt(b.name, 80), phone = S.phone1(b.phone), model = txt(b.model, 60), reg = S.realReg(b.regNo) ? S.regKey(b.regNo) : '', chassis = up(txt(b.chassisNo, 30)).replace(/[^A-Z0-9]/g, '');
+  if (S.nameKey(name).length < 2) throw fail(400, 'ग्राहक का नाम भरें।', { field: 'name' });
+  if (!phone) throw fail(400, 'मोबाइल नंबर 10 अंकों का भरें।', { field: 'phone' });
+  if (!model) throw fail(400, 'गाड़ी का मॉडल भरें।', { field: 'model' });
+  if (txt(b.regNo, 20) && !reg) throw fail(400, 'गाड़ी नंबर ऐसे लिखें: MP04AB1234', { field: 'regNo' });
+  if (!reg && !S.tail(chassis)) throw fail(400, 'गाड़ी नंबर भरें (नंबर न आया हो तो चेसिस के आख़िरी 6 अंक)।', { field: 'regNo' });
+  const date = String(b.date || today);
+  if (!S.isDay(date) || date > today || date < S.addDays(today, -400)) throw fail(400, 'सर्विस की तारीख़ जाँचें।', { field: 'date' });
+  const km = Math.round(num(b.km)); if (!(km > 0) || km > 500000) throw fail(400, 'गाड़ी कितने KM चली है, भरें।', { field: 'km' });
+  const n = Math.max(0, Math.min(8, Math.round(num(b.n)))), type = b.type === 'PAID' ? 'PAID' : 'FREE';
+  const lines = (Array.isArray(b.parts) ? b.parts : []).slice(0, 60).map(lineOf).filter(l => l.quantity > 0 && (l.partNo || l.description));
+  const labour = Math.max(0, num(b.labour)), total = Math.round((lines.reduce((s, l) => s + l.total, 0) + labour) * 100) / 100;
+  const formId = txt(b.formId, 40) || `s${Date.now().toString(36)}`;
+
+  const out = await serial(async () => {
+    // गाड़ी नंबर नया आया? → ग्राहक, RTO और सर्विस record में भी
+    const cust = await S.regArrived({ customerId: b.customerId, chassisNo: chassis, name, phone, regNo: reg }) || (b.customerId && mongoose.isValidObjectId(String(b.customerId)) ? await Customer.findById(b.customerId).lean() : null);
+    if (cust && reg) await S.linkSale(cust, { quiet: true });
+    const t = S.tail(chassis) || S.tail(cust?.chassisNo);
+    const key = reg || `TEMP-${t}`;
+    if (reg && t) await S.moveServiceKey(`TEMP-${t}`, reg);
+    const had = await M.findOne({ regNo: key }).lean();
+    const again = (had?.services || []).find(x => x.id === formId && !x.undone);
+    if (again) return { again: true, r: had, x: again };
+
+    // 🧾 bill — अपनी अलग गिनती (APP-1, APP-2…), ताकि Excel वाले Tax Invoice के नंबर से न टकराए
+    let bill = null;
+    if (total > 0) {
+      const mine = await Invoice.find({ invKey: /^service:APP \d+$/ }).select('invKey').lean();
+      const no = `APP-${mine.reduce((m, i) => Math.max(m, Number(i.invKey.split(' ')[1]) || 0), 0) + 1}`;
+      const doc = {
+        invoiceNumber: no, invoiceType: 'service', source: 'service-form', invoiceDate: date, customerId: String(cust?._id || ''), customerName: name, customerPhone: phone, vehicle: model, regNo: reg, frameNo: chassis || cust?.chassisNo || '', engineNo: cust?.engineNo || '',
+        serviceKm: km, serviceType: type, serviceNumber: n >= 1 && n <= 7 ? n : null, paymentMode: ['CASH', 'UPI', 'BANK'].includes(b.mode) ? b.mode : 'CASH',
+        vehicleDetails: { name: model, model, regNo: reg || 'N/A', chassisNo: chassis || cust?.chassisNo || 'N/A', engineNo: cust?.engineNo || 'N/A', color: cust?.vehicleColor || 'N/A', sellingDate: cust?.invoiceDate || null },
+        serviceDetails: { service: n >= 1 && n <= 7 ? `${n}${['st', 'nd', 'rd'][n - 1] || 'th'} Service` : 'Service', serviceType: type === 'PAID' ? 'Paid Service' : 'Free Service', serviceKm: km, labourCharges: labour, paymentMode: b.mode || 'CASH' },
+        parts: lines, totals: { taxableTotal: lines.reduce((s, l) => s + l.taxableAmount, 0), partsTotal: Math.round(lines.reduce((s, l) => s + l.total, 0) * 100) / 100, labourCharges: labour, taxAmount: Math.round(lines.reduce((s, l) => s + l.gstAmount, 0) * 100) / 100, totalAmount: total, amountInWords: wordsOf(total) },
+      };
+      doc.invKey = K.invKeyOf(doc);
+      bill = await Invoice.create(doc);
+      if (lines.length) await applyBill({ invoiceId: String(bill._id), invoiceNumber: no, customerId: doc.customerId, customerName: name, regNo: reg, invoiceDate: date, consumedBy: by(req) },
+        lines.map(l => ({ partId: l.partId, partNo: l.partNo, name: l.description, qty: l.quantity, unitPrice: l.unitPrice })), { force: true });
+    }
+
+    const f = n >= 1 && n <= 7 ? NTH[n - 1] : '', set = { regNo: key, customerName: name, phone, vehicle: model };
+    if (cust) set.customerId = String(cust._id);
+    const sold = S.isDay(b.saleDate) ? b.saleDate : cust?.invoiceDate || '';
+    if (sold && !had?.purchaseDate) set.purchaseDate = sold;
+    if (f) { set[`${f}ServiceDate`] = date; set[`${f}ServiceKm`] = String(km); }
+    const note = txt(b.note, 300), work = (Array.isArray(b.work) ? b.work : []).map(w => txt(w, 40)).filter(Boolean).slice(0, 20);
+    if (note || work.length) set.lastRemarks = [work.join(', '), note].filter(Boolean).join(' — ');
+    const x = { id: formId, n: f ? n : 0, date, km, type, work, note, mechanic: txt(b.mechanic, 60), labour, total, billNo: bill?.invoiceNumber || '', billId: bill ? String(bill._id) : '', by: by(req), at: new Date().toISOString(),
+      was: f ? { date: had?.[`${f}ServiceDate`] || '', km: had?.[`${f}ServiceKm`] || '' } : null };
+    set.services = [...(had?.services || []), x].slice(-60);
+    const r = await M.findOneAndUpdate({ regNo: key }, { $set: set }, { upsert: true, new: true });
+
+    // बाहर की गाड़ी → सर्विस ग्राहक सूची में भी
+    if (!cust && !b.serviceCustomerId) {
+      const ex = await ServiceCustomer.findOne(reg ? { $or: [{ registrationNo: reg }, { regNo: reg }] } : { phone, chassisNo: chassis }).lean();
+      if (!ex) await ServiceCustomer.create({ customerName: name, phone, vehicleModel: model, vehicleName: model, registrationNo: reg, regNo: reg, chassisNo: chassis, purchaseDate: sold, address: txt(b.address, 200), notes: 'सर्विस फ़ॉर्म से' });
+    }
+    const due = Math.min(Math.max(0, num(b.due)), total || 1e7);
+    if (due) await S.linkDue({ source: 'service-form', ref: formId, sdKey: key, amount: due, dueDate: b.dueDate, name, phone, model, reg, chassis, notes: `सर्विस ${date}${bill ? ` · bill ${bill.invoiceNumber}` : ''} का बाक़ी` });
+    return { r: r?.toObject ? r.toObject() : r || { ...set }, x, bill, cust: !!cust };
+  });
+  const nx = S.addDays(date, 120);
+  res.status(201).json({ ok: true, again: !!out.again, entry: svcOut({ regNo: out.r.regNo || reg, customerName: name, vehicle: model }, out.x), billId: out.x.billId || '', nextDue: n < 7 ? nx : '', nextN: n + 1 });
+}));
+
+router.post('/service/undo', wrap(async (req, res, b) => {
+  const M = SD(), key = txt(b.key, 40), id = txt(b.id, 40);
+  const ok = await serial(async () => {
+    const r = M ? await M.findOne({ regNo: key }).lean() : null, x = (r?.services || []).find(s => s.id === id && !s.undone);
+    if (!x) throw fail(404, 'यह entry नहीं मिली।');
+    if (!isOwner(req) && (x.by !== by(req) || String(x.at).slice(0, 10) < new Date(Date.now() - 864e5).toISOString().slice(0, 10))) throw fail(403, '🔒 दूसरों की या पुरानी entry सिर्फ़ मालिक हटा सकते हैं।');
+    if (x.billId) { await Invoice.deleteMany({ _id: { $in: [x.billId] }, source: 'service-form' }); await revertBills([x.billId]); }      // पार्ट्स stock में वापस
+    const set = { services: r.services.filter(s => s.id !== id) }, f = x.n ? NTH[x.n - 1] : '';
+    if (f && r[`${f}ServiceDate`] === x.date) { set[`${f}ServiceDate`] = x.was?.date || ''; set[`${f}ServiceKm`] = x.was?.km || ''; }
+    await M.findOneAndUpdate({ regNo: key }, { $set: set }, { new: true });
+    const pt = await PaymentTracker.findOne({ source: 'service-form', customerId: id }).lean();
+    if (pt && !(pt.entries || []).length) { await PaymentTracker.deleteMany({ _id: { $in: [pt._id] } }); await M.findOneAndUpdate({ regNo: key }, { $set: { pendingAmount: Math.max(0, (Number(r.pendingAmount) || 0) - (Number(pt.pendingAmount) || 0)) } }, { new: true }); }
+    return true;
+  });
+  res.json({ ok });
+}));
+
+module.exports = router;
+module.exports.saleOptions = saleOptions;

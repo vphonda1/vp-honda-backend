@@ -14,6 +14,7 @@
 const router = require('express').Router();
 const mongoose = require('mongoose');
 const Rto = require('../models/RtoRecord');
+const { tail, nameKey, regArrived } = require('../utils/saleSync');      // 🆕 बिक्री फ़ॉर्म से जोड़
 
 const DAY = 86400000;
 const START_AFTER = 3, LIMIT = 7;
@@ -82,8 +83,9 @@ router.post('/import', wrap(async (req, res) => {
   if (!rows.length) return res.status(400).json({ error: 'कोई पंक्ति नहीं मिली' });
   const s = v => String(v ?? '').trim().slice(0, 120);
   const d = v => (isDay(v) ? v : '');
-  const ops = [];
+  const ops = [], drop = [];
   const keys = new Set();
+  const old = await Rto.find({}).lean(), have = new Set(old.map(o => o.key)), fromForm = old.filter(o => String(o.key).startsWith('C:'));
   for (const r of rows) {
     const name = s(r.name);
     if (!name) continue;
@@ -91,13 +93,24 @@ router.post('/import', wrap(async (req, res) => {
     if (keys.has(key)) continue;
     keys.add(key);
     const set = { key, sNo: s(r.sNo), name, father: s(r.father), model: s(r.model), color: s(r.color), chassisNo: s(r.chassisNo).toUpperCase(),
-      finance: s(r.finance), rtoAmount: Number(r.rtoAmount) || 0, regNo: realReg(r.regNo) ? s(r.regNo).toUpperCase() : '',
-      insDate: d(r.insDate), saleDate: d(r.saleDate), source: 'excel' };
+      finance: s(r.finance), rtoAmount: Number(r.rtoAmount) || 0, source: 'excel' };
+    // 🆕 Excel में ख़ाली हो तो ऐप में भरा हुआ (गाड़ी नंबर, insurance तारीख़) न मिटे
+    if (realReg(r.regNo)) set.regNo = s(r.regNo).toUpperCase();
+    if (d(r.insDate)) set.insDate = d(r.insDate);
+    if (d(r.saleDate)) set.saleDate = d(r.saleDate);
     if (s(r.phone)) set.phone = s(r.phone).replace(/\D/g, '').slice(-10);
     if (d(r.rtoDate)) set.rtoDate = d(r.rtoDate);           // ख़ाली हो तो app वाली स्थिति न मिटे
-    ops.push({ updateOne: { filter: { key }, update: { $set: set, $setOnInsert: { doneInApp: false } }, upsert: true } });
+    // 🆕 यही गाड़ी बिक्री फ़ॉर्म से पहले आ चुकी है? → उसी record को Excel वाला बनाओ, दूसरा नहीं
+    const i = fromForm.findIndex(a => tail(a.chassisNo) && tail(a.chassisNo) === tail(r.chassisNo) && (nameKey(a.name) === nameKey(name) || (a.phone && a.phone === set.phone) || !have.has(key)));
+    if (i >= 0) {
+      const a = fromForm.splice(i, 1)[0];
+      if (have.has(key)) { drop.push(a._id); for (const f of ['rtoDate', 'doneInApp', 'doneBy', 'doneAt', 'note', 'customerId', 'insDate', 'regNo']) if (a[f] && !set[f]) set[f] = a[f]; }
+      else { ops.push({ updateOne: { filter: { _id: a._id }, update: { $set: set } } }); continue; }
+    }
+    ops.push({ updateOne: { filter: { key }, update: { $set: set, ...(set.doneInApp === undefined ? { $setOnInsert: { doneInApp: false } } : {}) }, upsert: true } });
   }
   const r = ops.length ? await Rto.bulkWrite(ops, { ordered: false }) : { upsertedCount: 0, matchedCount: 0 };
+  if (drop.length) await Rto.deleteMany({ _id: { $in: drop } });
   const due = await dueList(500);
   res.json({ ok: true, added: r.upsertedCount || 0, updated: r.matchedCount || 0, total: keys.size,
     due: due.filter(x => x.stage !== 'penalty').length, penalty: due.filter(x => x.stage === 'penalty').length });
@@ -112,6 +125,8 @@ router.post('/:id/done', wrap(async (req, res) => {
   if (realReg(b.regNo)) set.regNo = String(b.regNo).toUpperCase().trim();
   const r = await Rto.findByIdAndUpdate(req.params.id, { $set: set }, { new: true }).lean();
   if (!r) return res.status(404).json({ error: 'रिकॉर्ड नहीं मिला' });
+  // 🆕 गाड़ी नंबर ग्राहक / Vehicle Sales में भी (वहाँ ख़ाली हो तो)
+  if (set.regNo) await regArrived({ customerId: r.customerId, chassisNo: r.chassisNo, name: r.name, phone: r.phone, regNo: set.regNo }).catch(e => console.warn('[rto] reg:', e.message));
   res.json({ ok: true, item: out(r) });
 }));
 // गलती से दबा दिया — वापस बाक़ी में

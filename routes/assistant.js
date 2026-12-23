@@ -1531,7 +1531,7 @@ router.post('/feedback', limit('feedback', 30, 60 * 1000), wrap(async (req, res)
 //   • सिर्फ़ सवाल का पाठ जाता है (नंबर/ईमेल/PAN हटाकर). कोई ग्राहक डेटा नहीं.
 //   • AI से सिर्फ़ JSON के तय मान लिए जाते हैं — उसका लिखा पाठ कभी नहीं दिखता.
 // ════════════════════════════════════════════════════════════════════════════
-const GUIDE_KEYS = ['new-sale', 'vehicle-stock', 'customers', 'jobcard', 'payment-tracker', 'receipt', 'documents', 'reminders', 'enquiry', 'quotation',
+const GUIDE_KEYS = ['new-sale', 'service-entry', 'vehicle-stock', 'customers', 'jobcard', 'payment-tracker', 'receipt', 'documents', 'reminders', 'enquiry', 'quotation',
   'price-list', 'attendance', 'incentive-penalty', 'salary', 'pnl', 'chat', 'parts', 'pickup', 'login-pin', 'offline',
   'sop', 'import-center', 'invoices', 'attendance-dashboard', 'rto', 'salary-slip', 'salary-structure', 'rent', 'notifications', 'my-salary', 'leave', 'expenses'];
 

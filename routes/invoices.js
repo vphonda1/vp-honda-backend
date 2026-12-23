@@ -346,6 +346,18 @@ router.post('/import', async (req, res) => {
         }
       }
 
+      // 🆕 यही सर्विस पहले "🔧 सर्विस फ़ॉर्म" से दर्ज हो चुकी (APP-…)? → उसी bill को असली PDF वाला बनाओ, दूसरा मत जोड़ो
+      if (!ex && b.invoiceType === 'service') {
+        const day = K.ymd(b.invoiceDate), reg = String(b.regNo || '').toUpperCase().replace(/[\s-]/g, ''), ph = K.phoneOf(b);
+        const near = day && (reg || ph) ? (await Invoice.find({ source: 'service-form', invKey: /^service:APP / }).lean()).filter(i => Math.abs(Date.parse(K.ymd(i.invoiceDate)) - Date.parse(day)) <= 3 * 864e5
+          && ((reg && String(i.regNo || '').toUpperCase().replace(/[\s-]/g, '') === reg) || (ph && K.phoneOf(i) === ph && (!reg || !i.regNo)))) : [];
+        if (near.length === 1) {
+          const f = near[0], keep = { serviceNumber: b.serviceNumber || f.serviceNumber || null, serviceKm: b.serviceKm || f.serviceKm || 0, regNo: b.regNo || f.regNo, customerId: f.customerId || '' };
+          const d = await Invoice.findByIdAndUpdate(f._id, { $set: { ...b, ...keep, parts: [], source: 'pdf', formNo: f.invoiceNumber } }, { new: true }), o = d.toObject ? d.toObject() : d;
+          return { status: 'updated', id: String(o._id), type: 'service', number: o.invoiceNumber, was: f.invoiceNumber, stock: await applyInvoice(o, { force: true }) };
+        }
+      }
+
       let status, doc;
       if (!ex) { doc = await Invoice.create(b); status = 'added'; }
       else if (!K.isPdf(ex) || ex.editedAt || ex.grandTotal !== undefined) { doc = ex; status = 'exists'; }                 // app में बना / हाथ से सुधारा — मत छुओ
@@ -495,4 +507,5 @@ router.post('/parse-pdf', upload.single('pdf'), async (req, res) => {
 });
 
 module.exports = router;
+module.exports.nextVehicleNo = nextVehicleNo;        // 🆕 बिक्री फ़ॉर्म का अगला S No
 module.exports.planDuplicates = planDuplicates;      // सहायक भी यही गिनती बताए
