@@ -31,7 +31,7 @@ const FIELDS = [...TEXT, ...NUM];
 /** दुकान का अपना ख़र्च/मुनाफ़ा वाला हिस्सा — स्टाफ़ को नहीं */
 const OWNER_ONLY = ['swAccsr', 'helmet', 'fincrPay', 'loseBaki', 'ew'];
 /** ग्राहक सूची (GET /api/customers) में नहीं भेजते — सूची हल्की रहे; पूरा ब्योरा फ़ॉर्म में */
-const LIST_HIDE = ['downPay', 'oldVehAmt', 'disburse', ...OWNER_ONLY, 'gift', 'mfgDate', 'insDate', 'dueAmount', 'dueDate', 'appFields', 'formId', 'stockId', 'filledBy', 'excelAt', 'acc'];
+const LIST_HIDE = ['downPay', 'oldVehAmt', 'disburse', ...OWNER_ONLY, 'gift', 'mfgDate', 'dueAmount', 'dueDate', 'appFields', 'formId', 'stockId', 'filledBy', 'excelAt', 'acc'];
 
 const val = (f, v) => (NUM.includes(f) ? (Number(v) || 0) : String(v ?? '').trim());
 const blank = (f, v) => (NUM.includes(f) ? !(Number(v) || 0) : !String(v ?? '').trim());

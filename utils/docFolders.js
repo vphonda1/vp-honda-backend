@@ -44,4 +44,16 @@ function folders(docs) {
   }
   return out;
 }
-module.exports = { all, folders, clear };
+/** काग़ज़ की आख़िरी तारीख़ का हाल → null | { st:'ok'|'soon'|'over'|'typo', left, fix }
+ *  typo = साल ग़लत: policy गाड़ी बिकने के 300 दिन के अंदर (या अपलोड के दिन तक) ख़त्म हो ही नहीं सकती. fix = सही साल वाली तारीख़.
+ *  sold = गाड़ी बिकने का दिन (मालूम हो तो). expiryOff = याद बंद की, expiryOk = "यही तारीख़ सही है" */
+const DAY = 864e5, isDay = s => /^\d{4}-\d\d-\d\d$/.test(s);
+function expiryOf(d, T, sold = '') {
+  const e = String(d?.expiryDate || '').slice(0, 10); if (!isDay(e) || Number.isNaN(Date.parse(e)) || d.expiryOff) return null;
+  const left = Math.round((Date.parse(e) - Date.parse(T)) / DAY), up = String(d.savedAt || '').slice(0, 10), from = isDay(sold) ? Date.parse(sold) + 300 * DAY : isDay(up) ? Date.parse(up) + 7 * DAY : 0;
+  if (d.docType === 'insurance' && !d.expiryOk && left <= 30 && from && Date.parse(e) < from) {
+    let y = +e.slice(0, 4), md = e.slice(4) === '-02-29' ? '-02-28' : e.slice(4); do y++; while (Date.parse(`${y}${md}`) < from || (Date.parse(`${y}${md}`) - Date.parse(isDay(up) ? up : T)) / DAY < 200); return { st: 'typo', left, fix: `${y}${md}` };
+  }
+  return { st: left < 0 ? 'over' : left <= 30 ? 'soon' : 'ok', left };
+}
+module.exports = { all, folders, clear, expiryOf };
