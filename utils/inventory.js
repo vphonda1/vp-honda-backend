@@ -29,7 +29,7 @@ const partK  = p => keyOf(codeOf(p), nameOf(p));
 /** सारा आना-जाना एक बार में. लौटाता है: part की पहचान → { in, out, … } */
 async function flows() {
   const [ins, outs] = await Promise.all([
-    StockEntry.find({ dir: 'in', ...LIVE }).select('kind date code name hsn qty total mrp unitPrice discPct gstRate taxable supplier source partId createdAt').lean(),
+    StockEntry.find({ dir: 'in', ...LIVE }).select('kind date code name hsn qty total mrp unitPrice discPct gstRate taxable supplier source partId uom createdAt').lean(),
     PartConsumption.find({ reverted: { $ne: true } }).select('partId partNumber partName quantity totalValue unitPrice consumedAt invoiceId invoiceNumber customerName regNo work consumedBy deducted stockBefore stockAfter countOnly').lean(),
   ]);
   return { ins, outs: outs.map(o => (o.work || isWork(o.partNumber, o.partName) ? { ...o, work: true } : o)) };
@@ -38,6 +38,7 @@ async function flows() {
 /** part → उसकी पहचान. bill में नाम से जुड़ा हो तो partId से, नहीं तो नंबर से */
 const indexParts = parts => {
   const byId = new Map(parts.map(p => [String(p._id), p])), byKey = new Map();
+  for (const p of parts) for (const n of p.aliases || []) if (partKey(n)) byKey.set(partKey(n), p);              // मालिक का पक्का किया नाम सबसे पहले
   for (const p of parts) for (const k of [partKey(codeOf(p)), partKey(nameOf(p))]) if (k && !byKey.has(k)) byKey.set(k, p);
   return (id, code, name) => (id && byId.get(String(id))) || byKey.get(partKey(code)) || (!partKey(code) && byKey.get(partKey(name))) || null;
 };
@@ -72,6 +73,8 @@ async function states(parts) {
 async function mergeParts(keep, drop, stock) {
   const ids = drop.map(d => String(d._id)), total = stock ?? [keep, ...drop].reduce((s, p) => s + stockOf(p), 0);
   const set = { stock: total, quantity: total, mergedFrom: [...(keep.mergedFrom || []), ...drop.map(d => ({ partNo: codeOf(d), name: nameOf(d), stock: stockOf(d), at: new Date() }))] };
+  const alias = [...new Set([...(keep.aliases || []), ...drop.flatMap(d => [...(d.aliases || []), ...(partKey(codeOf(d)) && partKey(codeOf(d)) !== partKey(nameOf(d)) ? [] : [nameOf(d)])])])].filter(Boolean);
+  if (alias.length) set.aliases = alias;                              // बिना code वाला नाम याद रहे
   for (const f of ['hsnCode', 'category', 'mrp', 'unitPrice', 'salePrice', 'minStock', 'supplier', 'location', 'description', 'partName', 'stockSetAt'])
     if (!keep[f]) { const d = drop.find(x => x[f]); if (d) set[f] = d[f]; }
   await Part.updateOne({ _id: keep._id }, { $set: set });
@@ -102,11 +105,11 @@ async function settle() {
   let find = indexParts(parts); const want = new Map();
   const ask = (code, name, more) => { const k = keyOf(code, name); if (!k) return; const e = want.get(k) || { n: 0, code: '', name: '' }; e.n += more.buy ? 2 : 1; if (!e.date || more.date >= e.date) Object.assign(e, { ...more, code: code || e.code, name: name || e.name }); want.set(k, e); };
   for (const x of F.ins) if (!find(x.partId, x.code, x.name)) ask(x.code, x.name, { buy: true, date: x.date, hsn: x.hsn, mrp: x.mrp, unit: x.unitPrice, gst: x.gstRate, acc: x.kind === 'acc', supplier: x.supplier });
-  for (const x of F.outs) if (!x.work && !find(x.partId, x.partNumber, x.partName)) ask(x.partNumber, x.partName, { date: '', unit: x.unitPrice });
+  for (const x of F.outs) if (!x.work && !find(x.partId, x.partNumber, x.partName)) ask(x.partNumber, x.partName, { date: '', unit: x.unitPrice, sold: true });
   const fresh = [];
   for (const e of want.values()) {
     if (e.n < 2) continue;                                            // एक बार लगा, कभी ख़रीदा नहीं (बाहर का part) — list न भरो
-    const mrp = Number(e.mrp) || Math.round((Number(e.unit) || 0) / 0.893);      // Excel: Unit Price = MRP − 10.7%
+    const mrp = Number(e.mrp) || (e.n >= 2 && e.sold ? Math.round((Number(e.unit) || 0) / 0.893) : 0);      // Excel: Unit Price = MRP − 10.7%
     fresh.push({ partNo: e.code || '', partNumber: e.code || '', description: e.name || e.code, partName: e.name || e.code, hsnCode: e.hsn || '', category: e.acc ? 'Accessory' : autoDetectCategory(e.hsn, e.name),
       mrp, unitPrice: r2(e.mrp ? mrp * 0.893 : e.unit), gstRate: Number(e.gst) || 18, supplier: e.supplier || '', stock: 0, quantity: 0, est: true });
   }
@@ -120,7 +123,18 @@ async function settle() {
     if (real.length > 1) continue;                                    // दोनों में अपनी-अपनी गिनती है → मालिक पेज पर देखकर जोड़ें
     const keep = real[0] || s[0]; await mergeParts(keep, s.filter(p => p !== keep), stockOf(keep)); out.merged += l.length - 1;
   }
+  // जिसका "Part No" असल में नाम ही है (Job_card में ऐसी पंक्तियाँ हैं: "ENGINEOILILIN 900ML5W30MA") → असली code वाले part में
+  const real = new Map();
+  for (const x of [...F.ins.map(x => [x.name, x.code]), ...F.outs.map(x => [x.partName, x.partNumber])]) { const n = partKey(x[0]), c = partKey(x[1]); if (n && c && n !== c && /\d{3}/.test(c) && !real.has(n)) real.set(n, c); }
   if (out.merged) parts = await Part.find({}).lean();
+  const byCode = new Map(parts.map(p => [partKey(codeOf(p)), p]));
+  let fixed = 0;
+  for (const p of parts) {
+    const c = partKey(codeOf(p)); if (!c || c !== partKey(nameOf(p)) || !never(p)) continue;
+    const keep = byCode.get(real.get(c)); if (!keep || keep === p) continue;
+    await mergeParts(keep, [p], stockOf(keep)); fixed++;
+  }
+  if (fixed) { out.merged += fixed; parts = await Part.find({}).lean(); }
 
   // 3) stock (सिर्फ़ जो कभी गिने नहीं गए)
   find = indexParts(parts); const S = sums(F, find), now = new Date(), ops = [];
@@ -141,4 +155,12 @@ async function settle() {
   return out;
 }
 
-module.exports = { inOrder, states, replay, dayOf, flows, indexParts, sums, twins, never, rank, mergeParts, settle, codeOf, nameOf, keyOf, partK, r2, rowDeducted };
+// ── बिना Part No वाली ख़रीद (Akash sheet) — कौन-सा part? सुझाव आपके ही bill से मिलाकर निकले हैं, जोड़ना मालिक के हाथ में ──
+const GUESS = [
+  [/OIL FILTER/i, '15412-K0N-D01'], [/AIR FILTER.*ACT/i, '17210-K0L-D00'], [/AIR FILTER/i, '17220-K0N-D00'], [/BR(EA|A)KE? (SHUE|SHOW|SHOE)/i, '06430-KWP-900'],
+  [/(CAPLING|COUPLING)/i, '06410-K67-900'], [/FOOT ?REST RUB/i, '50661-K0N-D00'], [/FAN BELT/i, '23100-K0L-D01'],
+];
+const guess = (name, parts) => { const g = GUESS.find(([re]) => re.test(name)); return g ? parts.find(p => partKey(codeOf(p)) === partKey(g[1])) || null : null; };
+const isAcc = (p, e) => p.category === 'Accessory' || (!!e?.moves?.length && e.moves.some(m => m.q > 0 && m.x.kind === 'acc'));
+
+module.exports = { guess, isAcc, inOrder, states, replay, dayOf, flows, indexParts, sums, twins, never, rank, mergeParts, settle, codeOf, nameOf, keyOf, partK, r2, rowDeducted };

@@ -11,7 +11,7 @@
 // Render → Environment (सब मालिक ख़ुद डालते हैं, code में कुछ नहीं):
 //   ASSISTANT_OWNER_PASSWORD — मालिक का पहला password. ऐप में नया बना लें तो यह बंद हो जाता है.
 //                              भूल गए और OTP भी न आए → इसे बदल दें, वही नया password है.
-//   BREVO_API_KEY + OTP_FROM_EMAIL — (मर्ज़ी) OTP ईमेल पर
+//   BREVO_API_KEY + OTP_FROM_EMAIL — OTP ईमेल पर. डलते ही स्टाफ़ के हर login और password बदलने पर OTP ज़रूरी (मालिक "मेरा login" से बदल सकते हैं)
 //   FAST2SMS_API_KEY               — (मर्ज़ी) OTP SMS पर
 // ════════════════════════════════════════════════════════════════════════════
 const crypto   = require('crypto');
@@ -33,6 +33,9 @@ const Account = mongoose.models.AuthAccount || mongoose.model('AuthAccount', new
   email:      { type: String, default: '' },           // मालिक का — OTP के लिए
   phone:      { type: String, default: '' },
   otpNew:     { type: Boolean, default: false },       // नए फ़ोन पर OTP भी (मालिक का स्विच, सब पर)
+  otpStaff:   { type: String, default: '' },           // 🆕 स्टाफ़ का login: always | new | off. '' = ईमेल (Brevo) जुड़ा हो तो always
+  otpOkAt:    { type: Number, default: 0 },            // 🆕 इस फ़ोन पर OTP अभी-अभी सही डाला — password बदलने में दोबारा न माँगो
+  otpOkDev:   { type: String, default: '' },
   fails:      { type: Number, default: 0 },
   lockUntil:  { type: Number, default: 0 },
   minIat:     { type: Number, default: 0 },            // इससे पहले के सब login रद्द
@@ -325,6 +328,15 @@ async function sendEmail(to, name, code) {
   }, { headers: { 'api-key': process.env.BREVO_API_KEY }, timeout: 12000 });
   return !!data;
 }
+/** Brevo ने मना किया तो असली वजह, हिंदी में — सिर्फ़ मालिक की जाँच में दिखती है */
+const mailWhy = e => {
+  const s = e.response?.status, m = String(e.response?.data?.message || e.message || '');
+  if (/IP address/i.test(m)) return 'Brevo ने Render का IP रोका — Brevo → Security → Authorised IPs में उसे मंज़ूर करें या यह रोक बंद करें';
+  if (s === 401) return 'BREVO_API_KEY ग़लत है या बंद हो चुकी है';
+  if (/sender/i.test(m)) return 'OTP_FROM_EMAIL वाला पता Brevo में verified sender नहीं है';
+  if (s === 402 || s === 429 || /limit|quota|credit/i.test(m)) return 'Brevo की आज की सीमा पूरी हो गई';
+  return s ? `Brevo का जवाब ${s}: ${m.slice(0, 90)}` : 'Brevo तक पहुँचे नहीं — थोड़ी देर बाद';
+};
 async function sendSms(to, code) {
   const { data } = await require('axios').post('https://www.fast2sms.com/dev/bulkV2', {
     route: 'q', language: 'english', flash: 0, numbers: to, message: `VP Honda login OTP: ${code}. Valid 10 minutes. Do not share.`,
@@ -333,14 +345,15 @@ async function sendSms(to, code) {
 }
 /** OTP भेजो → जहाँ-जहाँ सच में गया [{type, to}] */
 async function deliver({ acc, staff }, code, { again = false } = {}) {
-  const on = senders(), to = [], name = staff?.name || 'मालिक';
+  const on = senders(), to = [], name = staff?.name || 'मालिक'; to.why = '';
   const mail = staff?.email || acc.email, ph = ph10(staff?.phone || acc.phone);
   const safe = p => p.catch(e => { console.error('[otp]', e.response?.status || '', e.message); return 0; });
-  const [own, boss, em] = await Promise.all([
+  const [own, em] = await Promise.all([
     safe(pushDevices(acc, `🔐 OTP: ${code}`, 'VP Honda login का OTP — 10 मिनट चलेगा। किसी को न बताएँ।')),
-    staff ? safe(owner().then(o => pushDevices(o, `🔐 ${staff.name} का OTP: ${code}`, `${staff.name} ने login के लिए OTP माँगा है। पहले पक्का करें कि वही हैं, फिर बता दें।`))) : 0,
-    on.email && mail ? safe(sendEmail(mail, name, code)) : 0,
+    on.email && mail ? safe(sendEmail(mail, name, code).catch(e => { to.why = mailWhy(e); throw e; })) : 0,
   ]);
+  // स्टाफ़ के ईमेल पर पहुँच गया तो मालिक का फ़ोन हर बार न बजे. ईमेल न हो / न जाए / "दोबारा भेजें" → मालिक के फ़ोन पर भी
+  const boss = staff && (!em || again) ? await safe(owner().then(o => pushDevices(o, `🔐 ${staff.name} का OTP: ${code}`, `${staff.name} ने login के लिए OTP माँगा है। पहले पक्का करें कि वही हैं, फिर बता दें।`))) : 0;
   if (own) to.push({ type: 'push', to: 'आपका जुड़ा हुआ फ़ोन (notification)' });
   if (em) to.push({ type: 'email', to: `ईमेल ${maskMail(mail)}` });
   if (boss) to.push({ type: 'owner', to: 'मालिक का फ़ोन — उनसे OTP पूछ लें' });
@@ -357,10 +370,23 @@ const otpSig = (rid, code) => crypto.createHmac('sha256', C.secret()).update(`ot
 const newCode = () => String(crypto.randomInt(100000, 1000000));
 
 const NO_WAY = who => (who.staff
-  ? 'OTP भेजने का कोई रास्ता नहीं जुड़ा। मालिक से कहें — Staff पन्ना → आपके नाम पर 🔑 → नया password बन जाएगा।'
+  ? !who.staff.email && senders().email ? 'आपका ईमेल दर्ज नहीं है, इसलिए OTP नहीं भेज सकते। मालिक से कहें — Staff पन्ना → आपका नाम → ✏️ → ईमेल भरें, फिर दोबारा login करें।'
+    : 'OTP भेजने का कोई रास्ता नहीं जुड़ा। मालिक से कहें — Staff पन्ना → आपके नाम पर 🔑 → नया password बन जाएगा।'
   : 'OTP भेजने का कोई रास्ता नहीं जुड़ा। Render → Environment में ASSISTANT_OWNER_PASSWORD बदल दें — 1 मिनट बाद वही आपका password होगा।');
 
-/** purpose: 'reset' (पासवर्ड भूल गए) | 'login' (नया फ़ोन) */
+/** स्टाफ़ के login पर OTP कब: always = हर बार password डालने पर · new = सिर्फ़ नए फ़ोन पर · off */
+const staffOtp = own => {
+  const on = senders();
+  if (!on.email && !on.sms) return own.otpNew ? 'new' : 'off';            // भेजने का पक्का रास्ता नहीं → किसी को बाहर मत करो
+  return ['always', 'new', 'off'].includes(own.otpStaff) ? own.otpStaff : 'always';
+};
+/** login के अलावा जहाँ सिर्फ़ password से पहचान होती है — वहाँ से OTP न छूटे: वह फ़ोन पहले OTP वाले login से जुड़ा हो */
+async function needKnownPhone(who, dev) {
+  if (!who.staff || staffOtp(await owner()) === 'off' || isTrusted(who.acc, dev)) return;
+  throw fail(403, `इस फ़ोन पर ${who.staff.name} ने अभी login नहीं किया है। पहले logout करके अपने username से एक बार login करें — OTP आएगा।`);
+}
+
+/** purpose: 'reset' (पासवर्ड भूल गए) | 'login' | 'change' (password बदलना) */
 async function startOtp(who, purpose) {
   const { acc } = who, now = Date.now();
   if (acc.otp?.sentAt && now - acc.otp.sentAt < RULE.otpGap && acc.otp.exp > now) throw fail(429, 'OTP अभी-अभी भेजा है — 1 मिनट बाद दोबारा माँगें।');
@@ -382,7 +408,7 @@ async function byRid(rid, purposes) {
   return who;
 }
 async function resendOtp(rid) {
-  const who = await byRid(rid, ['reset', 'login']), o = who.acc.otp, now = Date.now();
+  const who = await byRid(rid, ['reset', 'login', 'change']), o = who.acc.otp, now = Date.now();
   if (now - o.sentAt < RULE.otpGap) throw fail(429, `${Math.ceil((RULE.otpGap - (now - o.sentAt)) / 1000)} सेकंड बाद दोबारा भेजें।`);
   if (o.sends >= 4) throw fail(429, 'बहुत बार भेजा गया — थोड़ी देर बाद शुरू से करें।');
   const code = newCode();
@@ -392,8 +418,8 @@ async function resendOtp(rid) {
   return { sent: sent.map(x => x.to) };
 }
 /** सही OTP → who (एक बार ही चलता है) */
-async function useOtp(rid, code) {
-  const who = await byRid(rid, ['reset', 'login']), { uid } = who.acc;
+async function useOtp(rid, code, { dev, purposes = ['reset', 'login'] } = {}) {
+  const who = await byRid(rid, purposes), { uid } = who.acc;
   const a = await Account.findOneAndUpdate({ uid, 'otp.rid': String(rid) }, { $inc: { 'otp.tries': 1 } }, { new: true }).lean();
   const tries = a?.otp?.tries || 99;
   if (tries > RULE.otpTries) { await Account.updateOne({ uid }, { $set: { otp: null } }); throw fail(410, '5 बार ग़लत OTP — फिर से माँगें।', { expired: true }); }
@@ -403,9 +429,14 @@ async function useOtp(rid, code) {
   if (purpose === 'reset') {                                  // नया password बनाने की पर्ची — 10 मिनट, एक बार
     ticket = crypto.randomBytes(24).toString('base64url');
     await Account.updateOne({ uid }, { $set: { otp: { rid: sha(ticket), purpose: 'ticket', exp: Date.now() + RULE.otpLife, sentAt: 0 } } });
-  } else await Account.updateOne({ uid }, { $set: { otp: null } });
+  } else {
+    const ok = { otp: null, otpOkAt: Date.now(), otpOkDev: dev ? sha(dev) : '' };
+    await Account.updateOne({ uid }, { $set: ok }); Object.assign(who.acc, ok);
+  }
   return { who, purpose, ticket };
 }
+/** इसी फ़ोन पर अभी (15 मिनट) OTP सही डाला जा चुका? */
+const otpFresh = (acc, dev) => !!dev && Date.now() - (acc.otpOkAt || 0) < 15 * MIN && acc.otpOkDev === sha(dev);
 const useTicket = ticket => byRid(ticket ? sha(ticket) : '', ['ticket']);
 
 /** server शुरू होते ही: जिन खातों ने "सब फ़ोन logout" किया, उनके पुराने token बंद */
@@ -418,5 +449,5 @@ if (mongoose.connection?.once) mongoose.connection.once('open', loadRevoked);
 module.exports = {
   Account, OWNER_UID, RULE, fail, sha, ph10, envPw, sidOf, hashPw, checkPw, weakPw, badUsername, normId, freeName, latin,
   owner, ownerReady, envChanged, staffAccounts, lookup, byStaffId, byUid, verify, setPassword, usernameTaken, isTrusted, trust, uaName, sessionOf,
-  captcha, captchaOk, senders, startOtp, resendOtp, useOtp, useTicket, deliver, newCode, loadRevoked,
+  staffOtp, needKnownPhone, otpFresh, maskMail, captcha, captchaOk, senders, startOtp, resendOtp, useOtp, useTicket, deliver, newCode, loadRevoked,
 };

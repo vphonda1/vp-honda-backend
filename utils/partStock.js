@@ -33,13 +33,14 @@ const saneQty = (it) => {
 };
 
 const loadParts = async () => {
-  const list = await Part.find().select('partNo partNumber description partName stock quantity minStock stockSetAt stockAsOf est updatedAt createdAt unitPrice salePrice').lean();
+  const list = await Part.find().select('partNo partNumber description partName stock quantity minStock stockSetAt stockAsOf est aliases category updatedAt createdAt unitPrice salePrice').lean();
   const byId = new Map(), byNo = new Map(), byName = new Map();
   for (const p of list) {
     byId.set(String(p._id), p);
     for (const n of [p.partNo, p.partNumber]) { const k = partKey(n); if (k && !byNo.has(k)) byNo.set(k, p); }
-    for (const n of [p.description, p.partName]) { const k = partKey(n); if (k) byName.set(k, byName.has(k) ? null : p); }   // एक नाम के दो part → नाम से मत जोड़ो
+    for (const k of new Set([p.description, p.partName].map(partKey))) if (k) byName.set(k, byName.has(k) ? null : p);   // एक नाम के दो part → नाम से मत जोड़ो
   }
+  for (const p of list) for (const n of p.aliases || []) { const k = partKey(n); if (k) { byName.set(k, p); if (!byNo.has(k)) byNo.set(k, p); } }              // मालिक ने पक्का किया हुआ नाम
   return { byId, byNo, byName };
 };
 const findPart = (M, { partId, partNo, name }) =>
