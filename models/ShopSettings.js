@@ -27,6 +27,10 @@ const shopSettingsSchema = new mongoose.Schema({
   salesTargetAmt: { type: Number, default: 0 },              // 🎯 और कितनी रक़म की बिक्री
   service:        { type: mongoose.Schema.Types.Mixed, default: undefined },   // 🔧 { firstDays, firstKm, gapDays, gapKm } — ख़ाली = utils/serviceBook.js वाले
   popup:          { type: mongoose.Schema.Types.Mixed, default: undefined },   // 👋 { roles: { sales: ['month', …] }, notice, noticeTill } — utils/popup.js
+  birthday:       { type: mongoose.Schema.Types.Mixed, default: undefined },   // 🎂 { cust, nom, jan1, offer } — जन्मदिन के संदेश, ख़ाली = utils/birthday.js वाले
+  birthdaySent:   { type: String, default: undefined },      // 🎂 सुबह की सूचना आख़िरी बार किस दिन गई
+  meetLink:       { type: String, default: undefined },      // 🎥 दुकान का पक्का Google Meet link
+  chatGroups:     { type: mongoose.Schema.Types.Mixed, default: undefined },   // 💬 { accounts: ['2','5'] } — किस ग्रुप में कौन; ख़ाली = सब
   leaveManagerId: { type: String, default: '' },             // पहली मंज़ूरी कौन दे; ख़ाली = सागर तोमर
 
   // ⭐ Attendance rules activation date — grace period for old months
