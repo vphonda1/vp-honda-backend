@@ -21,6 +21,7 @@ const partConsumptionSchema = new mongoose.Schema({
   reverted:      { type: Boolean, default: false },     // true if invoice deleted later
   deducted:      { type: Number },                      // 🆕 stock से सचमुच कितना कटा (0 = सिर्फ़ गिनती)
   countOnly:     { type: Boolean, default: false },     // 🆕 stock भरने से पुराना bill — सिर्फ़ गिनती
+  work:          { type: Boolean },                     // 🆕 धुलाई / मज़दूरी / consumable — stock वाली चीज़ नहीं
 }, { timestamps: true });
 
 module.exports = mongoose.models.PartConsumption || mongoose.model('PartConsumption', partConsumptionSchema);

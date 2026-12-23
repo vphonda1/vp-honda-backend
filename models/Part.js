@@ -7,6 +7,7 @@ const partSchema = new mongoose.Schema({
   description: { type: String },
   stockSetAt: { type: Date },      // 🆕 stock हाथ से कब भरा — इससे पुराने bill से stock नहीं कटता
   stockAsOf: { type: Date },
+  est: { type: Boolean },          // 🆕 कभी गिना नहीं गया — stock = कुल ख़रीदा − कुल लगा (utils/inventory.js)
   hsnCode: { type: String, default: '' },
   category: { type: String, default: '' },
   unitPrice: { type: Number, default: 0 },
