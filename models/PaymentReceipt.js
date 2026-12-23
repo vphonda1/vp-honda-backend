@@ -21,6 +21,8 @@ const PaymentReceiptSchema = new mongoose.Schema({
   emiAmount:          { type: Number },
   financer:           { type: String, default: '' },
   loanAccountNo:      { type: String, default: '' },
+  // 🆕 खाते में जुड़ी entry (रसीद हटे तो वह भी हटे), किसने काटी, दो बार दबने से बचाव
+  entryId: String, sdKey: String, by: String, formId: { type: String, index: true },
 }, { timestamps: true });
 
 module.exports = mongoose.models.PaymentReceipt || mongoose.model('PaymentReceipt', PaymentReceiptSchema);
