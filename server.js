@@ -274,6 +274,7 @@ app.use('/api/follow-ups',       require('./routes/followups'));
 app.use('/api/attendance',       require('./routes/attendance'));
 app.use('/api/salaries',         require('./routes/salaries'));
 app.use('/api/salary-entities',  require('./routes/salaryEntities'));
+app.use('/api/entry',            require('./routes/entry'));          // 🆕 ✍️ नई बिक्री / सर्विस का फ़ॉर्म
 app.use('/api/leaves',           require('./routes/leaves'));         // 🆕 🌴 छुट्टी के आवेदन
 app.use('/api/expenses',         require('./routes/expenses'));       // 🆕 🧾 बिजली, मेंटेनेंस…
 app.use('/api/messages',         require('./routes/messages'));
