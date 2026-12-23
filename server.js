@@ -16,6 +16,7 @@ app.use('/api', lock.gate);
 app.use(express.json({ limit:'50mb' }));
 app.use(express.urlencoded({ limit:'50mb', extended:true }));
 app.use('/api', lock.rules);
+app.use('/api', require('./utils/errorLog').watch);          // 🆕 🩺 सर्वर पर कुछ टूटे तो Reports पेज पर दिखे
 app.use('/api', require('./utils/reminderData').watch);      // 🆕 कुछ बदला → रिमाइंडर का हिसाब ताज़ा
 // बिना login चलने वाले दो cron पते — कोई बार-बार दबाकर सर्वर न थकाए
 const runOk = () => require('./utils/assistantCore').rateOk('cron', 12, 10 * 60000);
@@ -256,6 +257,7 @@ app.use('/api/parts',            require('./routes/parts'));
 app.use('/api/invoices',         require('./routes/invoices'));
 app.use('/api/reminders',        require('./routes/reminders'));
 app.use('/api/serviceCustomers', require('./routes/serviceCustomers'));
+app.use('/api/home',             require('./routes/home'));           // 🆕 🪞 एक ही Dashboard का सारा हिसाब
 app.use('/api/dashboard',        require('./routes/dashboard'));
 app.use('/api/staff',            require('./routes/staff'));
 // ⭐ Visitors / Pickup-Drop / Appointments — पहले इनका डेटा सिर्फ़ phone के
