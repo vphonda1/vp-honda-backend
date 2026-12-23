@@ -11,7 +11,7 @@
 // Render → Environment (सब मालिक ख़ुद डालते हैं, code में कुछ नहीं):
 //   ASSISTANT_OWNER_PASSWORD — मालिक का पहला password. ऐप में नया बना लें तो यह बंद हो जाता है.
 //                              भूल गए और OTP भी न आए → इसे बदल दें, वही नया password है.
-//   BREVO_API_KEY + OTP_FROM_EMAIL — OTP ईमेल पर. डलते ही स्टाफ़ के हर login और password बदलने पर OTP ज़रूरी (मालिक "मेरा login" से बदल सकते हैं)
+//   BREVO_API_KEY — OTP ईमेल पर (भेजने वाला पता EMAIL_FROM / OTP_FROM_EMAIL से, न हो तो Brevo के verified sender से ख़ुद). डलते ही स्टाफ़ के हर login और password बदलने पर OTP ज़रूरी (मालिक "मेरा login" से बदल सकते हैं)
 //   FAST2SMS_API_KEY               — (मर्ज़ी) OTP SMS पर
 // ════════════════════════════════════════════════════════════════════════════
 const crypto   = require('crypto');
@@ -306,34 +306,81 @@ function captchaOk(id, answer) {
 }
 
 // ── OTP ─────────────────────────────────────────────────────────────────────
-const senders = () => ({ email: !!(process.env.BREVO_API_KEY && process.env.OTP_FROM_EMAIL), sms: !!process.env.FAST2SMS_API_KEY });
+// 📧 Brevo — नाम थोड़ा अलग लिखा हो (EMAIL_FROM, या BREVO_API_KEY में एक अक्षर ज़्यादा) तो भी पहचान ले
+const envVal = v => String(v || '').trim().replace(/^["'\s]+|["'\s]+$/g, '');
+const brevoKey = () => {
+  const k = envVal(process.env.BREVO_API_KEY), all = [k, ...Object.values(process.env)];
+  for (const v of all) { const m = /xkeysib-[\w-]+/.exec(v || ''); if (m) return m[0]; }
+  return /^xsmtpsib-/i.test(k) ? '' : k;
+};
+/** key नहीं मिली तो क्यों ('' = किसी ने डाली ही नहीं) */
+const keyNote = () => {
+  if (brevoKey()) return '';
+  const E = Object.entries(process.env);
+  if (E.some(([, v]) => /xsmtpsib-/i.test(v || ''))) return 'Render में Brevo की SMTP key (xsmtpsib-…) डली है। Brevo → SMTP & API → API Keys वाली key (xkeysib-…) चाहिए';
+  return E.some(([k, v]) => /BREVO|SENDINBLUE/i.test(k) || /^brevo$/i.test(envVal(v))) ? 'Render में BREVO_API_KEY नहीं मिली — नाम ठीक यही लिखें' : '';
+};
+const mailIn = v => (/[^\s<>"',;]+@[^\s<>"',;]+\.[a-z]{2,}/i.exec(v || '') || [''])[0].toLowerCase();
+const envFrom = () => {
+  for (const k of ['OTP_FROM_EMAIL', 'EMAIL_FROM', 'BREVO_FROM_EMAIL', 'BREVO_SENDER_EMAIL', 'SENDER_EMAIL', 'FROM_EMAIL', 'MAIL_FROM']) { const m = mailIn(process.env[k]); if (m) return m; }
+  const x = Object.entries(process.env).find(([k, v]) => /FROM|SENDER/i.test(k) && mailIn(v));
+  return x ? mailIn(x[1]) : '';
+};
+let FROM = { key: '', at: 0, list: [] };                     // Brevo के verified पते — 6 घंटे याद
+async function brevoSenders() {
+  const key = brevoKey();
+  if (FROM.key === key && FROM.list.length && Date.now() - FROM.at < 360 * MIN) return FROM.list;
+  const { data } = await require('axios').get('https://api.brevo.com/v3/senders', { headers: { 'api-key': key }, timeout: 8000 });
+  const list = (data?.senders || []).filter(s => s.active).map(s => mailIn(s.email)).filter(Boolean);
+  if (list.length) FROM = { key, at: Date.now(), list };
+  return list;
+}
+/** किस पते से भेजें. gmail जैसा पता Brevo में verified न हो तो Brevo "भेज दिया" कहकर भी नहीं भेजता — तब verified वाला लो */
+async function mailFrom() {
+  const env = envFrom();
+  let list;
+  try { list = await brevoSenders(); } catch (e) { if (env && e.response?.status !== 401) return env; throw e; }
+  if (env && (list.includes(env) || !/@(gmail|yahoo|outlook|hotmail|rediffmail)\./.test(env))) return env;
+  if (list.length) return list[0];
+  throw Object.assign(new Error('no sender'), { why: 'Brevo में कोई verified भेजने वाला ईमेल नहीं है — Brevo → Senders → Add a sender से अपना ईमेल जोड़कर verify करें' });
+}
+let LAST = null;                                             // पिछली बार ईमेल नहीं गया तो {why, at}
+/** मालिक के "मेरा login" में: ईमेल चालू है? किस पते से जाएगा, या क्यों नहीं जा रहा */
+async function mailState() {
+  if (!brevoKey()) return { ok: false, why: keyNote() };
+  try { return { ok: true, from: await mailFrom(), last: LAST }; } catch (e) { return { ok: false, why: mailWhy(e) }; }
+}
+const senders = () => ({ email: !!brevoKey(), sms: !!process.env.FAST2SMS_API_KEY });
 const maskMail = e => String(e).replace(/^(.{1,2})[^@]*(@.*)$/, '$1•••$2');
 const maskPh = p => `••••••${String(p).slice(-4)}`;
 
-async function pushDevices(acc, title, body) {
+async function pushDevices(acc, title, body, url = '/') {
   const eps = new Set((acc.devices || []).map(d => d.ep).filter(Boolean));
   const Sub = mongoose.models.PushSubscription;
   if (!eps.size || !Sub) return 0;
   const webpush = require('web-push');                       // VAPID server.js में set है
   const subs = (await Sub.find({}).lean()).filter(s => eps.has(sha(s.endpoint)));
-  const payload = JSON.stringify({ title, body, url: '/', tag: `vph-otp-${Date.now()}`, icon: '/icons/icon-192x192.png', badge: '/icons/icon-96x96.png' });
+  const payload = JSON.stringify({ title, body, url, tag: `vph-otp-${Date.now()}`, icon: '/icons/icon-192x192.png', badge: '/icons/icon-96x96.png' });
   const r = await Promise.allSettled(subs.map(s => webpush.sendNotification({ endpoint: s.endpoint, keys: s.keys }, payload, { TTL: 600, urgency: 'high', timeout: 10000 })));
   return r.filter(x => x.status === 'fulfilled').length;
 }
 async function sendEmail(to, name, code) {
   const { data } = await require('axios').post('https://api.brevo.com/v3/smtp/email', {
-    sender: { name: 'VP Honda', email: process.env.OTP_FROM_EMAIL }, to: [{ email: to, name }],
+    sender: { name: 'VP Honda', email: await mailFrom() }, to: [{ email: to, name }],
     subject: `VP Honda OTP: ${code}`,
     htmlContent: `<p>नमस्ते ${String(name).replace(/[<>&]/g, '')},</p><p>आपका OTP है:</p><p style="font-size:28px;font-weight:bold;letter-spacing:6px">${code}</p><p>यह 10 मिनट चलेगा। किसी को न बताएँ। आपने नहीं माँगा तो इसे छोड़ दें।</p>`,
-  }, { headers: { 'api-key': process.env.BREVO_API_KEY }, timeout: 12000 });
+  }, { headers: { 'api-key': brevoKey() }, timeout: 12000 });
   return !!data;
 }
-/** Brevo ने मना किया तो असली वजह, हिंदी में — सिर्फ़ मालिक की जाँच में दिखती है */
+/** Brevo ने मना किया तो असली वजह, हिंदी में — सिर्फ़ मालिक को दिखती है */
 const mailWhy = e => {
+  if (e.why) return e.why;
   const s = e.response?.status, m = String(e.response?.data?.message || e.message || '');
-  if (/IP address/i.test(m)) return 'Brevo ने Render का IP रोका — Brevo → Security → Authorised IPs में उसे मंज़ूर करें या यह रोक बंद करें';
+  if (/IP address/i.test(m)) return 'Brevo ने Render का IP रोका — Brevo → Security → Authorised IPs में "Deactivate for API keys" दबाएँ';
   if (s === 401) return 'BREVO_API_KEY ग़लत है या बंद हो चुकी है';
-  if (/sender/i.test(m)) return 'OTP_FROM_EMAIL वाला पता Brevo में verified sender नहीं है';
+  if (/not.{0,12}activated/i.test(m)) return 'Brevo खाते में ईमेल भेजना अभी चालू नहीं हुआ — Brevo support से transactional email चालू कराएँ';
+  if (/sender/i.test(m)) return 'भेजने वाला ईमेल (EMAIL_FROM) Brevo में verified sender नहीं है';
+  if (/email.{0,20}not valid|invalid.{0,12}email/i.test(m)) return 'पाने वाले का ईमेल पता सही नहीं लिखा — Staff पन्ने पर ठीक करें';
   if (s === 402 || s === 429 || /limit|quota|credit/i.test(m)) return 'Brevo की आज की सीमा पूरी हो गई';
   return s ? `Brevo का जवाब ${s}: ${m.slice(0, 90)}` : 'Brevo तक पहुँचे नहीं — थोड़ी देर बाद';
 };
@@ -343,20 +390,44 @@ async function sendSms(to, code) {
   }, { headers: { authorization: process.env.FAST2SMS_API_KEY }, timeout: 12000 });
   return data?.return === true;
 }
-/** OTP भेजो → जहाँ-जहाँ सच में गया [{type, to}] */
-async function deliver({ acc, staff }, code, { again = false } = {}) {
-  const on = senders(), to = [], name = staff?.name || 'मालिक'; to.why = '';
-  const mail = staff?.email || acc.email, ph = ph10(staff?.phone || acc.phone);
+// 🆕 जो OTP मालिक के पास गया (ईमेल नहीं जा पाया) वह ऐप खोलने पर भी दिखे. सिर्फ़ memory में, 10 मिनट — database में खुला OTP नहीं
+const PEND = new Map();                                      // uid → { name, code, exp, purpose, why, own, boss, test }
+const PURPOSE = { login: 'login', reset: 'नया password बनाने', change: 'password बदलने' };
+/** मालिक: स्टाफ़ के + अपने · स्टाफ़: सिर्फ़ वह, जो इसी के जुड़े फ़ोन पर भेजा गया */
+function pendingOtps({ acc }) {
+  const now = Date.now(), out = [];
+  for (const [uid, p] of PEND) {
+    if (p.exp <= now) { PEND.delete(uid); continue; }
+    if (uid === acc.uid ? p.own : acc.role === 'admin' && p.boss) out.push({ name: uid === acc.uid ? '' : p.name, code: p.code, left: Math.round((p.exp - now) / 1000), purpose: PURPOSE[p.purpose] || 'login', why: p.why, test: !!p.test });
+  }
+  return out.sort((a, b) => b.left - a.left);
+}
+/**
+ * OTP भेजो → जहाँ-जहाँ सच में गया [{type, to}]
+ * स्टाफ़: ईमेल पर. ईमेल न जाए (या तीसरी बार माँगे: ask) तभी मालिक की ऐप और जुड़े फ़ोन पर.
+ */
+async function deliver({ acc, staff }, code, { again = false, ask = false, test = false, purpose = 'login' } = {}) {
+  const on = senders(), to = [], name = staff?.name || 'मालिक', ph = ph10(staff?.phone || acc.phone);
+  let mail = String(staff?.email || acc.email || '').trim(); to.why = '';
   const safe = p => p.catch(e => { console.error('[otp]', e.response?.status || '', e.message); return 0; });
-  const [own, em] = await Promise.all([
-    safe(pushDevices(acc, `🔐 OTP: ${code}`, 'VP Honda login का OTP — 10 मिनट चलेगा। किसी को न बताएँ।')),
-    on.email && mail ? safe(sendEmail(mail, name, code).catch(e => { to.why = mailWhy(e); throw e; })) : 0,
-  ]);
-  // स्टाफ़ के ईमेल पर पहुँच गया तो मालिक का फ़ोन हर बार न बजे. ईमेल न हो / न जाए / "दोबारा भेजें" → मालिक के फ़ोन पर भी
-  const boss = staff && (!em || again) ? await safe(owner().then(o => pushDevices(o, `🔐 ${staff.name} का OTP: ${code}`, `${staff.name} ने login के लिए OTP माँगा है। पहले पक्का करें कि वही हैं, फिर बता दें।`))) : 0;
+  const email = async () => {
+    if (!on.email) { to.why = keyNote(); return 0; }
+    try {
+      if (!mail && test && !staff) mail = await mailFrom();    // जाँच: अपना ईमेल न लिखा हो तो भेजने वाले पते पर ही भेजकर देख लो
+      if (!mail) { if (staff) to.why = 'Staff पन्ने पर इनका ईमेल नहीं भरा है'; return 0; }
+      await sendEmail(mail, name, code); LAST = null; return 1;
+    } catch (e) { to.why = mailWhy(e); LAST = { why: to.why, at: Date.now() }; console.error('[otp] email', e.response?.status || '', to.why); return 0; }
+  };
+  const ring = () => safe(pushDevices(acc, `🔐 OTP: ${code}`, `VP Honda ${PURPOSE[purpose]} का OTP — 10 मिनट चलेगा। किसी को न बताएँ।`, '/dashboard?otp=1'));
+  let own = 0, em = 0;
+  if (staff) { em = await email(); if (!em || ask) own = await ring(); }
+  else [own, em] = await Promise.all([ring(), email()]);
+  const boss = !!staff && !test && (!em || ask);
+  if (own || boss) PEND.set(acc.uid, { name, code, exp: Date.now() + RULE.otpLife, purpose, why: to.why, own: !!own, boss, test }); else PEND.delete(acc.uid);
+  if (boss) await safe(owner().then(o => pushDevices(o, `🔐 ${staff.name} का OTP: ${code}`, `${PURPOSE[purpose]} के लिए माँगा है। ${to.why ? `ईमेल नहीं गया: ${to.why}। ` : ''}पक्का करें कि वही हैं, फिर बताएँ।`, '/dashboard?otp=1')));
   if (own) to.push({ type: 'push', to: 'आपका जुड़ा हुआ फ़ोन (notification)' });
   if (em) to.push({ type: 'email', to: `ईमेल ${maskMail(mail)}` });
-  if (boss) to.push({ type: 'owner', to: 'मालिक का फ़ोन — उनसे OTP पूछ लें' });
+  if (boss) to.push({ type: 'owner', to: 'मालिक की ऐप पर — उनसे OTP पूछ लें' });
   // SMS के पैसे लगते हैं — मुफ़्त रास्ता न चले, या "दोबारा भेजें" दबाया हो तभी
   if (on.sms && ph && ((!own && !em) || again) && await safe(sendSms(ph, code))) to.push({ type: 'sms', to: `SMS ${maskPh(ph)}` });
   return to;
@@ -370,8 +441,7 @@ const otpSig = (rid, code) => crypto.createHmac('sha256', C.secret()).update(`ot
 const newCode = () => String(crypto.randomInt(100000, 1000000));
 
 const NO_WAY = who => (who.staff
-  ? !who.staff.email && senders().email ? 'आपका ईमेल दर्ज नहीं है, इसलिए OTP नहीं भेज सकते। मालिक से कहें — Staff पन्ना → आपका नाम → ✏️ → ईमेल भरें, फिर दोबारा login करें।'
-    : 'OTP भेजने का कोई रास्ता नहीं जुड़ा। मालिक से कहें — Staff पन्ना → आपके नाम पर 🔑 → नया password बन जाएगा।'
+  ? 'OTP भेजने का कोई रास्ता नहीं जुड़ा। मालिक से कहें — Staff पन्ना → आपके नाम पर 🔑 → नया password बन जाएगा।'
   : 'OTP भेजने का कोई रास्ता नहीं जुड़ा। Render → Environment में ASSISTANT_OWNER_PASSWORD बदल दें — 1 मिनट बाद वही आपका password होगा।');
 
 /** स्टाफ़ के login पर OTP कब: always = हर बार password डालने पर · new = सिर्फ़ नए फ़ोन पर · off */
@@ -393,7 +463,7 @@ async function startOtp(who, purpose) {
   if (!C.rateOk(`otp:${acc.uid}`, 6, 60 * MIN)) throw fail(429, 'बहुत बार OTP माँगा गया — 1 घंटे बाद करें।');
   const rid = crypto.randomBytes(18).toString('base64url'), code = newCode();
   await Account.updateOne({ uid: acc.uid }, { $set: { otp: { rid, h: otpSig(rid, code), exp: now + RULE.otpLife, tries: 0, sends: 1, sentAt: now, purpose } } });
-  const sent = await deliver(who, code);
+  const sent = await deliver(who, code, { purpose });
   if (!sent.length) {
     await Account.updateOne({ uid: acc.uid }, { $set: { otp: null } });
     throw fail(409, NO_WAY(who), { noChannel: true });
@@ -413,7 +483,7 @@ async function resendOtp(rid) {
   if (o.sends >= 4) throw fail(429, 'बहुत बार भेजा गया — थोड़ी देर बाद शुरू से करें।');
   const code = newCode();
   await Account.updateOne({ uid: who.acc.uid }, { $set: { otp: { ...o, h: otpSig(rid, code), exp: now + RULE.otpLife, tries: 0, sends: o.sends + 1, sentAt: now } } });
-  const sent = await deliver(who, code, { again: true });
+  const sent = await deliver(who, code, { again: true, ask: o.sends >= 2, purpose: o.purpose });
   if (!sent.length) throw fail(409, NO_WAY(who), { noChannel: true });
   return { sent: sent.map(x => x.to) };
 }
@@ -425,6 +495,7 @@ async function useOtp(rid, code, { dev, purposes = ['reset', 'login'] } = {}) {
   if (tries > RULE.otpTries) { await Account.updateOne({ uid }, { $set: { otp: null } }); throw fail(410, '5 बार ग़लत OTP — फिर से माँगें।', { expired: true }); }
   if (!C.safeEqual(a.otp.h, otpSig(rid, String(code || '').replace(/\D/g, '')))) throw fail(403, `❌ OTP ग़लत है। ${RULE.otpTries - tries} कोशिश बाक़ी।`);
   const purpose = a.otp.purpose;
+  PEND.delete(uid);
   let ticket = '';
   if (purpose === 'reset') {                                  // नया password बनाने की पर्ची — 10 मिनट, एक बार
     ticket = crypto.randomBytes(24).toString('base64url');
@@ -449,5 +520,5 @@ if (mongoose.connection?.once) mongoose.connection.once('open', loadRevoked);
 module.exports = {
   Account, OWNER_UID, RULE, fail, sha, ph10, envPw, sidOf, hashPw, checkPw, weakPw, badUsername, normId, freeName, latin,
   owner, ownerReady, envChanged, staffAccounts, lookup, byStaffId, byUid, verify, setPassword, usernameTaken, isTrusted, trust, uaName, sessionOf,
-  staffOtp, needKnownPhone, otpFresh, maskMail, captcha, captchaOk, senders, startOtp, resendOtp, useOtp, useTicket, deliver, newCode, loadRevoked,
+  staffOtp, needKnownPhone, otpFresh, maskMail, captcha, captchaOk, senders, mailState, pendingOtps, startOtp, resendOtp, useOtp, useTicket, deliver, newCode, loadRevoked,
 };
