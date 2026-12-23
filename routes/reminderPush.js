@@ -20,9 +20,11 @@ function run(opts) {                                // एक साथ दो �
   if (!busy) busy = S.runReminders(db(), webpush, { source: 'render', ...opts }).finally(() => { busy = null; });
   return busy;
 }
+const leaves = () => require('./leaves').nudge();       // 🆕 🌴 छुट्टी पर फ़ैसला बाक़ी → जिसके पास रुकी है उसे याद
 const wrap = fn => async (req, res) => { try { await fn(req, res); } catch (e) { console.error('[reminder-push]', e.message); res.status(503).json({ ok: false, error: 'सर्वर अभी तैयार नहीं — 1 मिनट बाद देखें' }); } };
 
 router.post('/run', wrap(async (req, res) => {
+  leaves();
   res.json(await run({ slot: Number(req.query.slot) || null, note: req.query.note === 'vercel-db' ? 'vercel-db' : '' }));
 }));
 router.get('/status', wrap(async (req, res) => res.json(await S.statusOf(db(), String(req.query.deviceId || '')))));
@@ -38,6 +40,7 @@ router.post('/test', wrap(async (req, res) => {
 function start() {
   const tick = async () => {
     if (mongoose.connection.readyState !== 1) return;
+    leaves();
     try { const r = await run({}); if (r.mode === 'sent') console.log('[reminders] छूटे हुए भेजे:', r.slots, r.sent); }
     catch (e) { console.error('[reminders]', e.message); }
   };

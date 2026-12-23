@@ -1203,7 +1203,7 @@ REPORTS.leave = async (req) => {
   const list = await Leave.find({ status: { $ne: 'cancelled' }, to: { $gte: SL.addDays(today, -45) }, ...(all ? {} : { staffId: String(req.user.staffId) }) }).sort({ from: -1 }).limit(60).lean();
   const open = list.filter(l => l.status === 'pending' || l.status === 'manager_ok'), now = list.filter(l => l.status === 'approved' && l.from <= today && l.to >= today);
   const rows = [...open, ...list.filter(l => !open.includes(l))].map(l => row({ name: `${all ? `${l.staffName} · ` : ''}${SL.fmtD(l.from)}${l.to !== l.from ? ` – ${SL.fmtD(l.to)}` : ''}`,
-    sub: `${l.days} दिन · ${l.category || ''}${l.kind === 'emergency' ? ' 🚨' : ''} — ${String(l.reason || '').slice(0, 60)}`, right: LV_LABEL[l.status], link: '/leave' }));
+    sub: `${l.days} दिन · ${l.category || ''}${l.kind === 'emergency' ? ' 🚨' : ''} — ${String(l.reason || '').slice(0, 60)}`, right: l.status === 'pending' && l.mgrSeen ? '👀 मैनेजर ने देखी, फ़ैसला बाक़ी' : l.status === 'manager_ok' && l.manager?.fwd ? '⏳ मालिक के पास (आगे भेजी)' : LV_LABEL[l.status], link: '/leave' }));
   return {
     type: 'leave', title: all ? '🌴 छुट्टी के आवेदन' : '🌴 मेरी छुट्टियाँ',
     say: all ? `${open.length} आवेदन पर फ़ैसला बाक़ी है; आज ${now.length ? `${now.map(l => l.staffName).join(', ')} मंज़ूर छुट्टी पर हैं` : 'कोई मंज़ूर छुट्टी पर नहीं'}।`
