@@ -6,12 +6,12 @@ const Customer = require('../models/Customer');
 const { syncSoon: stockSyncSoon } = require('./vehicleStock');
 const S = require('../utils/saleSync');                 // 🆕 Excel और ऐप की बिक्री एक record में
 const { withCodes } = S;
+const { keep } = require('../utils/reminderData');      // 🆕 ⚡ सूची याद; कुछ भी सेव होते ही ताज़ा
 const HIDE = S.LIST_HIDE.map(f => `-${f}`).join(' ');    // सूची हल्की; दाम का अंदरूनी हिसाब स्टाफ़ के फ़ोन पर नहीं
 
 router.get('/', async (req, res) => {
   try {
-    const customers = await Customer.find().select(HIDE).sort({ createdAt: -1 });
-    res.json(customers);
+    res.json(await keep('customers', async () => (await Customer.find().select(HIDE).sort({ createdAt: -1 })).map(c => (c.toJSON ? c.toJSON() : c))));
   } catch (err) {
     res.status(500).json({ error: err.message });
   }

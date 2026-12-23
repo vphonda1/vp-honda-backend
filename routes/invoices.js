@@ -10,6 +10,7 @@ const { serial, applyInvoice, revertBills, countMissing } = require('../utils/pa
 const { cool, brief, score, ensureKeys, forgetKeys, importCtx, importOne, healVehicles, sameService } = require('../utils/billImport');
 const { partyOf } = require('../utils/billParty');   // 🆕 bill कहाँ जाएगा — सारे नियम वहीं
 const { soon: datesSoon } = require('../utils/billDates');   // 🆕 📅 bill सर्विस की असली तारीख़ में गिने
+const { keep } = require('../utils/reminderData');
 const { settle } = require('../utils/inventory');         // 🆕 आख़िर में stock का मिलान
 
 // ════════════════════════════════════════════════════════════
@@ -163,16 +164,20 @@ const findBill = async (id, type) => {
   return (await get('service')) || (await get('vehicle')) || Invoice.findOne({ invoiceNumber: String(id) });
 };
 
+// 🆕 हल्का रूप: parts की पंक्तियाँ नहीं, सिर्फ़ उनकी गिनती (n). पूरा bill खोलने / छापने पर /api/invoices/<id> से आता है
+async function liteList(type) {
+  if (type) await ensureKeys();
+  const list = await Invoice.find(type ? { invoiceType: type } : {}).sort({ createdAt: -1 })
+    .select('invoiceNumber invoiceType customerId customerName customerPhone vehicle regNo vehicleDetails.regNo frameNo invoiceDate svcDate totals.totalAmount totalAmount grandTotal amount importedFrom importedAt isManualEntry source xl serviceType createdAt items.qty parts.qty').lean();
+  return list.map(({ items, parts, vehicleDetails, ...i }) => ({ ...i, ...(!i.regNo && vehicleDetails?.regNo ? { regNo: vehicleDetails.regNo } : {}), n: items?.length || parts?.length || 0 }));
+}
 router.get('/', async (req, res) => {
   try {
     // ?type=vehicle&lite=1 → सिर्फ़ उसी type के, हल्के रूप में (Veh Sales / Admin के लिए)
     const type = ['vehicle', 'service'].includes(req.query.type) ? req.query.type : '';
+    if (req.query.lite) return res.json(await keep(`lite:${type}`, () => liteList(type)));      // 🆕 ⚡ याद; कुछ भी सेव होते ही ताज़ा
     if (type) await ensureKeys();
-    let q = Invoice.find(type ? { invoiceType: type } : {}).sort({ createdAt: -1 });
-    // 🆕 हल्का रूप: parts की पंक्तियाँ नहीं, सिर्फ़ उनकी गिनती (n). पूरा bill खोलने / छापने पर /api/invoices/<id> से आता है
-    if (req.query.lite) q = q.select('invoiceNumber invoiceType customerId customerName customerPhone vehicle regNo vehicleDetails.regNo frameNo invoiceDate svcDate totals.totalAmount totalAmount grandTotal amount importedFrom importedAt isManualEntry source xl serviceType createdAt items.qty parts.qty');
-    const list = await q.lean();                                            // lean = तेज़
-    if (req.query.lite) return res.json(list.map(({ items, parts, vehicleDetails, ...i }) => ({ ...i, ...(!i.regNo && vehicleDetails?.regNo ? { regNo: vehicleDetails.regNo } : {}), n: items?.length || parts?.length || 0 })));
+    const list = await Invoice.find(type ? { invoiceType: type } : {}).sort({ createdAt: -1 }).lean();     // lean = तेज़
     res.json(list.map(i => ({ invoiceType: 'service', customerName: '', items: [], totals: {}, ...i })));
   } catch (err) { res.status(500).json({ error: err.message }); }
 });

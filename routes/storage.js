@@ -54,6 +54,12 @@ router.get('/space', async (_req, res) => {
   try { res.json(await list()); } catch (err) { console.error('[space]', err.message); res.status(500).json({ error: 'जगह का हिसाब नहीं मिला — थोड़ी देर बाद दबाएँ।' }); }
 });
 
+/** ☁️ 🆕 पुराने दस्तावेज़ Cloudinary पर, एक बार में कुछ ही (utils/docsCloud.js) */
+router.post('/docs-cloud', async (req, res) => {
+  try { res.json(await require('../utils/docsCloud').moveSome(req.body || {})); }
+  catch (err) { console.error('[docs-cloud]', err.message); res.status(err.http || 500).json({ error: err.http ? err.message : 'दस्तावेज़ नहीं भेजे जा सके' }); }
+});
+
 // ── 1. पूरी रिपोर्ट ─────────────────────────────────────────────────────────
 router.get('/report', async (req, res) => {
   try {
