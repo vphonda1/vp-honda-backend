@@ -21,6 +21,8 @@ const Customer       = require('../models/Customer');
 const VehicleStock   = require('../models/VehicleStock');
 const PriceList      = require('../models/PriceList');
 const Invoice        = require('../models/Invoice');
+const { cool }       = require('../utils/billImport');        // 🆕 bill बदला → import की याद रखी सूची ताज़ा हो
+router.use((req, res, next) => { if (req.method !== 'GET') cool(); next(); });
 const ServiceCustomer = require('../models/ServiceCustomer');
 const PaymentTracker = require('../models/PaymentTracker');
 const K              = require('../utils/billKey');

@@ -44,7 +44,7 @@ const Expense        = require('../models/Expense');           // 🆕 बिज
 const Leave          = require('../models/Leave');             // 🆕 छुट्टी
 const { books }      = require('../utils/salaryBooks');        // 🆕 सैलरी पेज वाला ही हिसाब
 const SL             = require('../utils/salaryCalc');
-const { partKey, stockOf } = require('../utils/partStock');
+const { partKey, stockOf, isWork } = require('../utils/partStock');
 const Rem            = require('../utils/reminderSender');     // 🆕 रिमाइंडर पेज वाली ही गिनती
 const { syncStockWithSales, modelStock, modelOf } = require('./vehicleStock');
 
@@ -628,7 +628,7 @@ REPORTS.sales = async (req, p) => {
 const PART_FIELDS = 'partNo partNumber description partName stock quantity minStock salePrice unitPrice mrp location';
 const pName = (x) => x.description || x.partName || x.partNo || x.partNumber || '—';
 const pNo   = (x) => x.partNo || x.partNumber || '';
-const isLow = (x) => stockOf(x) <= Number(x.minStock || 0);
+const { states: partStates } = require('../utils/inventory');      // 🆕 ख़त्म / कम का नियम वही जो Parts पेज पर
 
 // 📦 स्टॉक — नई गाड़ियाँ मॉडल-वार (Challan − बिक्री) + रंग (STOCK sheet) + पुरानी गाड़ियाँ + पार्ट्स
 REPORTS.stock = async (req, p) => {
@@ -658,7 +658,7 @@ REPORTS.stock = async (req, p) => {
   }
   const oldRows = old.filter(o => modelMatch(`${o.veh} ${o.mdl}`, p.model) && colorMatch(o.color, p.color)).map(o =>
     row({ name: `♻️ ${[o.veh, o.mdl].filter(Boolean).join(' ') || 'पुरानी गाड़ी'} (पुरानी)`, sub: [o.regNo, o.color, o.year].filter(Boolean).join(' · '), link: '/customers' }));
-  const low = parts.filter(isLow);
+  const ST = await partStates(parts), low = parts.filter(x => ['out', 'low'].includes(ST.get(String(x._id))));
   rows = [...rows, ...oldRows, ...low.slice(0, 100).map(x => row({ name: `🔩 ${pName(x)}`, sub: pNo(x), right: `${stockOf(x)} बचे`, link: '/parts' }))];
   const what = [p.model, colorName].filter(Boolean).join(' ');
   const noColorData = p.color && !models.some(m => m.colors.length);
@@ -1087,7 +1087,8 @@ REPORTS.salary = (req, p) => salaryReport(req, p);
 // 🔩 पार्ट्स — stock, कम/ख़त्म, सबसे ज़्यादा लगे, और नाम या नंबर से एक part
 REPORTS.parts = async (req, p) => {
   const link = '/parts';
-  const all = await Part.find({}).select(PART_FIELDS).lean();
+  const every = await Part.find({}).select(PART_FIELDS).lean(), ST = await partStates(every), is = (x, s) => ST.get(String(x._id)) === s, isLow = (x) => is(x, 'low') || is(x, 'out');
+  const all = every.filter(x => !is(x, 'work'));                  // धुलाई, मज़दूरी, consumable part नहीं
   const b = C.rangeBounds(p.range && p.range !== 'all' ? p.range : 'month', 'parts');
   const find = p.no || p.q;
   const used = new Map();                                       // part → इस अवधि में कितने लगे
@@ -1095,6 +1096,7 @@ REPORTS.parts = async (req, p) => {
     const rows = await PartConsumption.find({ reverted: { $ne: true }, consumedAt: { $gte: new Date(b.from).toISOString(), $lt: new Date(b.to).toISOString() } })
       .select('partId partNumber partName quantity totalValue').lean();
     for (const r of rows) {
+      if (isWork(r.partNumber, r.partName)) continue;
       const k = partKey(r.partNumber) || partKey(r.partName);
       const e = used.get(k) || { name: r.partName || r.partNumber, no: r.partNumber, n: 0, v: 0 };
       e.n += Number(r.quantity) || 0; e.v += Number(r.totalValue) || 0; used.set(k, e);
@@ -1137,7 +1139,7 @@ REPORTS.parts = async (req, p) => {
       ...listOut(list.map(x => row({ name: `${x.kind === 'acc' ? '🎁' : '🔩'} ${x.name}`, sub: [x.no, own ? rs(x.v) : ''].filter(Boolean).join(' · '), right: `+${x.n}`, link }))), link,
     };
   }
-  const out = all.filter(x => stockOf(x) <= 0), low = all.filter(x => stockOf(x) > 0 && isLow(x));
+  const out = all.filter(x => is(x, 'out')), low = all.filter(x => is(x, 'low'));
   const list = p.status === 'out' ? out : [...out, ...low];
   return {
     type: 'parts', title: p.status === 'out' ? '🔩 ख़त्म हो चुके पार्ट्स' : '🔩 पार्ट्स का स्टॉक',

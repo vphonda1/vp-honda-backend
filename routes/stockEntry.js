@@ -15,6 +15,7 @@ const Part       = require('../models/Part');
 const StockEntry = require('../models/StockEntry');
 const E          = require('../utils/stockEntry');
 const S          = require('../utils/saleSync');
+const { settle } = require('../utils/inventory');         // 🆕 import के बाद: list बने, एक जैसे जुड़ें, stock का हिसाब
 const { serial, partKey, stockOf, loadParts, applyBill, revertBills } = require('../utils/partStock');
 
 const fail = (http, message, extra) => Object.assign(new Error(message), { http, extra });
@@ -171,6 +172,7 @@ router.post('/excel', wrap(async (req, res, b) => {
   const out = await serial(async () => {
     const r = {};
     for (const kind of ['parts', 'acc']) { const l = clean(b[kind], kind); if (l.length) r[kind] = await E.mergeExcel(kind, l); }
+    r.stock = await settle();
     return r;
   });
   res.json({ ok: true, ...out });

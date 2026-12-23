@@ -3,7 +3,7 @@
 const router = require('express').Router();
 const Part = require('../models/Part');
 const PartConsumption = require('../models/PartConsumption');
-const { serial, applyBill, revertBills, stockOf } = require('../utils/partStock');   // 🆕 सारा हिसाब एक ही जगह
+const { serial, applyBill, revertBills, stockOf, isWork } = require('../utils/partStock');   // 🆕 सारा हिसाब एक ही जगह
 
 // ── Helper: calculate effective stock ────────────────────────────────────────
 // ⚠️ पहले `stock || quantity` था — stock 0 होते ही पुरानी quantity दिखने लगती थी
@@ -25,7 +25,7 @@ router.get('/', async (req, res) => {
 
 // ════════════════════════════════════════════════════════════════════════════
 // CONSUMPTION HISTORY (must come BEFORE /:id route to prevent collision)
-// GET /api/parts/history/all       → all consumptions (last 4000, सिर्फ़ ज़रूरी fields)
+// GET /api/parts/history/all       → all consumptions (last 8000, सिर्फ़ ज़रूरी fields)
 // GET /api/parts/history/invoice/:invoiceId → parts used in invoice
 // GET /api/parts/history/:partId   → specific part history
 // ════════════════════════════════════════════════════════════════════════════
@@ -33,8 +33,8 @@ router.get('/history/all', async (req, res) => {
   try {
     const list = await PartConsumption.find({ reverted: { $ne: true } })
       .select('partId partNumber partName quantity unitPrice totalValue invoiceId invoiceNumber customerName regNo consumedAt')
-      .sort({ consumedAt: -1 }).limit(4000).lean();
-    res.json(list);
+      .sort({ consumedAt: -1 }).limit(8000).lean();
+    res.json(list.filter(c => !isWork(c.partNumber, c.partName)));      // धुलाई, मज़दूरी, consumable — part नहीं
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
@@ -105,7 +105,7 @@ router.post('/sync', async (req, res) => {
 router.post('/', async (req, res) => {
   try {
     const body = { ...req.body };
-    if (Number(body.stock) > 0) { body.quantity = Number(body.stock); body.stockSetAt = new Date(); }   // stock हाथ से भरा
+    if (Number(body.stock) > 0) { body.quantity = Number(body.stock); body.stockSetAt = new Date(); body.est = false; }   // stock हाथ से भरा
     res.status(201).json(await Part.create(body));
   }
   catch (err) { res.status(400).json({ error: err.message }); }
@@ -127,13 +127,14 @@ router.get('/:id', async (req, res) => {
 router.put('/:id', async (req, res) => {
   try {
     const body = { ...req.body };
-    delete body.stockSetAt; delete body.stockAsOf;
+    delete body.stockSetAt; delete body.stockAsOf; delete body.est;
     if (body.stock !== undefined) {
       const old = await Part.findById(req.params.id).select('stock quantity stockSetAt stockAsOf updatedAt').lean();
       if (old && !old.stockSetAt && !old.stockAsOf) body.stockAsOf = old.updatedAt;     // नाम/दाम बदलने से stock की तारीख़ न खिसके
       body.stock = Math.max(0, Number(body.stock) || 0);
       body.quantity = body.stock;                                                   // दोनों हमेशा बराबर
-      if (old && stockOf(old) !== body.stock) body.stockSetAt = new Date();          // आज गिनकर बदला
+      if (old && (stockOf(old) !== body.stock || req.body.counted)) { body.stockSetAt = new Date(); body.est = false; }          // आज गिनकर बदला / गिनकर पक्का किया
+      delete body.counted;
     }
     const p = await Part.findByIdAndUpdate(req.params.id, body, { new: true });
     if (!p) return res.status(404).json({ error: 'Not found' });

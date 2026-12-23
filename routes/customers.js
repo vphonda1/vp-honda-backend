@@ -1,4 +1,6 @@
 const router = require('express').Router();
+const { cool } = require('../utils/billImport');        // 🆕 ग्राहक बदले → bill import की याद रखी सूची ताज़ा हो
+router.use((req, res, next) => { if (req.method !== 'GET') cool(); next(); });
 const Customer = require('../models/Customer');
 // 🔗 🏍️ गाड़ी स्टॉक — ग्राहक जुड़ते/बदलते ही बिकी गाड़ी स्टॉक से हटे (जवाब रुके बिना)
 const { syncSoon: stockSyncSoon } = require('./vehicleStock');

@@ -6,7 +6,9 @@ const fs      = require('fs');
 const Invoice = require('../models/Invoice');
 const InvoiceTrash = require('../models/InvoiceTrash');
 const K = require('../utils/billKey');        // 🆕 bill की पहचान = type + नंबर
-const { serial, applyInvoice, revertBills, countMissing, loadParts } = require('../utils/partStock');
+const { serial, applyInvoice, revertBills, countMissing } = require('../utils/partStock');
+const { cool, brief, score, ensureKeys, forgetKeys, importCtx, importOne, healVehicles, sameService } = require('../utils/billImport');   // 🆕 bill कहाँ जाएगा — सारे नियम वहीं
+const { settle } = require('../utils/inventory');         // 🆕 आख़िर में stock का मिलान
 
 // ════════════════════════════════════════════════════════════
 // LocalCMapReader — reads .bcmap files from pdfjs-dist package
@@ -145,19 +147,10 @@ const extractTextFromPDF = async (pdfBuffer, filename) => {
 // ROUTES
 // ════════════════════════════════════════════════════════════
 
+// import के अलावा यहीं से bill जुड़े / बदले / हटे → import की याद रखी सूची बेकार
+router.use((req, res, next) => { if (req.method !== 'GET' && !/^\/(import|import-batch|import-excel|parse-pdf)$/.test(req.path)) cool(); next(); });
 
 const isId = (v) => /^[0-9a-fA-F]{24}$/.test(String(v || ''));
-const brief = (i) => ({ id: String(i._id), number: String(i.invoiceNumber || ''), type: K.typeOf(i), customer: i.customerName || '', date: K.ymd(i.invoiceDate), total: K.amountOf(i), file: K.isPdf(i) ? i.importedFrom : '', items: K.itemsOf(i).length });
-
-// पुराने bills में invKey नहीं है — server चालू होने के बाद एक बार भर दो (फिर सब खोज index से)
-let keysReady = null;
-const ensureKeys = () => (keysReady = keysReady || (async () => {
-  const old = await Invoice.find({ invKey: { $exists: false } }).select('invoiceNumber invoiceType totals totalAmount amount total grandTotal items.partNo parts.partNo').lean();
-  const ops = old.map(i => ({ i, k: K.invKeyOf(i) })).filter(o => o.k)
-    .map(({ i, k }) => ({ updateOne: { filter: { _id: i._id }, update: { $set: { invKey: k, invoiceType: K.typeOf(i) } } } }));
-  for (let n = 0; n < ops.length; n += 500) await Invoice.bulkWrite(ops.slice(n, n + 500), { ordered: false, timestamps: false });
-})().catch(e => { keysReady = null; throw e; }));
-
 /** id या नंबर से bill. एक ही नंबर गाड़ी और पार्ट्स दोनों में हो तो ?type= देखो; न दिया हो तो पार्ट्स वाला */
 const findBill = async (id, type) => {
   if (isId(id)) { const d = await Invoice.findById(id); if (d) return d; }
@@ -232,7 +225,6 @@ router.get('/next-number', async (req, res) => {
 // ════════════════════════════════════════════════════════════
 // 🧹 दोहरे bill — पहले दिखाओ, फिर मालिक के कहने पर हटाओ (60 दिन वापस ला सकते हैं)
 // ════════════════════════════════════════════════════════════
-const score = (i) => (K.isJunkNo(i) ? 0 : 1000) + (i.editedAt ? 500 : 0) + (i.parserV ? 200 : 0) + (K.amountOf(i) > 0 ? 50 : 0) + Math.min(40, K.itemsOf(i).length * 4) + (i.frameNo ? 5 : 0) + (i.regNo ? 5 : 0) + (K.phoneOf(i) ? 5 : 0);
 
 const planDuplicates = (all) => {
   const drop = new Map(), clash = [];
@@ -260,12 +252,18 @@ const planDuplicates = (all) => {
   // 3) random नंबर वाले — जिनका असली bill मौजूद है, या वही PDF कई बार
   //    एक जैसी PDF को पहले छाँट लो (file का नाम / तारीख़ / chassis) ताकि हर bill को हर bill से न मिलाना पड़े
   const bucket = new Map();
+  const byNo = new Map(live().filter(i => K.typeOf(i) === 'service' && !K.isJunkNo(i)).map(i => [K.invKeyOf(i), i]));
+  for (const j of live().filter(i => K.isJunkNo(i) && !i.editedAt)) {
+    // "875_SUNIL MEHRA.pdf" बिना नंबर के पड़ा है और bill #875 SUNIL MEHRA मौजूद है → वही है
+    const m = K.typeOf(j) === 'service' && String(j.importedFrom || '').match(/^[_\s]*(\d{1,5})[_\s-]+(.+?)(?:\s*\(\d+\))?\.pdf$/i), g = m && byNo.get(`service:${K.noKey(m[1])}`);
+    if (g && g !== j && K.nameOf(g) && K.nameOf(g) === K.nameOf({ customerName: m[2] })) put(j, `यही bill #${g.invoiceNumber} में है`, g);
+  }
   const bKeys = (i) => [`f:${K.fileKey(i.importedFrom)}`, `d:${K.sureDate(i)}`, `c:${i.frameNo || ''}`].filter(k => k.length > 2);
-  const pdfs = live().filter(K.isPdf);
+  const pdfs = live().filter(i => K.isPdf(i) || i.source === 'excel');
   for (const i of pdfs) for (const k of bKeys(i)) bucket.set(k, [...(bucket.get(k) || []), i]);
   const near = (i) => [...new Set(bKeys(i).flatMap(k => bucket.get(k) || []))].filter(o => o !== i && !drop.has(String(o._id)));
   const junk = pdfs.filter(K.isJunkNo).sort((a, b) => score(b) - score(a) || new Date(b.createdAt || 0) - new Date(a.createdAt || 0));
-  for (const j of junk) { const g = near(j).find(o => !K.isJunkNo(o) && K.isSamePdf(j, o)); if (g) put(j, `यही bill #${g.invoiceNumber} में है`, g); }
+  for (const j of junk) { const g = near(j).find(o => !K.isJunkNo(o) && K.typeOf(o) === K.typeOf(j) && sameService(j, o)); if (g) put(j, `यही bill #${g.invoiceNumber} में है`, g); }
   for (const j of junk) {
     if (drop.has(String(j._id))) continue;
     for (const o of near(j)) if (K.isJunkNo(o) && K.isSamePdf(j, o)) put(o, 'वही PDF दोबारा', j);
@@ -274,7 +272,7 @@ const planDuplicates = (all) => {
   return {
     drop: [...drop.values()], clash,
     noNumber: left.filter(K.isJunkNo).map(brief),                                     // असली नंबर नहीं पढ़ा गया
-    oldRead: left.filter(i => K.isPdf(i) && !i.parserV && !i.editedAt).length,        // पुराने तरीके से पढ़े
+    oldRead: left.filter(i => K.isPdf(i) && Number(i.parserV || 0) < 4 && !i.editedAt && !i.xl).length,        // पुराने तरीके से पढ़े (Engine Oil की पंक्ति छूटी हो सकती है)
   };
 };
 
@@ -328,86 +326,13 @@ router.post('/duplicates/undo', async (req, res) => {
 });
 
 // ════════════════════════════════════════════════════════════
-// 📥 PDF से bill — POST /api/invoices/import   { invoice }
+// 📥 PDF / Excel से bill — नियम utils/billImport.js में
 //   added    = नया bill
 //   updated  = पहले से था पर ग़लत/अधूरा पढ़ा गया था — उसी को ठीक किया (नया नहीं बना)
 //   exists   = पहले से सही है — कुछ नहीं किया
-//   conflict = नंबर वही, bill किसी और का — बचाया नहीं, बताया
+//   notes    = नंबर बदला / दो bill पर एक नंबर — क्या किया, यह बताता है (कोई bill छोड़ा नहीं जाता)
 // parts का stock भी यहीं, एक ही बार.
 // ════════════════════════════════════════════════════════════
-// एक साथ कई bill आएँ तो यही सूचियाँ हर bill के लिए दोबारा न मँगानी पड़ें
-const importCtx = () => {
-  const once = (fn) => { let p; return () => (p = p || fn()); }, gone = new Set();
-  const keep = (fn) => { const get = once(fn); return async () => (await get()).filter(i => !gone.has(String(i._id))); };
-  let parts = once(loadParts);
-  return {
-    used: (id) => gone.add(String(id)),
-    maps: () => parts(),
-    freshParts: () => { parts = once(loadParts); },            // stock कहीं और से बदला → parts दोबारा पढ़ो
-    junk: keep(() => Invoice.find({ importedFrom: { $nin: ['', null] }, invoiceNumber: /^\d{6}$/ }).lean()),
-    forms: keep(() => Invoice.find({ source: 'service-form', invKey: /^service:APP / }).lean()),
-    oldPdf: keep(() => Invoice.find({ parserV: { $exists: true, $lt: 3 }, editedAt: { $exists: false } }).select('invoiceNumber invoiceType importedFrom invoiceDate importedAt parserV dateGuessed totals frameNo customerName customerPhone items.partNo').lean()),
-  };
-};
-const sig = (i) => JSON.stringify([i.invKey, i.customerName, i.customerPhone, i.regNo, i.frameNo, i.engineNo, i.vehicle, K.ymd(i.invoiceDate), i.serviceNumber, i.serviceKm, K.amountOf(i), K.itemsOf(i).map(x => [x.partNo, x.description, Number(x.quantity ?? x.qty) || 0])].map(v => v || ''));
-const importOne = async (raw, ctx) => {
-  const b = { ...(raw || {}) };
-  for (const f of ['_id', '__v', 'createdAt', 'updatedAt', 'editedAt', 'rawText', 'customerId']) delete b[f];
-  b.invoiceType = K.typeOf(b);
-  b.invoiceNumber = String(b.invoiceNumber || '').replace(/\s+/g, ' ').trim();
-  b.invKey = K.invKeyOf(b);
-  if (!b.invKey || K.isJunkNo(b)) return { code: 400, error: 'invoice नंबर नहीं मिला' };
-  await ensureKeys();
-
-  let ex = await Invoice.findOne({ invKey: b.invKey }).lean();
-  if (ex && K.isDifferentBill(ex, b)) return { status: 'conflict', type: b.invoiceType, number: b.invoiceNumber, existing: brief(ex), incoming: brief(b) };
-  if (!ex) {
-    // यही PDF पहले random नंबर से आ चुकी है? → नया bill मत बनाओ, उसी को ठीक करो
-    const cand = (await ctx.junk()).filter(i => K.isJunkNo(i) && K.isSamePdf(i, b));
-    ex = cand.sort((x, y) => score(y) - score(x))[0] || null;
-    // 🆕 यही PDF पहले OCR से पढ़ी गई थी और उसका नंबर ग़लत पढ़ा गया? → उसी bill को सही नंबर दो, दूसरा मत बनाओ
-    if (!ex) ex = (await ctx.oldPdf()).find(i => K.typeOf(i) === b.invoiceType && Number(i.parserV) < Number(b.parserV || 0) && K.fileKey(i.importedFrom) === K.fileKey(b.importedFrom) && !K.isPlainFile(b.importedFrom)
-      && K.sureDate(i) && K.sureDate(i) === K.sureDate(b) && (!K.amountOf(i) || Math.abs(K.amountOf(i) - K.amountOf(b)) <= 2)) || null;
-    // एक गाड़ी एक ही बार बिकती है — वही chassis किसी और नंबर के bill पर है तो दूसरा bill मत बनाओ
-    if (!ex && b.invoiceType === 'vehicle' && b.frameNo) {
-      const same = await Invoice.findOne({ invKey: /^vehicle:/, frameNo: b.frameNo }).lean();
-      if (same) return { status: 'conflict', why: 'chassis', type: b.invoiceType, number: b.invoiceNumber, existing: brief(same), incoming: brief(b) };
-    }
-  }
-
-  // 🆕 यही सर्विस पहले "🔧 सर्विस फ़ॉर्म" से दर्ज हो चुकी (APP-…)? → उसी bill को असली PDF वाला बनाओ, दूसरा मत जोड़ो
-  if (!ex && b.invoiceType === 'service') {
-    const day = K.ymd(b.invoiceDate), reg = String(b.regNo || '').toUpperCase().replace(/[\s-]/g, ''), ph = K.phoneOf(b);
-    const near = day && (reg || ph) ? (await ctx.forms()).filter(i => Math.abs(Date.parse(K.ymd(i.invoiceDate)) - Date.parse(day)) <= 3 * 864e5
-      && ((reg && String(i.regNo || '').toUpperCase().replace(/[\s-]/g, '') === reg) || (ph && K.phoneOf(i) === ph && (!reg || !i.regNo)))) : [];
-    if (near.length === 1) {
-      const f = near[0], keep = { serviceNumber: b.serviceNumber || f.serviceNumber || null, serviceKm: b.serviceKm || f.serviceKm || 0, regNo: b.regNo || f.regNo, customerId: f.customerId || '' };
-      ctx.used(f._id);
-      const d = await Invoice.findByIdAndUpdate(f._id, { $set: { ...b, ...keep, parts: [], source: 'pdf', formNo: f.invoiceNumber } }, { new: true }), o = d.toObject ? d.toObject() : d;
-      return { status: 'updated', id: String(o._id), type: 'service', number: o.invoiceNumber, was: f.invoiceNumber, stock: await applyInvoice(o, { force: true, maps: await ctx.maps() }) };
-    }
-  }
-
-  let status, doc;
-  const was = ex ? sig(ex) : '';
-  if (!ex) { doc = await Invoice.create(b); status = 'added'; }
-  else if (!K.isPdf(ex) || ex.editedAt || ex.grandTotal !== undefined) { doc = ex; status = 'exists'; }                 // app में बना / हाथ से सुधारा — मत छुओ
-  else if (!K.isJunkNo(ex) && Number(ex.parserV || 0) >= Number(b.parserV || 0)) { doc = ex; status = 'exists'; }
-  else {
-    ctx.used(ex._id);
-    doc = await Invoice.findByIdAndUpdate(ex._id, { $set: { ...b, parts: [], importError: '' } }, { new: true });
-    status = 'updated';
-  }
-  const o = doc.toObject ? doc.toObject() : doc;
-  // stock: सिर्फ़ पार्ट्स bill. जॉब कार्ड वाला bill अपना stock ख़ुद काट चुका है.
-  let stock = null;
-  if (K.typeOf(o) === 'service' && K.isPdf(o)) stock = await applyInvoice(o, { maps: await ctx.maps() });
-  else if (K.typeOf(o) === 'vehicle' && status === 'updated') { await revertBills([o._id]); ctx.freshParts(); }
-  // नए parser से दोबारा पढ़ा पर कुछ बदला नहीं → "ठीक हुआ" मत गिनो
-  if (status === 'updated' && !stock?.changed && sig(o) === was) status = 'exists';
-  return { status, id: String(o._id), type: K.typeOf(o), number: o.invoiceNumber, was: status === 'updated' ? brief(ex).number : '', stock };
-};
-
 router.post('/import', async (req, res) => {
   try {
     const out = await serial(() => importOne(req.body.invoice, importCtx()));
@@ -416,19 +341,40 @@ router.post('/import', async (req, res) => {
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
-// 🆕 25-25 bill एक साथ — हर bill पर अलग request नहीं (सैकड़ों PDF मिनटों में).  { invoices: [] } → { results: [] } उसी क्रम में
+const runBatch = async (list, ctx) => {
+  const out = [];
+  for (const inv of list) {
+    try { out.push(await importOne(inv, ctx)); }
+    catch (e) { console.error('[bill import]', inv?.invoiceNumber, e.message); out.push({ code: 500, error: e.message }); }          // एक bill की गड़बड़ से बाक़ी न रुकें
+  }
+  return out;
+};
+
+// 🆕 25-25 bill एक साथ — हर bill पर अलग request नहीं (सैकड़ों PDF मिनटों में).
+//    { invoices: [], heal: true (पहली बार), last: true (सबके बाद — stock का मिलान) } → { results: [] उसी क्रम में, healed }
 router.post('/import-batch', async (req, res) => {
   try {
     const list = Array.isArray(req.body.invoices) ? req.body.invoices.slice(0, 50) : [];
-    const results = await serial(async () => {
-      const ctx = importCtx(), out = [];
-      for (const inv of list) {
-        try { out.push(await importOne(inv, ctx)); }
-        catch (e) { out.push({ code: 500, error: e.message }); }          // एक bill की गड़बड़ से बाक़ी न रुकें
-      }
-      return out;
+    const out = await serial(async () => {
+      const ctx = importCtx(), healed = req.body.heal ? await healVehicles(ctx) : null;
+      return { results: await runBatch(list, ctx), healed, ...(req.body.last ? { stock: await settle() } : {}) };
     });
-    res.json({ results });
+    res.json(out);
+  } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
+// 🆕 Excel की Data_Backup sheet से पार्ट्स/सर्विस bill (मालिक).  { bills: [≤60], nos: [Excel के सारे नंबर], first }
+router.post('/import-excel', async (req, res) => {
+  try {
+    const list = (Array.isArray(req.body.bills) ? req.body.bills.slice(0, 60) : [])
+      .map(({ parserV, ...b }) => ({ ...b, invoiceType: 'service', source: 'excel', xl: true, importedFrom: '', partsOk: true }));
+    const out = await serial(async () => {
+      const ctx = importCtx({ xlNos: Array.isArray(req.body.nos) ? req.body.nos : null }), healed = req.body.first ? await healVehicles(ctx) : null;
+      const results = await runBatch(list, ctx), n = (s) => results.filter(r => r.status === s).length;
+      const stock = results.reduce((a, r) => { const s = r.stock; if (s) { a.cut += s.deducted.reduce((x, d) => x + d.stockBefore - d.stockAfter, 0); a.old += s.oldBill; } return a; }, { cut: 0, old: 0 });
+      return { added: n('added'), updated: n('updated'), same: n('exists'), errors: results.filter(r => r.error).map(r => r.error).slice(0, 5), failed: results.filter(r => r.error).length, notes: results.flatMap(r => r.notes || []), stock, healed, ...(req.body.last ? { settled: await settle() } : {}) };
+    });
+    res.json(out);
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
@@ -537,7 +483,7 @@ router.post('/sync', async (req, res) => {
     if (!Array.isArray(list)) return res.status(400).json({ error: 'Array required' });
     await Invoice.deleteMany({});
     if (list.length) await Invoice.insertMany(list, { ordered: false });
-    keysReady = null;                                                        // नए bills की पहचान फिर से भरो
+    forgetKeys();                                                        // नए bills की पहचान फिर से भरो
     res.json({ success: true, count: list.length });
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
