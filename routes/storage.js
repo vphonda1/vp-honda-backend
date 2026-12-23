@@ -60,6 +60,12 @@ router.post('/docs-cloud', async (req, res) => {
   catch (err) { console.error('[docs-cloud]', err.message); res.status(err.http || 500).json({ error: err.http ? err.message : 'दस्तावेज़ नहीं भेजे जा सके' }); }
 });
 
+/** 🩺 🆕 Document Wallet: हर काग़ज़ की फ़ाइल खुल रही है या नहीं */
+router.post('/docs-check', async (req, res) => {
+  try { res.json(await require('../utils/docsCloud').checkSome(req.body || {})); }
+  catch (err) { console.error('[docs-check]', err.message); res.status(500).json({ error: 'जाँच नहीं हो सकी' }); }
+});
+
 // ── 1. पूरी रिपोर्ट ─────────────────────────────────────────────────────────
 router.get('/report', async (req, res) => {
   try {

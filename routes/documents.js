@@ -6,6 +6,8 @@ const express  = require('express');
 const router   = express.Router();
 const VpDoc    = require('../models/VpDocument');
 const SentLog  = require('../models/VpDocSentLog');
+const DF       = require('../utils/docFolders');       // 🆕 ⚡ सूची याद; काग़ज़ बदलते ही ताज़ा
+router.use((req, res, next) => { if (req.method !== 'GET' && !/sent-log/.test(req.path)) res.on('finish', DF.clear); next(); });
 
 // ── Cloudinary (वैकल्पिक) ─────────────────────────────────────────────────────
 // अगर cloudinary package install है और env में keys हैं, तभी पुरानी file delete होगी।
@@ -58,11 +60,7 @@ async function destroyAsset(url) {
 // ── GET all (fileData के बिना — list तेज़ रहे) ────────────────────────────────
 router.get('/', async (req, res) => {
   try {
-    const docs = await VpDoc.find({})
-      .select('-fileData')  // fileData exclude (large base64)
-      .sort({ createdAt: -1 })
-      .lean();
-    res.json(docs);
+    res.json(await DF.all());
   } catch(e) { res.status(500).json({ error: e.message }); }
 });
 
@@ -109,6 +107,7 @@ router.get('/:id', async (req, res) => {
   try {
     const doc = await VpDoc.findById(req.params.id).lean();
     if (!doc) return res.status(404).json({ error: 'Not found' });
+    if (/^https?:/.test(doc.fileUrl || '')) delete doc.fileData;      // पता है तो भारी copy साथ मत भेजो
     res.json(doc);
   } catch(e) { res.status(500).json({ error: e.message }); }
 });

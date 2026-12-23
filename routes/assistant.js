@@ -964,18 +964,11 @@ REPORTS.enquiry = async (req, p) => {
 
 // 📂 दस्तावेज़ — बीमा के ज़रूरी काग़ज़ किसके अधूरे
 REPORTS.docs = async (req, p) => {
-  const docs = await VpDocument.find({}).select('folder customerName customerPhone docType').lean();
-  const folders = new Map();
-  for (const d of docs) {
-    const k = d.folder || `${d.customerName}|${phone10(d.customerPhone)}`;
-    const f = folders.get(k) || { name: d.customerName || '—', phone: d.customerPhone || '', types: new Set() };
-    f.types.add(d.docType); folders.set(k, f);
-  }
-  const all = [...folders.values()];
-  const incomplete = all.map(f => ({ ...f, miss: INSURANCE_KEYS.filter(k => !f.types.has(k)) })).filter(f => f.miss.length);
+  const DF = require('../utils/docFolders'), docs = await DF.all(), all = DF.folders(docs);           // 🆕 Document Wallet वाले ही folder
+  const incomplete = all.map(f => ({ ...f, miss: INSURANCE_KEYS.filter(k => !f.has.has(k)) })).filter(f => f.miss.length);
   const label = { vp_tax_invoice: 'VP बिल', aadhar: 'आधार', pan: 'PAN', chassis_trace: 'Chassis Trace' };
-  const rows = incomplete.map(f => row({ name: f.name, sub: `बाक़ी: ${f.miss.map(k => label[k]).join(', ')}`, right: `${f.types.size} काग़ज़`,
-    phone: phone10(f.phone), phoneMasked: maskPhone(f.phone), link: '/documents' }));
+  const rows = incomplete.map(f => row({ name: f.name, sub: `बाक़ी: ${f.miss.map(k => label[k]).join(', ')}`, right: `${f.has.size} काग़ज़`,
+    phone: phone10(f.phone), phoneMasked: maskPhone(f.phone), link: `/documents?q=${encodeURIComponent(f.name)}` }));
   return {
     type: 'docs', title: '📂 दस्तावेज़',
     say: `${all.length} ग्राहकों के folder हैं, ${incomplete.length} के बीमा वाले काग़ज़ अधूरे।`,
