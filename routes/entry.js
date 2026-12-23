@@ -294,7 +294,7 @@ router.get('/service/recent', wrap(async (req, res) => {
 const lineOf = p => {
   const quantity = Math.max(0, Math.min(100, num(p.quantity))), unitPrice = Math.max(0, num(p.unitPrice)), discount = Math.max(0, Math.min(100, num(p.discount))), gstRate = Math.max(0, Math.min(40, num(p.gstRate)));
   const taxable = unitPrice * quantity * (1 - discount / 100), tax = taxable * gstRate / 100;
-  return { partId: txt(p.partId, 30), partNo: txt(p.partNo, 40), description: txt(p.description, 100), hsnCode: txt(p.hsnCode, 20), unitPrice, quantity, qty: quantity, discount, gstRate, taxableAmount: Math.round(taxable * 100) / 100, gstAmount: Math.round(tax * 100) / 100, total: Math.round((taxable + tax) * 100) / 100 };
+  return { partId: txt(p.partId, 30), partNo: txt(p.partNo, 40), description: txt(p.description, 100), hsnCode: txt(p.hsnCode, 20), mrp: Math.max(0, num(p.mrp)), unitPrice, quantity, qty: quantity, discount, gstRate, taxableAmount: Math.round(taxable * 100) / 100, gstAmount: Math.round(tax * 100) / 100, total: Math.round((taxable + tax) * 100) / 100 };
 };
 const wordsOf = n => { const a = ['', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine', 'Ten', 'Eleven', 'Twelve', 'Thirteen', 'Fourteen', 'Fifteen', 'Sixteen', 'Seventeen', 'Eighteen', 'Nineteen'], t = ['', '', 'Twenty', 'Thirty', 'Forty', 'Fifty', 'Sixty', 'Seventy', 'Eighty', 'Ninety'];
   const f = x => (x < 20 ? a[x] : x < 100 ? `${t[Math.floor(x / 10)]} ${a[x % 10]}` : x < 1000 ? `${a[Math.floor(x / 100)]} Hundred ${f(x % 100)}` : x < 1e5 ? `${f(Math.floor(x / 1000))} Thousand ${f(x % 1000)}` : `${f(Math.floor(x / 1e5))} Lakh ${f(x % 1e5)}`);

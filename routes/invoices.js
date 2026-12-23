@@ -7,7 +7,8 @@ const Invoice = require('../models/Invoice');
 const InvoiceTrash = require('../models/InvoiceTrash');
 const K = require('../utils/billKey');        // 🆕 bill की पहचान = type + नंबर
 const { serial, applyInvoice, revertBills, countMissing } = require('../utils/partStock');
-const { cool, brief, score, ensureKeys, forgetKeys, importCtx, importOne, healVehicles, sameService } = require('../utils/billImport');   // 🆕 bill कहाँ जाएगा — सारे नियम वहीं
+const { cool, brief, score, ensureKeys, forgetKeys, importCtx, importOne, healVehicles, sameService } = require('../utils/billImport');
+const { partyOf } = require('../utils/billParty');   // 🆕 bill कहाँ जाएगा — सारे नियम वहीं
 const { settle } = require('../utils/inventory');         // 🆕 आख़िर में stock का मिलान
 
 // ════════════════════════════════════════════════════════════
@@ -382,7 +383,8 @@ router.get('/:id', async (req, res) => {
   try {
     const inv = await findBill(req.params.id, req.query.type);
     if (!inv) return res.status(404).json({ error: 'Not found' });
-    res.json(inv);
+    const o = inv.toObject ? inv.toObject() : inv;
+    res.json({ ...o, party: await partyOf(o).catch(() => null) });        // 🆕 Tax Invoice के लिए पता, पिता का नाम, आधार, रंग…
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
@@ -390,7 +392,7 @@ router.post('/', async (req, res) => {
   try {
     const out = await serial(async () => {
       const body = { ...req.body };
-      delete body._id;
+      delete body._id; delete body.party;
       if (!body.invoiceNumber) return { doc: await Invoice.create(body) };
       body.invoiceNumber = String(body.invoiceNumber).trim();
       body.invoiceType = K.typeOf(body);
@@ -429,7 +431,7 @@ router.put('/:id', async (req, res) => {
       if (!old) return { code: 404, error: 'Not found' };
       const o = old.toObject ? old.toObject() : old;
       const body = { ...req.body };
-      for (const f of ['_id', '__v', 'createdAt', 'updatedAt', 'invKey']) delete body[f];
+      for (const f of ['_id', '__v', 'createdAt', 'updatedAt', 'invKey', 'party']) delete body[f];
       const next = { ...o, ...body };
       body.invoiceType = K.typeOf(next);
       body.invKey = K.invKeyOf({ ...next, invoiceType: body.invoiceType });

@@ -3,7 +3,8 @@
 const router = require('express').Router();
 const Part = require('../models/Part');
 const PartConsumption = require('../models/PartConsumption');
-const { serial, applyBill, revertBills, stockOf, isWork } = require('../utils/partStock');   // 🆕 सारा हिसाब एक ही जगह
+const { serial, applyBill, revertBills, stockOf, isWork, partKey } = require('../utils/partStock');
+const today = () => new Date(Date.now() + 330 * 60000).toISOString().slice(0, 10);   // 🆕 सारा हिसाब एक ही जगह
 
 // ── Helper: calculate effective stock ────────────────────────────────────────
 // ⚠️ पहले `stock || quantity` था — stock 0 होते ही पुरानी quantity दिखने लगती थी
@@ -124,9 +125,29 @@ router.get('/:id', async (req, res) => {
 });
 
 // ── UPDATE ───────────────────────────────────────────────────────────────────
+/** 🆕 Excel की Job_card = दाम की असली सूची. जिनका MRP / दाम बदला वही बदलते हैं, stock नहीं. { list:[{partNo, mrp, unitPrice, hsnCode, gstRate}] } */
+router.post('/prices', async (req, res) => {
+  try {
+    if (req.auth && req.auth.role !== 'admin') return res.status(403).json({ error: '🔒 यह सिर्फ़ मालिक कर सकते हैं।' });
+    const want = new Map((Array.isArray(req.body?.list) ? req.body.list : []).slice(0, 2000).filter(x => Number(x.unitPrice) > 0).map(x => [partKey(x.partNo), x])), ops = [];
+    for (const p of await Part.find({}).select('partNo partNumber mrp unitPrice hsnCode').lean()) {
+      const x = want.get(partKey(p.partNo || p.partNumber)); if (!x) continue;
+      const mrp = Number(x.mrp) || Number(p.mrp) || 0, unitPrice = Math.round(Number(x.unitPrice) * 100) / 100;
+      if (Math.abs((Number(p.mrp) || 0) - mrp) < 0.01 && Math.abs((Number(p.unitPrice) || 0) - unitPrice) < 0.05) continue;
+      ops.push({ updateOne: { filter: { _id: p._id }, update: { $set: { mrp, unitPrice, priceAt: today(), ...(!p.hsnCode && x.hsnCode ? { hsnCode: String(x.hsnCode).slice(0, 12) } : {}) } } } });
+    }
+    if (ops.length) await Part.bulkWrite(ops, { ordered: false });
+    res.json({ ok: true, changed: ops.length });
+  } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
 router.put('/:id', async (req, res) => {
   try {
     const body = { ...req.body };
+    if (body.mrp !== undefined || body.unitPrice !== undefined) {               // हाथ से बदला दाम — पुरानी ख़रीद/bill इसे वापस न पलटे
+      const was = await Part.findById(req.params.id).select('mrp unitPrice').lean();
+      if (was && (Number(body.mrp ?? was.mrp) !== Number(was.mrp) || Number(body.unitPrice ?? was.unitPrice) !== Number(was.unitPrice))) body.priceAt = today(); else delete body.priceAt;
+    }
     delete body.stockSetAt; delete body.stockAsOf; delete body.est;
     if (body.stock !== undefined) {
       const old = await Part.findById(req.params.id).select('stock quantity stockSetAt stockAsOf updatedAt').lean();
