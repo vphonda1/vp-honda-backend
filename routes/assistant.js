@@ -130,6 +130,7 @@ router.post('/session', wrap(async (req, res) => {
     const w = b.mode === 'admin' ? await ACC.byUid(ACC.OWNER_UID) : await ACC.byStaffId(b.staffId);
     if (!w) return sendErr(res, 403, 'आपका नाम स्टाफ़ सूची में नहीं मिला।');
     await ACC.verify(w, b.mode === 'admin' ? b.password : b.pin, { dev: b.dev });
+    await ACC.needKnownPhone(w, String(b.dev || ''));             // 🆕 OTP वाला login छूटे नहीं
     res.json(ACC.sessionOf(w));
   } catch (e) {
     if (e.http) return sendErr(res, e.http, e.message.replace('username या ', ''));

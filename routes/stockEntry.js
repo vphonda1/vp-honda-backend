@@ -40,14 +40,14 @@ router.get('/options', wrap(async (req, res) => {
     Part.find({}).select('partNo partNumber description partName hsnCode category mrp unitPrice gstRate stock quantity').lean(),
     StockEntry.find({ kind, dir: 'in', ...LIVE }).select('date code name hsn mrp unitPrice uom discPct gstRate supplier remark').sort({ date: -1 }).limit(1500).lean(),
   ]);
-  const last = new Map(), often = f => { const m = new Map(); buys.forEach(b => b[f] && m.set(b[f], (m.get(b[f]) || 0) + 1)); return [...m].sort((a, b) => b[1] - a[1]).map(x => x[0]); };
-  for (const b of buys) for (const k of [partKey(b.code), partKey(b.name)]) if (k && !last.has(k)) last.set(k, b);
+  const last = new Map(), times = new Map(), often = f => { const m = new Map(); buys.forEach(b => b[f] && m.set(b[f], (m.get(b[f]) || 0) + 1)); return [...m].sort((a, b) => b[1] - a[1]).map(x => x[0]); };
+  for (const b of buys) for (const k of [partKey(b.code), partKey(b.name)]) if (k) { if (!last.has(k)) last.set(k, b); times.set(k, (times.get(k) || 0) + 1); }
   const pick = b => (b ? { unit: b.unitPrice, disc: b.discPct, gst: b.gstRate, mrp: b.mrp, date: b.date, uom: b.uom, supplier: b.supplier, remark: b.remark } : null);
   const items = [], seen = new Set();
   for (const p of parts) {
     const code = p.partNo || p.partNumber || '', name = p.description || p.partName || '';
     [partKey(code), partKey(name)].forEach(k => k && seen.add(k));
-    items.push({ id: String(p._id), code, name, hsn: p.hsnCode || '', mrp: Number(p.mrp) || 0, gst: Number(p.gstRate ?? 18), stock: stockOf(p), acc: p.category === 'Accessory', last: pick(last.get(partKey(code)) || last.get(partKey(name))) });
+    items.push({ id: String(p._id), code, name, hsn: p.hsnCode || '', mrp: Number(p.mrp) || 0, gst: Number(p.gstRate ?? 18), stock: stockOf(p), acc: p.category === 'Accessory', n: Math.max(times.get(partKey(code)) || 0, times.get(partKey(name)) || 0), last: pick(last.get(partKey(code)) || last.get(partKey(name))) });
   }
   for (const b of buys) {                                         // पहले ख़रीदी थी, पर list में नहीं
     const k = partKey(b.code) || partKey(b.name); if (!k || seen.has(k)) continue; seen.add(k);
@@ -167,7 +167,7 @@ router.post('/excel', wrap(async (req, res, b) => {
   mustOwner(req);
   const clean = (l, kind) => (Array.isArray(l) ? l : []).slice(0, 5000).map(x => ({
     date: S.isDay(x.date) ? x.date : '', code: txt(x.code, 40), name: txt(x.name, 90), hsn: txt(x.hsn, 12), mrp: num(x.mrp), unitPrice: num(x.unitPrice), qty: num(x.qty), uom: txt(x.uom, 10), discPct: num(x.discPct), discAmt: num(x.discAmt),
-    taxable: num(x.taxable), gstRate: num(x.gstRate), gst: num(x.gst), total: num(x.total), remark: txt(x.remark, 40), supplier: kind === 'acc' ? 'SURANA' : '',
+    taxable: num(x.taxable), gstRate: num(x.gstRate), gst: num(x.gst), total: num(x.total), remark: txt(x.remark, 40), supplier: txt(x.supplier, 50) || (kind === 'acc' ? 'SURANA' : ''), sheet: txt(x.sheet, 20),
   })).filter(x => x.date && x.qty > 0 && (x.code || x.name));
   const out = await serial(async () => {
     const r = {};

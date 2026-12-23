@@ -50,9 +50,10 @@ router.post('/login', limit('login', 30, 15 * MIN), wrap(async (req, res, b) => 
   const who = await A.lookup(b.username);
   if (!who) { await A.hashPw('x'); throw A.fail(403, '❌ username या password ग़लत है।'); }
   const { via } = await A.verify(who, b.password, { dev: String(b.dev || '') });
-  // नया फ़ोन + मालिक ने OTP चालू किया है (Render वाला password = बचाव का रास्ता, उस पर OTP नहीं)
-  const own = who.staff ? await A.owner() : who.acc;
-  if (own.otpNew && via !== 'env' && !A.isTrusted(who.acc, b.dev)) return res.json({ needOtp: true, ...(await A.startOtp(who, 'login')) });
+  // 🆕 स्टाफ़: ईमेल (Brevo) जुड़ा है तो हर login पर OTP — मालिक "मेरा login" से "सिर्फ़ नए फ़ोन पर" या "बंद" कर सकते हैं.
+  // मालिक: नया फ़ोन + स्विच चालू (Render वाला password = बचाव का रास्ता, उस पर OTP नहीं)
+  const mode = who.staff ? A.staffOtp(await A.owner()) : who.acc.otpNew && via !== 'env' ? 'new' : 'off';
+  if (mode === 'always' || (mode === 'new' && !A.isTrusted(who.acc, b.dev))) return res.json({ needOtp: true, ...(await A.startOtp(who, 'login')) });
   res.json(await finish(req, b, who, via));
 }));
 
@@ -65,7 +66,7 @@ router.post('/forgot', limit('forgot', 10, 60 * MIN), wrap(async (req, res, b) =
 }));
 router.post('/otp/resend', limit('otp', 20, 60 * MIN), wrap(async (req, res, b) => res.json(await A.resendOtp(b.rid))));
 router.post('/otp/verify', limit('otpv', 40, 60 * MIN), wrap(async (req, res, b) => {
-  const { who, purpose, ticket } = await A.useOtp(b.rid, b.code);
+  const { who, purpose, ticket } = await A.useOtp(b.rid, b.code, { dev: b.dev });
   if (purpose === 'reset') return res.json({ ticket, username: who.acc.username });
   const legacy = who.staff && !who.acc.passHash;
   res.json(await finish(req, b, who, legacy ? 'pin' : 'pass'));
@@ -109,6 +110,7 @@ router.post('/me', limit('me', 120, 10 * MIN), wrap(async (req, res, b) => {
 const info = async ({ acc, staff }, dev) => ({
   username: acc.username, role: acc.role, name: staff?.name || 'मालिक', hasPass: !!acc.passHash,
   email: staff ? '' : acc.email || '', phone: staff ? '' : acc.phone || '', otpNew: !!acc.otpNew, senders: A.senders(),
+  ...(staff ? { mail: staff.email ? A.maskMail(staff.email) : '' } : { otpStaff: A.staffOtp(acc), noMail: A.senders().email ? (await A.staffAccounts()).filter(x => !x.staff.email).map(x => x.staff.name) : [] }),
   devices: (acc.devices || []).map(d => ({ ua: d.ua, at: d.at, push: !!d.ep, here: !!dev && d.k === A.sha(dev) })),
 });
 router.post('/account', limit('acc', 60, 10 * MIN), wrap(async (req, res, b) => {
@@ -146,11 +148,18 @@ router.post('/account/save', limit('save', 20, 10 * MIN), wrap(async (req, res, 
       }
       set.otpNew = !!b.otpNew;
     }
+    if (['always', 'new', 'off'].includes(b.otpStaff)) set.otpStaff = b.otpStaff;
   }
   if (b.password) {
     const bad = A.weakPw(b.password, { ...who.acc, ...set }, who.staff);
     if (bad) throw A.fail(400, bad);
     if (b.password === b.old) throw A.fail(400, 'नया password पुराने से अलग रखें।');
+    // 🆕 स्टाफ़ का password बदलना: ईमेल वाला OTP भी. (अभी-अभी OTP से login किया हो — जैसे पहली बार अपना password बनाते समय — तो दोबारा नहीं)
+    if (!isOwner && A.staffOtp(await A.owner()) !== 'off' && !A.otpFresh(who.acc, dev)) {
+      if (!b.rid || !b.code) return res.json({ needOtp: true, ...(await A.startOtp(who, 'change')) });
+      const o = await A.useOtp(b.rid, b.code, { dev, purposes: ['change'] });
+      if (o.who.acc.uid !== who.acc.uid) throw A.fail(403, 'यह OTP इस खाते का नहीं है।');
+    }
   }
   if (Object.keys(set).length) { await A.Account.updateOne({ uid: who.acc.uid }, { $set: set }); Object.assign(who.acc, set); }
   if (b.password) who.acc = await A.setPassword(who.acc, b.password, { dev });
@@ -168,8 +177,8 @@ router.post('/account/save', limit('save', 20, 10 * MIN), wrap(async (req, res, 
 router.post('/otp/test', limit('test', 5, 60 * MIN), wrap(async (req, res) => {
   const { who } = await needMe(req);
   const sent = await A.deliver(who, A.newCode(), { again: true });
-  if (!sent.length) throw A.fail(409, 'कहीं नहीं पहुँचा। रिमाइंडर पन्ने पर इस फ़ोन की notification "चालू करें", फिर यहाँ दोबारा आकर जाँचें।');
-  res.json({ sent: sent.map(x => x.to) });
+  if (!sent.length) throw A.fail(409, sent.why ? `ईमेल नहीं गया: ${sent.why}।` : 'कहीं नहीं पहुँचा। रिमाइंडर पन्ने पर इस फ़ोन की notification "चालू करें", फिर यहाँ दोबारा आकर जाँचें।');
+  res.json({ sent: sent.map(x => x.to), ...(who.staff || !sent.why ? {} : { why: `ईमेल नहीं गया: ${sent.why}` }) });
 }));
 
 // ── मालिक: कर्मचारियों के login ───────────────────────────────────────────────
@@ -177,7 +186,7 @@ router.post('/staff-list', wrap(async (req, res) => {
   await needMe(req, 'admin');
   res.json((await A.staffAccounts()).map(({ staff, acc }) => ({
     staffId: A.sidOf(staff), username: acc.username, state: acc.passHash ? (acc.mustChange ? 'temp' : 'ok') : (staff.pin == null || String(staff.pin) ? 'pin' : 'none'),
-    lastLogin: acc.lastLogin || null, devices: (acc.devices || []).length,
+    mail: !!staff.email, lastLogin: acc.lastLogin || null, devices: (acc.devices || []).length,
   })));
 }));
 /** 🔑 नया अस्थायी password — एक ही बार दिखता है; कर्मचारी पहली बार login पर अपना बनाता है */
@@ -200,6 +209,7 @@ router.post('/staff-check', limit('stf', 30, 15 * MIN), wrap(async (req, res, b)
   const who = await A.byStaffId(b.staffId);
   if (!who) throw A.fail(403, 'आपका नाम स्टाफ़ सूची में नहीं मिला।');
   await A.verify(who, b.secret, { dev: String(b.dev || '') }).catch(e => { throw e.http === 403 ? A.fail(403, e.message.replace('username या ', '')) : e; });
+  await A.needKnownPhone(who, String(b.dev || ''));
   res.json({ ok: true, id: who.staff.staffId ?? String(who.staff._id), name: who.staff.name, position: who.staff.position || '', session: A.sessionOf(who) });
 }));
 

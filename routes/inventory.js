@@ -4,6 +4,8 @@
 //   GET  /                 पूरी तस्वीर: हर part का आया / लगा / बचा, महीने-वार, आज क्या हुआ, कहाँ से बदलता है
 //   GET  /moves?id= | ?q=&dir=&page=      एक part का या पूरे स्टॉक का आना-जाना, नया ऊपर
 //   GET  /vehicles?q=&page=   गाड़ी-वार सर्विस: 1st, 2nd, 3rd… कौन-से parts लगे
+//   GET  /register?kind=parts|acc   Excel की पूरी ख़रीद sheet + सारांश: क्या ख़रीदा, क्या ज़्यादा लगा, कुल कितने का
+//   POST /solo                { id }   "यह अलग ही चीज़ है"                                               (मालिक)
 //   POST /settle              import के बाद मिलान (list बने, एक जैसे जुड़ें, stock का हिसाब)   (मालिक)
 //   POST /merge               { keep, drop:[], stock }   एक ही part के दो नाम जोड़ो                 (मालिक)
 // नियम: utils/inventory.js
@@ -12,6 +14,7 @@ const router   = require('express').Router();
 const Part     = require('../models/Part');
 const Invoice  = require('../models/Invoice');
 const Customer = require('../models/Customer');
+const StockEntry = require('../models/StockEntry');
 const V        = require('../utils/inventory');
 const K        = require('../utils/billKey');
 const { serial, stockOf, partKey, isWork, saneQty } = require('../utils/partStock');
@@ -65,7 +68,8 @@ router.get('/moves', wrap(async (req, res) => {
     const list = V.inOrder(e.moves).reverse().map(m => ({ m, ...(m.q > 0 ? moveIn(m.x, owner) : moveOut(m.x)) }));
     if (est) { const { after } = V.replay(e.moves); list.forEach(x => { x.bal = after.get(x.m); }); }
     else { let bal = stockOf(p); for (const x of list) { if (setDay && x.d < setDay) break; x.bal = bal; bal -= x.q; } }        // गिनती वाले दिन तक पीछे चलो
-    return res.json({ part: { id: String(p._id), code: V.codeOf(p), name: V.nameOf(p), stock: stockOf(p), est, counted: setDay }, in: e.in, out: e.out, gap: est ? V.replay(e.moves).gap : 0, total: list.length, list: list.slice(0, 400).map(({ m, ...x }) => x) });
+    const b = e.lastIn, last = b ? { unit: b.unitPrice, disc: b.discPct || 0, gst: b.gstRate || 0, mrp: b.mrp || 0, supplier: b.supplier || '', date: b.date, uom: b.uom || 'Nos' } : null;
+    return res.json({ last, acc: V.isAcc(p, e), mrp: Number(p.mrp) || 0, gst: Number(p.gstRate) || 18, hsn: p.hsnCode || '', aliases: p.aliases || [], part: { id: String(p._id), code: V.codeOf(p), name: V.nameOf(p), stock: stockOf(p), est, counted: setDay }, in: e.in, out: e.out, gap: est ? V.replay(e.moves).gap : 0, total: list.length, list: list.slice(0, 400).map(({ m, ...x }) => x) });
   }
   const q = String(req.query.q || '').trim().toUpperCase(), qk = partKey(q), dir = req.query.dir;
   const hit = x => !q || (qk.length > 1 && partKey(x.code).includes(qk)) || [x.name, x.who, x.reg, x.bill].some(v => String(v || '').toUpperCase().includes(q));
@@ -109,6 +113,28 @@ router.get('/vehicles', wrap(async (req, res) => {
   res.json({ total: list.length, page, pages: Math.max(1, Math.ceil(list.length / size)), vehicles: all.length, bills: all.reduce((s, v) => s + v.count, 0), by, list: list.slice((page - 1) * size, page * size) });
 }));
 
+// ── 🔩 / 🎁 ख़रीद की पूरी sheet और उसका सारांश ────────────────────────────────────────
+const SHEET = { parts: 'Parts', acc: 'AcS_SUR' };
+router.get('/register', wrap(async (req, res) => {
+  const owner = isOwner(req), kind = req.query.kind === 'acc' ? 'acc' : 'parts', now = today(), m0 = now.slice(0, 7);
+  const [parts, F, buys] = await Promise.all([Part.find({}).lean(), V.flows(), StockEntry.find({ kind, dir: 'in', undone: { $ne: true } }).select('-__v -updatedAt -xKey').lean()]);
+  const find = V.indexParts(parts), S = V.sums(F, find), d90 = back(90), acc = kind === 'acc', mon = new Map(), at = m => { let e = mon.get(m); if (!e) mon.set(m, e = { m, in: 0, amt: 0, out: 0, sell: 0 }); return e; };
+  const mine = parts.filter(p => !isWork(V.codeOf(p), V.nameOf(p)) && V.isAcc(p, S.get(String(p._id))) === acc), ids = new Set(mine.map(p => String(p._id))), sold = new Map();
+  for (const x of buys) { const e = at(String(x.date).slice(0, 7)); e.in += Number(x.qty) || 0; e.amt += Number(x.total) || 0; }
+  for (const x of F.outs) { if (x.work) continue; const p = find(x.partId, x.partNumber, x.partName); if (!p || !ids.has(String(p._id))) continue; const e = at(V.dayOf(x.consumedAt).slice(0, 7)), v = Number(x.totalValue) || 0; e.out += Number(x.quantity) || 0; e.sell += v; sold.set(String(p._id), (sold.get(String(p._id)) || 0) + v); }
+  const items = mine.map(p => { const e = S.get(String(p._id)) || { in: 0, out: 0, inAmt: 0, moves: [] };
+    return { id: String(p._id), code: V.codeOf(p), name: V.nameOf(p), stock: stockOf(p), est: !!p.est && !p.stockSetAt, mrp: V.r2(p.mrp), in: e.in, out: e.out, used90: e.moves.reduce((s, m) => (m.q < 0 && m.d >= d90 ? s - m.q : s), 0), last: e.lastIn?.date || '', ...(owner ? { amt: Math.round(e.inAmt) } : {}), sell: Math.round(sold.get(String(p._id)) || 0) }; }).filter(x => x.in || x.out || x.stock);
+  const by = new Map(); for (const x of buys) { const k = x.supplier || (x.source === 'excel' ? (acc ? 'SURANA' : 'HONDA') : 'और'), e = by.get(k) || { name: k, n: 0, q: 0, amt: 0 }; e.n++; e.q += Number(x.qty) || 0; e.amt += Number(x.total) || 0; by.set(k, e); }
+  const cut = x => (owner ? x : { ...x, amt: undefined }), sum = (l, f) => l.reduce((s, x) => s + (Number(x[f]) || 0), 0), cur = mon.get(m0) || { in: 0, amt: 0, out: 0, sell: 0 };
+  const rows = buys.sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : new Date(b.createdAt || 0) - new Date(a.createdAt || 0))).map(x => { const p = find(x.partId, x.code, x.name); return { id: String(x._id), part: p ? String(p._id) : '', d: x.date, code: x.code || '', name: x.name || '', as: p && !x.code && V.codeOf(p) ? V.codeOf(p) : '', hsn: x.hsn || '', mrp: x.mrp || 0, qty: x.qty, uom: x.uom || '', sheet: x.sheet || (x.source === 'app' ? '' : SHEET[kind]), supplier: x.supplier || (x.source === 'excel' ? (acc ? 'SURANA' : 'HONDA') : ''), bill: x.billNo || '', remark: x.remark || '', app: x.source === 'app',
+    ...(owner ? { unit: x.unitPrice || 0, disc: x.discPct || 0, discAmt: x.discAmt || 0, taxable: x.taxable || 0, gst: x.gst || 0, gstRate: x.gstRate || 0, total: x.total || 0 } : {}) }; });
+  const loose = !owner || acc ? [] : mine.filter(p => !partKey(V.codeOf(p)) && !p.solo && (S.get(String(p._id))?.in || 0) > 0).map(p => { const g = V.guess(V.nameOf(p), parts), e = S.get(String(p._id)), t = g && (S.get(String(g._id)) || { in: 0, out: 0 }); return { id: String(p._id), name: V.nameOf(p), in: e.in, guess: g ? { id: String(g._id), code: V.codeOf(g), name: V.nameOf(g), in: t.in, out: t.out } : null }; }).sort((a, b) => !!b.guess - !!a.guess || b.in - a.in);
+  res.json({ kind, owner, today: now, total: { rows: buys.length, in: sum(buys, 'qty'), ...(owner ? { amt: Math.round(sum(buys, 'total')), month: Math.round(cur.amt) } : {}), out: sum(items, 'out'), sell: sum(items, 'sell'), stock: sum(items, 'stock'), worth: Math.round(items.reduce((s, x) => s + x.stock * x.mrp, 0)), kinds: items.length, monthIn: cur.in, monthOut: cur.out, last: rows[0]?.d || '' },
+    months: [...mon.values()].filter(x => /^\d{4}-\d\d$/.test(x.m)).sort((a, b) => (a.m < b.m ? -1 : 1)).map(x => cut({ ...x, amt: Math.round(x.amt), sell: Math.round(x.sell) })), by: [...by.values()].map(x => cut({ ...x, amt: Math.round(x.amt) })).sort((a, b) => b.q - a.q), items, rows, loose });
+}));
+
+router.post('/solo', wrap(async (req, res) => { mustOwner(req); await Part.updateOne({ _id: String(req.body?.id || '') }, { $set: { solo: true } }); res.json({ ok: true }); }));
+
 router.post('/settle', wrap(async (req, res) => { mustOwner(req); res.json({ ok: true, ...(await serial(() => V.settle())) }); }));
 
 router.post('/merge', wrap(async (req, res) => {
@@ -117,8 +143,9 @@ router.post('/merge', wrap(async (req, res) => {
   const out = await serial(async () => {
     const parts = await Part.find({ _id: { $in: [keep, ...(Array.isArray(drop) ? drop : [])] } }).lean(), k = parts.find(p => String(p._id) === String(keep)), d = parts.filter(p => p !== k);
     if (!k || !d.length) throw Object.assign(new Error('दोनों part नहीं मिले — पेज ताज़ा करें।'), { http: 404 });
-    if (d.some(p => partKey(V.codeOf(p)) !== partKey(V.codeOf(k)))) throw Object.assign(new Error('इनके Part No अलग हैं — ये एक part नहीं।'), { http: 400 });
-    const n = Number(stock); return V.mergeParts(k, d, stock != null && stock !== '' && Number.isInteger(n) && n >= 0 ? n : undefined);
+    if (d.some(p => partKey(V.codeOf(p)) && partKey(V.codeOf(p)) !== partKey(V.codeOf(k)))) throw Object.assign(new Error('इनके Part No अलग हैं — ये एक part नहीं।'), { http: 400 });
+    const n = Number(stock), est = V.never(k) && d.every(V.never);          // कोई गिना नहीं गया → जोड़कर हिसाब फिर से
+    return V.mergeParts(k, d, stock != null && stock !== '' && Number.isInteger(n) && n >= 0 ? n : est ? 0 : undefined).then(async t => { if (!est) return t; await V.settle(); return stockOf(await Part.findById(k._id).lean() || {}); });
   });
   res.json({ ok: true, stock: out });
 }));
