@@ -50,7 +50,7 @@ const addLines = async (M, lines) => {
       if (l.kind === 'acc' && !p.category) set.category = 'Accessory';
       if (l.setMrp && l.mrp > 0 && l.mrp !== Number(p.mrp)) {            // कंपनी ने MRP बदला → list का दाम भी उसी अनुपात में
         const ratio = Number(p.mrp) > 0 && p.unitPrice / p.mrp > 0.5 && p.unitPrice / p.mrp <= 1 ? p.unitPrice / p.mrp : SALE_RATIO;
-        Object.assign(set, { mrp: l.mrp, unitPrice: r2(l.mrp * ratio) });
+        Object.assign(set, { mrp: l.mrp, unitPrice: r2(l.mrp * ratio), priceAt: new Date(Date.now() + 330 * 60000).toISOString().slice(0, 10) });
       }
       if (Object.keys(set).length) { await Part.updateOne({ _id: p._id }, { $set: set }); Object.assign(p, set); }
     }

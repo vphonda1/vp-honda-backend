@@ -16,8 +16,11 @@
 const Part            = require('../models/Part');
 const PartConsumption = require('../models/PartConsumption');
 const StockEntry      = require('../models/StockEntry');
-const { partKey, stockOf, isWork, rowDeducted } = require('./partStock');
+const Invoice         = require('../models/Invoice');
+const mongoose        = require('mongoose');
+const { partKey, stockOf, isWork, rowDeducted, serial } = require('./partStock');
 const { autoDetectCategory } = require('./partCategory');
+const { isPdf } = require('./billKey');
 
 const r2 = n => Math.round((Number(n) || 0) * 100) / 100;
 const LIVE = { undone: { $ne: true } };
@@ -97,6 +100,45 @@ const rank = p => (p.stockSetAt ? 100 : 0) + (stockOf(p) > 0 ? 50 : 0) + (/^\d{5
  *  2) एक ही part दो जगह (और stock सिर्फ़ एक में) → अपने-आप जोड़ दो
  *  3) जो कभी गिने नहीं गए, उनका stock तारीख़ के क्रम से हिसाब लगाकर
  */
+/**
+ * 🆕 💰 list का दाम = जिस दाम पर आपका Excel आज bill बना रहा है. Job_card का import सिर्फ़ नए part जोड़ता था, इसलिए दाम बदलने पर
+ * ऐप में पुराना ही रह जाता था (Engine Oil 483, जबकि Excel के bill में 619) और फ़ॉर्म / जॉब कार्ड का bill कम बनता था.
+ *   1) सबसे ताज़ा Excel / PDF bill वाला MRP और दाम
+ *   2) उसके बाद की ख़रीद में MRP बढ़कर आया हो → वह (घटा हो तो नहीं: Washer 6 का आता है, आप 12 में लगाते हैं)
+ * हाथ से या Job_card से बदला दाम (priceAt) उससे पुराने bill / ख़रीद से नहीं बदलता.
+ */
+async function syncPrices(ins) {
+  const parts = await Part.find({}).select('partNo partNumber description partName aliases mrp unitPrice hsnCode priceAt').lean(), find = indexParts(parts), sold = new Map(), buy = new Map();
+  for (const b of await Invoice.find({ invoiceType: 'service', invoiceDate: { $gte: dayOf(new Date(Date.now() - 200 * 864e5)) } }).select('invoiceDate items xl importedFrom isManualEntry').lean()) {
+    if (!b.xl && !isPdf(b)) continue;                       // ऐप में बना bill list वाला ही दाम लेता है — वह सबूत नहीं
+    const d = dayOf(b.invoiceDate);
+    for (const i of b.items || []) {
+      const mrp = Number(i.mrp), unit = Number(i.unitPrice); if (!(mrp > 0) || !(unit >= mrp * 0.7 && unit <= mrp * 1.01)) continue;
+      const p = find('', i.partNo, i.description); if (!p) continue;
+      const k = String(p._id); let e = sold.get(k);
+      if (!e || d > e.d) sold.set(k, e = { d, n: new Map() });
+      if (d === e.d) { const q = `${mrp}|${r2(unit)}`; e.n.set(q, (e.n.get(q) || 0) + 1); }             // एक दिन में दो दाम → जो ज़्यादा बार लगा
+    }
+  }
+  for (const x of ins || await StockEntry.find({ dir: 'in', mrp: { $gt: 0 }, ...LIVE }).select('date code name partId mrp').lean()) {
+    const p = Number(x.mrp) > 0 && x.date && find(x.partId, x.code, x.name); if (!p) continue;
+    const k = String(p._id), e = buy.get(k); if (!e || x.date > e.d) buy.set(k, { d: x.date, mrp: Number(x.mrp) });
+  }
+  const ops = [];
+  for (const p of parts) {
+    if (isWork(codeOf(p), nameOf(p))) continue;
+    const k = String(p._id), s = sold.get(k), b = buy.get(k), was = p.priceAt || ''; let now = null;
+    if (s && s.d > was) { const [mrp, unit] = [...s.n].sort((x, y) => y[1] - x[1])[0][0].split('|').map(Number); now = { d: s.d, mrp, unit }; }
+    if (b && b.d > was && b.d >= (now?.d || '') && b.mrp > (now?.mrp || Number(p.mrp) || 0)) now = { d: b.d, mrp: b.mrp, unit: r2(b.mrp * 0.893) };
+    if (now && (Math.abs((Number(p.mrp) || 0) - now.mrp) > 0.01 || Math.abs((Number(p.unitPrice) || 0) - now.unit) > Math.max(0.05, now.unit * 0.004)))
+      ops.push({ updateOne: { filter: { _id: p._id }, update: { $set: { mrp: now.mrp, unitPrice: now.unit, priceAt: now.d } } } });
+  }
+  if (ops.length) await Part.bulkWrite(ops, { ordered: false });
+  return ops.length;
+}
+// server चालू होते ही एक बार — दोबारा import किए बिना भी दाम ठीक हो जाएँ
+if (mongoose.connection && mongoose.connection.once) mongoose.connection.once('open', () => setTimeout(() => serial(() => syncPrices()).then(n => n && console.log(`💰 ${n} part का दाम ताज़ा`)).catch(e => console.error('parts दाम:', e.message)), 8000));
+
 async function settle() {
   const out = { created: 0, merged: 0, filled: 0, qty: 0, short: [] };
   let parts = await Part.find({}).lean(); const F = await flows();
@@ -151,6 +193,7 @@ async function settle() {
     if (Object.keys(set).length) ops.push({ updateOne: { filter: { _id: p._id }, update: { $set: set } } });
   }
   if (ops.length) await Part.bulkWrite(ops, { ordered: false });
+  out.prices = await syncPrices(F.ins);
   out.short.sort((a, b) => b.gap - a.gap);
   return out;
 }
@@ -163,4 +206,4 @@ const GUESS = [
 const guess = (name, parts) => { const g = GUESS.find(([re]) => re.test(name)); return g ? parts.find(p => partKey(codeOf(p)) === partKey(g[1])) || null : null; };
 const isAcc = (p, e) => p.category === 'Accessory' || (!!e?.moves?.length && e.moves.some(m => m.q > 0 && m.x.kind === 'acc'));
 
-module.exports = { guess, isAcc, inOrder, states, replay, dayOf, flows, indexParts, sums, twins, never, rank, mergeParts, settle, codeOf, nameOf, keyOf, partK, r2, rowDeducted };
+module.exports = { guess, isAcc, inOrder, states, replay, dayOf, flows, indexParts, sums, twins, never, rank, mergeParts, settle, syncPrices, codeOf, nameOf, keyOf, partK, r2, rowDeducted };
