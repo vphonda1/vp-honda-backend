@@ -8,7 +8,7 @@
 //   POST /otp/resend {rid} · /otp/verify {rid,code,dev,endpoint}
 //   POST /reset   {ticket,password}    → नया password, सीधे login
 //   POST /me      {dev,endpoint,role}  → यह login अब भी ठीक है? (ऐप खुलने पर एक बार)
-//   POST /account · /account/save · /otp/test            (login ज़रूरी)
+//   POST /account · /account/save · /otp/test · /otp/pending   (login ज़रूरी)
 //   POST /staff-list · /staff-reset                      (सिर्फ़ मालिक)
 //   POST /owner-check {password} · /staff-check {staffId,secret}   — पन्नों के ताले
 // सब POST हैं ताकि फ़ोन का cache (service worker) इन्हें न रखे. नियम: utils/accounts.js
@@ -104,13 +104,14 @@ router.post('/me', limit('me', 120, 10 * MIN), wrap(async (req, res, b) => {
   }
   await A.trust(m.who.acc, devOf(req, b));
   const old = m.t.exp - Date.now() < 23 * C.DAY;              // रोज़ चलाने वाले का login कभी न टूटे
-  res.json({ ok: true, role: m.who.acc.role, username: m.who.acc.username, ...(old ? { renew: A.sessionOf(m.who) } : {}) });
+  const otp = m.who.acc.role === 'admin' ? A.pendingOtps(m.who).length : 0;      // 🆕 स्टाफ़ का OTP मालिक के पास रुका है → ऐप खुलते ही दिखे
+  res.json({ ok: true, role: m.who.acc.role, username: m.who.acc.username, ...(otp ? { otp } : {}), ...(old ? { renew: A.sessionOf(m.who) } : {}) });
 }));
 
 const info = async ({ acc, staff }, dev) => ({
   username: acc.username, role: acc.role, name: staff?.name || 'मालिक', hasPass: !!acc.passHash,
   email: staff ? '' : acc.email || '', phone: staff ? '' : acc.phone || '', otpNew: !!acc.otpNew, senders: A.senders(),
-  ...(staff ? { mail: staff.email ? A.maskMail(staff.email) : '' } : { otpStaff: A.staffOtp(acc), noMail: A.senders().email ? (await A.staffAccounts()).filter(x => !x.staff.email).map(x => x.staff.name) : [] }),
+  ...(staff ? { mail: staff.email ? A.maskMail(staff.email) : '' } : { mailState: await A.mailState(), otpStaff: A.staffOtp(acc), noMail: A.senders().email ? (await A.staffAccounts()).filter(x => !x.staff.email).map(x => x.staff.name) : [] }),
   devices: (acc.devices || []).map(d => ({ ua: d.ua, at: d.at, push: !!d.ep, here: !!dev && d.k === A.sha(dev) })),
 });
 router.post('/account', limit('acc', 60, 10 * MIN), wrap(async (req, res, b) => {
@@ -176,10 +177,13 @@ router.post('/account/save', limit('save', 20, 10 * MIN), wrap(async (req, res, 
 /** OTP सच में कहाँ आता है — भूलने से पहले ही जाँच लें */
 router.post('/otp/test', limit('test', 5, 60 * MIN), wrap(async (req, res) => {
   const { who } = await needMe(req);
-  const sent = await A.deliver(who, A.newCode(), { again: true });
+  const sent = await A.deliver(who, A.newCode(), { again: true, test: true });
   if (!sent.length) throw A.fail(409, sent.why ? `ईमेल नहीं गया: ${sent.why}।` : 'कहीं नहीं पहुँचा। रिमाइंडर पन्ने पर इस फ़ोन की notification "चालू करें", फिर यहाँ दोबारा आकर जाँचें।');
   res.json({ sent: sent.map(x => x.to), ...(who.staff || !sent.why ? {} : { why: `ईमेल नहीं गया: ${sent.why}` }) });
 }));
+
+/** 🆕 notification पर दबाने से खुलने वाला डिब्बा: अभी के OTP */
+router.post('/otp/pending', limit('pend', 120, 10 * MIN), wrap(async (req, res) => res.json({ list: A.pendingOtps((await needMe(req)).who) })));
 
 // ── मालिक: कर्मचारियों के login ───────────────────────────────────────────────
 router.post('/staff-list', wrap(async (req, res) => {
