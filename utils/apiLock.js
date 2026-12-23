@@ -43,7 +43,7 @@ const OWNER = [
   ['PUT|DELETE',     /^\/attendance\/[^/]+$/],
   ['*',              /^\/customers\/(backups|restore)(\/|$)/],
   ['DELETE',         /^\/(customers|parts)\//],
-  ['POST',           /^\/invoices\/(clear|duplicates\/)/],
+  ['POST',           /^\/invoices\/(clear|import-excel|duplicates\/)/],
   ['*',              /^\/(import-vehicle-data|export-customer-data)$/],
   ['POST',           /^\/(price-list|vehicle-stock\/import|vehicle-stock\/challan\/import|rto\/import|push\/cleanup)$/],
   ['PATCH|DELETE',   /^\/vehicle-stock\//],

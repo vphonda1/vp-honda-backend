@@ -13,7 +13,10 @@ const Part = require('../models/Part');
 const PartConsumption = require('../models/PartConsumption');
 const { itemsOf, ymd } = require('./billKey');
 
-const partKey = (s) => String(s || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+/** "15412-K0N-DO1" = "15412-K0N-D01" = "15412K0ND01" — O और 0 का फ़र्क़ नहीं देखते, ताकि एक ही part दो जगह न बँटे */
+const partKey = (s) => String(s || '').toUpperCase().replace(/[^A-Z0-9]/g, '').replace(/O/g, '0');
+/** 🧽 काम के पैसे (धुलाई, मज़दूरी, consumable, free service) — इनका stock होता ही नहीं */
+const isWork = (no, name = '') => /^(CON?SU?|COSU|CONSE)|^SERVICE ?CH|^LABOU?R|^WS ?\(|^CHN$/i.test(String(no || '').trim()) || /^(CONSU|CONSE|LABOU?R|WASHING|FREE SERVICE|SERVICE CHARGE|CHN ?CLEAN|CHAIN CLEANING)/i.test(String(name || '').trim());
 const stockOf = (p) => Number(p.stock ?? p.quantity ?? 0) || 0;
 const r2 = (n) => Math.round(n * 100) / 100;
 
@@ -30,7 +33,7 @@ const saneQty = (it) => {
 };
 
 const loadParts = async () => {
-  const list = await Part.find().select('partNo partNumber description partName stock quantity minStock stockSetAt stockAsOf updatedAt createdAt unitPrice salePrice').lean();
+  const list = await Part.find().select('partNo partNumber description partName stock quantity minStock stockSetAt stockAsOf est updatedAt createdAt unitPrice salePrice').lean();
   const byId = new Map(), byNo = new Map(), byName = new Map();
   for (const p of list) {
     byId.set(String(p._id), p);
@@ -62,25 +65,25 @@ const saveStock = async (p, stock) => {
  * bill = { invoiceId, invoiceNumber, customerId, customerName, regNo, invoiceDate, consumedBy }
  * force = जॉब कार्ड: bill अभी बना है, इसलिए stock हमेशा कटे
  */
-const applyBill = async (bill, lines, { force = false, maps = null } = {}) => {
+const applyBill = async (bill, lines, { force = false, maps = null, fresh = false } = {}) => {
   const M = maps || await loadParts();
-  const out = { deducted: [], alerts: [], errors: [], notFound: [], counted: 0, oldBill: 0, zeroStock: [], short: [], changed: 0 };
+  const out = { deducted: [], alerts: [], errors: [], notFound: [], counted: 0, oldBill: 0, zeroStock: [], short: [], changed: 0 }, add = [];
   const billDay = ymd(bill.invoiceDate) || ymd(new Date());
 
   const want = new Map();
   for (const l of lines) {
     if (!(l.qty > 0)) continue;
-    const p = findPart(M, l);
+    const work = isWork(l.partNo, l.name), p = work ? null : findPart(M, l);
     const k = p ? `P:${p._id}` : `N:${partKey(l.partNo || l.name)}`;
     if (k === 'N:') continue;
     const e = want.get(k);
-    if (e) { e.qty += l.qty; e.value += l.qty * l.unitPrice; } else want.set(k, { ...l, p, qty: l.qty, value: l.qty * l.unitPrice });
+    if (e) { e.qty += l.qty; e.value += l.qty * l.unitPrice; } else want.set(k, { ...l, p, work, qty: l.qty, value: l.qty * l.unitPrice });
   }
 
   const have = new Map();
-  const rows = bill.invoiceId ? await PartConsumption.find({ invoiceId: String(bill.invoiceId), reverted: { $ne: true } }).lean() : [];
+  const rows = bill.invoiceId && !fresh ? await PartConsumption.find({ invoiceId: String(bill.invoiceId), reverted: { $ne: true } }).lean() : [];
   for (const r of rows) {
-    const p = findPart(M, { partId: r.partId, partNo: r.partNumber, name: r.partName });
+    const p = isWork(r.partNumber, r.partName) && !rowDeducted(r) ? null : findPart(M, { partId: r.partId, partNo: r.partNumber, name: r.partName });
     const k = p ? `P:${p._id}` : `N:${partKey(r.partNumber || r.partName)}`;
     if (!have.has(k)) have.set(k, { p, rows: [] });
     have.get(k).rows.push(r);
@@ -92,13 +95,13 @@ const applyBill = async (bill, lines, { force = false, maps = null } = {}) => {
     const hadDed = h ? h.rows.reduce((s, r) => s + rowDeducted(r), 0) : 0;
     const wantQty = w ? w.qty : 0;
     out.counted += wantQty;
-    if (w && !p) { out.notFound.push(w.partNo || w.name); out.errors.push(`Part not found: ${w.name || w.partNo}`); }
+    if (w && !p && !w.work) { out.notFound.push(w.partNo || w.name); out.errors.push(`Part not found: ${w.name || w.partNo}`); }
     if (h && h.rows.length === 1 && hadQty === wantQty) continue;             // पहले से सही — कुछ मत छुओ
 
     let before = null, after = null, ded = 0, countOnly = !p;
     if (p) {
       const setDay = ymd(p.stockSetAt || p.stockAsOf || p.updatedAt || p.createdAt);
-      countOnly = h ? h.rows.every(r => r.countOnly) : (!force && !!setDay && billDay < setDay);
+      countOnly = h ? h.rows.every(r => r.countOnly) : (!force && !(p.est && !p.stockSetAt) && !!setDay && billDay < setDay);      // est = stock 'ख़रीदा − लगा' से निकला है, तो हर नया bill घटेगा
       before = stockOf(p) + hadDed;
       ded = countOnly ? 0 : Math.min(before, wantQty);
       after = before - ded;
@@ -121,21 +124,22 @@ const applyBill = async (bill, lines, { force = false, maps = null } = {}) => {
     const unit = w.value / w.qty || Number(p?.salePrice || p?.unitPrice || 0);
     const set = {
       partId: p ? String(p._id) : '', partNumber: p?.partNo || p?.partNumber || w.partNo || '', partName: p?.description || p?.partName || w.name || w.partNo || '',
-      quantity: wantQty, deducted: ded, countOnly, unitPrice: r2(unit), totalValue: r2(unit * wantQty), stockBefore: before ?? 0, stockAfter: after ?? 0,
+      quantity: wantQty, deducted: ded, countOnly, ...(w.work ? { work: true } : {}), unitPrice: r2(unit), totalValue: r2(unit * wantQty), stockBefore: before ?? 0, stockAfter: after ?? 0,
     };
     if (first) await PartConsumption.updateOne({ _id: first._id }, { $set: set });
-    else await PartConsumption.create({
+    else add.push({
       ...set, invoiceId: String(bill.invoiceId || ''), invoiceNumber: String(bill.invoiceNumber || ''), customerId: String(bill.customerId || ''),
       customerName: bill.customerName || '', regNo: bill.regNo || '', consumedBy: bill.consumedBy || 'System',
       ...(force ? {} : { consumedAt: `${billDay}T06:30:00.000Z` }),            // गिनती bill के महीने में जाए, import के महीने में नहीं
     });
   }
+  if (add.length) await PartConsumption.insertMany(add);                    // एक bill की सब पंक्तियाँ एक साथ (तेज़)
   return out;
 };
 
 const applyInvoice = (inv, opt) => applyBill({
   invoiceId: inv._id, invoiceNumber: inv.invoiceNumber, customerId: inv.customerId, customerName: inv.customerName,
-  regNo: inv.regNo || inv.vehicleDetails?.regNo, invoiceDate: inv.invoiceDate, consumedBy: inv.importedFrom ? 'PDF import' : 'System',
+  regNo: inv.regNo || inv.vehicleDetails?.regNo, invoiceDate: inv.invoiceDate, consumedBy: inv.importedFrom ? 'PDF import' : inv.source === 'excel' ? 'Excel' : 'System',
 }, linesOf(inv), opt);
 
 /** bill हटे → उनका stock वापस, गिनती से बाहर */
@@ -176,13 +180,13 @@ const countMissing = async (invoices) => {
     const g = new Map();
     for (const l of linesOf(inv)) {
       if (!(l.qty > 0)) continue;
-      const p = findPart(M, l), k = p ? `P:${p._id}` : `N:${partKey(l.partNo || l.name)}`;
+      const work = isWork(l.partNo, l.name), p = work ? null : findPart(M, l), k = p ? `P:${p._id}` : `N:${partKey(l.partNo || l.name)}`;
       if (k === 'N:') continue;
-      const e = g.get(k); if (e) { e.qty += l.qty; e.value += l.qty * l.unitPrice; } else g.set(k, { ...l, p, value: l.qty * l.unitPrice });
+      const e = g.get(k); if (e) { e.qty += l.qty; e.value += l.qty * l.unitPrice; } else g.set(k, { ...l, p, work, value: l.qty * l.unitPrice });
     }
     for (const w of g.values()) docs.push({
       partId: w.p ? String(w.p._id) : '', partNumber: w.p?.partNo || w.p?.partNumber || w.partNo, partName: w.p?.description || w.p?.partName || w.name || w.partNo,
-      quantity: w.qty, deducted: 0, countOnly: true, unitPrice: r2(w.value / w.qty), totalValue: r2(w.value),
+      quantity: w.qty, deducted: 0, countOnly: true, ...(w.work ? { work: true } : {}), unitPrice: r2(w.value / w.qty), totalValue: r2(w.value),
       invoiceId: String(inv._id), invoiceNumber: String(inv.invoiceNumber || ''), customerId: String(inv.customerId || ''), customerName: inv.customerName || '',
       regNo: inv.regNo || inv.vehicleDetails?.regNo || '', consumedBy: 'गिनती मिलान', consumedAt: `${day}T06:30:00.000Z`,
     });
@@ -191,4 +195,4 @@ const countMissing = async (invoices) => {
   return todo.length;
 };
 
-module.exports = { findPart, saveStock, serial, partKey, stockOf, saneQty, linesOf, applyBill, applyInvoice, revertBills, countMissing, loadParts };
+module.exports = { isWork, rowDeducted, findPart, saveStock, serial, partKey, stockOf, saneQty, linesOf, applyBill, applyInvoice, revertBills, countMissing, loadParts };

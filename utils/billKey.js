@@ -38,12 +38,31 @@ const isManual = (i) => !!i?.isManualEntry || i?.importedFrom === 'Manual Entry'
 const isPdf    = (i) => !!i?.importedFrom && !isManual(i);
 
 /** पुराना import नंबर न मिलने पर 6 अंकों का random नंबर रख देता था (जैसे 330275) */
-const isJunkNo = (i) => isPdf(i) && /^\d{6}$/.test(String(i?.invoiceNumber || '').trim());
+const isJunkNo = (i) => !!i?.needsNo || (isPdf(i) && /^\d{6}$/.test(String(i?.invoiceNumber || '').trim()));      // 🆕 needsNo = नंबर ग़लत पढ़ा गया था, असली का इंतज़ार
 
 // दुकान के अपने नंबर — पुराना import इन्हें ग्राहक का नंबर समझ लेता था
 const SHOP_PHONES = new Set(['9713394738', '9340985435', '8103476883']);
 const phoneOf = (i) => { const p = String(i?.customerPhone || '').replace(/\D/g, '').slice(-10); return p.length === 10 && !SHOP_PHONES.has(p) ? p : ''; };
 const nameOf  = (i) => String(i?.customerName || '').toUpperCase().replace(/[^A-Z\u0900-\u097F]/g, '');
+
+const regKey  = (s) => String(s || '').toUpperCase().replace(/[\s-]/g, '');
+
+// ── 🏍️ chassis — गाड़ी की असली पहचान ─────────────────────────────────────────────
+const frameCode = (s) => String(s || '').toUpperCase().replace(/[^A-Z0-9]/g, '').replace(/O/g, '0');       // chassis में O अक्षर होता ही नहीं
+/** आख़िरी 6 अंक. chassis न हो (0 / ख़ाली) तो '' */
+const frameKey = (s) => { const m = frameCode(s).match(/(\d{6})$/); return m && +m[1] ? m[1] : ''; };
+/** वही गाड़ी? पूरा chassis हो तो पूरा मिलाओ (1–2 अक्षर OCR से बदले हों तो नाम भी मिले), आधा हो तो आख़िरी 6 अंक */
+const sameFrame = (a, b) => {
+  const x = frameCode(a?.frameNo), y = frameCode(b?.frameNo);
+  if (!frameKey(x) && !frameKey(y)) return false;
+  if (x.length < 14 || y.length < 14) return !!frameKey(x) && frameKey(x) === frameKey(y);
+  if (x === y) return true;
+  let d = Math.abs(x.length - y.length);
+  for (let i = 1; i <= Math.min(x.length, y.length); i++) if (x[x.length - i] !== y[y.length - i]) d++;
+  return d <= 2 && (frameKey(x) === frameKey(y) || (!!nameOf(a) && nameOf(a) === nameOf(b)));
+};
+/** रक़म, पर गाड़ी के bill में ₹1,000 से कम हो तो "नहीं पता" (पुराना import Round Off वाला ₹0.02 उठा लेता था) */
+const sane = (i) => { const n = amountOf(i); return typeOf(i) === 'vehicle' && n < 1000 ? 0 : n; };
 
 /** "522_SANJAY (1).pdf" = "522_sanjay.pdf" */
 const fileKey = (f) => String(f || '').toLowerCase().replace(/\.pdf$/, '').replace(/\s*\(\d+\)$/, '').replace(/[\s_-]*copy$/, '').replace(/[\s_-]+/g, ' ').trim();
@@ -61,12 +80,13 @@ const sureDate = (i) => { const d = ymd(i?.invoiceDate); return d && !i.dateGues
 
 /** एक ही नंबर, पर क्या सचमुच दो अलग bill हैं? */
 const isDifferentBill = (a, b) => {
-  const fa = String(a.frameNo || '').toUpperCase(), fb = String(b.frameNo || '').toUpperCase();
-  if (fa && fb && fa !== fb) return true;
+  if (frameKey(a.frameNo) && frameKey(b.frameNo) && !sameFrame(a, b)) return true;
   if (isPdf(a) && isPdf(b) && fileKey(a.importedFrom) === fileKey(b.importedFrom) && !isPlainFile(a.importedFrom)) return false;
-  const ta = amountOf(a), tb = amountOf(b);
-  if (!(ta > 0 && tb > 0 && Math.abs(ta - tb) > 2)) return false;
+  const ta = sane(a), tb = sane(b);
+  if (!(ta > 0 && tb > 0 && Math.abs(ta - tb) > 2)) return !!nameOf(a) && !!nameOf(b) && nameOf(a) !== nameOf(b) && !!phoneOf(a) && !!phoneOf(b) && phoneOf(a) !== phoneOf(b);
   const pa = phoneOf(a), pb = phoneOf(b), da = sureDate(a), db = sureDate(b), na = nameOf(a), nb = nameOf(b);
+  // नंबर वही, ग्राहक/गाड़ी वही, 3 दिन के अंदर → वही bill (बाद में सुधारकर दोबारा छापा)
+  if (((!!na && na === nb) || (!!pa && pa === pb) || sameFrame(a, b)) && (!da || !db || Math.abs(Date.parse(da) - Date.parse(db)) <= 3 * 864e5)) return false;
   return (!!pa && !!pb && pa !== pb) || (!!da && !!db && da !== db) || (!!na && !!nb && na !== nb);
 };
 
@@ -74,9 +94,9 @@ const isDifferentBill = (a, b) => {
 const isSamePdf = (a, b) => {
   if (!isPdf(a) || !isPdf(b)) return false;
   if (isDifferentBill(a, b)) return false;
-  const fa = String(a.frameNo || '').toUpperCase(), fb = String(b.frameNo || '').toUpperCase();
-  if (fa && fa === fb && typeOf(a) === 'vehicle' && typeOf(b) === 'vehicle') return true;
-  const ta = amountOf(a), tb = amountOf(b), da = sureDate(a), db = sureDate(b);
+  if (typeOf(a) !== typeOf(b)) return false;
+  if (typeOf(a) === 'vehicle' && sameFrame(a, b)) return true;
+  const ta = sane(a), tb = sane(b), da = sureDate(a), db = sureDate(b);
   if (ta > 0 && tb > 0 && Math.abs(ta - tb) > 2) return false;
   if (da && db && da !== db) return false;
   const sameFile = fileKey(a.importedFrom) === fileKey(b.importedFrom);
@@ -88,4 +108,4 @@ const isSamePdf = (a, b) => {
   return !!da && da === db && (samePhone || sameName) && (money || (samePhone && sameName));
 };
 
-module.exports = { amountOf, itemsOf, typeOf, noKey, invKeyOf, isManual, isPdf, isJunkNo, phoneOf, nameOf, fileKey, isPlainFile, ymd, sureDate, isDifferentBill, isSamePdf, SHOP_PHONES };
+module.exports = { regKey, frameKey, sameFrame, sane, amountOf, itemsOf, typeOf, noKey, invKeyOf, isManual, isPdf, isJunkNo, phoneOf, nameOf, fileKey, isPlainFile, ymd, sureDate, isDifferentBill, isSamePdf, SHOP_PHONES };

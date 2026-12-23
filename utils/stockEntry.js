@@ -26,10 +26,10 @@ const calc = l => {
   return { discAmt: r2(discAmt), taxable: r2(taxable), gst: r2(gst), total: r2(taxable + gst) };
 };
 
-const newPart = async (M, l, stock) => {
+const newPart = async (M, l, stock, counted = false) => {
   const doc = await Part.create({
     partNo: l.code, partNumber: l.code, description: l.name || l.code, partName: l.name || l.code, hsnCode: l.hsn || '', category: l.kind === 'acc' ? 'Accessory' : l.category || 'Other',
-    mrp: l.mrp || 0, unitPrice: r2((l.mrp || l.unitPrice) * (l.mrp ? SALE_RATIO : 1)), gstRate: l.gstRate || 18, stock, quantity: stock, stockSetAt: new Date(), supplier: l.supplier || '',
+    mrp: l.mrp || 0, unitPrice: r2((l.mrp || l.unitPrice) * (l.mrp ? SALE_RATIO : 1)), gstRate: l.gstRate || 18, stock, quantity: stock, ...(counted ? { stockSetAt: new Date() } : { est: true, stockAsOf: new Date() }), supplier: l.supplier || '',
   });
   const p = doc.toObject ? doc.toObject() : { ...doc };
   M.byId.set(String(p._id), p); if (partKey(l.code)) M.byNo.set(partKey(l.code), p); if (partKey(l.name)) M.byName.set(partKey(l.name), p);
@@ -74,6 +74,7 @@ const takeBack = async (M, entry, qty = entry.added) => {
 
 // ── Excel से मिलान ─────────────────────────────────────────────────────────────
 const nameOf = r => partKey(r.code) || partKey(r.name);
+const xName = r => { const k = s => String(s || '').toUpperCase().replace(/[^A-Z0-9]/g, ''); return k(r.code) || k(r.name); };      // पहले से सेव xKey इसी तरह बने हैं — मत बदलना
 const near = (a, b, d) => Math.abs(Date.parse(a) - Date.parse(b)) <= d * 864e5;
 
 async function mergeExcel(kind, rows) {
@@ -83,7 +84,7 @@ async function mergeExcel(kind, rows) {
 
   const have = new Map(all.filter(e => e.xKey).map(e => [e.xKey, e])), seen = new Map(), fresh = [];
   for (const r of rows) {
-    const k0 = `${kind}|${r.date}|${nameOf(r)}|${r.qty}|${Math.round(r.total)}`, n = (seen.get(k0) || 0) + 1; seen.set(k0, n);
+    const k0 = `${kind}|${r.date}|${xName(r)}|${r.qty}|${Math.round(r.total)}`, n = (seen.get(k0) || 0) + 1; seen.set(k0, n);
     r.xKey = `${k0}#${n}`;
     if (have.has(r.xKey)) have.delete(r.xKey); else fresh.push(r);
   }
@@ -109,7 +110,7 @@ async function mergeExcel(kind, rows) {
     const e = { ...r, kind, dir: 'in', source: 'excel', inExcel: true, group: `x-${kind}-${r.date}`, added: 0, by: 'Excel' };
     if (!first) {
       const p = findPart(M, { partNo: r.code, name: r.name }), setDay = p ? ymd(p.stockSetAt || p.stockAsOf || p.updatedAt || p.createdAt) : '';
-      if (!p || !setDay || r.date > setDay) { await addLines(M, [e]); out.added += r.qty; out.names.push(`${r.name || r.code} +${r.qty}`); }
+      if (!p || (p.est && !p.stockSetAt) || !setDay || r.date > setDay) { await addLines(M, [e]); out.added += r.qty; out.names.push(`${r.name || r.code} +${r.qty}`); }
       else { e.partId = String(p._id); out.counted++; }
     }
     insert.push(e); out.new++;
@@ -155,8 +156,8 @@ const countLines = async (M, lines) => {
   for (const l of lines) {
     let p = findPart(M, { partId: l.partId, partNo: l.code, name: l.name });
     const fresh = !p, before = p ? stockOf(p) : 0;
-    if (fresh) p = await newPart(M, l, l.qty);
-    else { await Part.updateOne({ _id: p._id }, { $set: { stock: l.qty, quantity: l.qty, stockSetAt: new Date() } }); p.stock = l.qty; p.quantity = l.qty; }
+    if (fresh) p = await newPart(M, l, l.qty, true);
+    else { await Part.updateOne({ _id: p._id }, { $set: { stock: l.qty, quantity: l.qty, stockSetAt: new Date(), est: false } }); p.stock = l.qty; p.quantity = l.qty; }
     l.partId = String(p._id);
     out.push({ code: p.partNo || p.partNumber || '', name: p.description || p.partName || l.name, qty: l.qty, before, after: l.qty, fresh });
   }
