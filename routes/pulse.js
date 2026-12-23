@@ -21,11 +21,11 @@ const WATCH = [
   'servicedatas', 'invoices', 'parts', 'staffs', 'salarypayments',
   'attendances', 'oldbikes', 'visitors', 'reminders', 'pnlmonths',
   'messages', 'vpdocuments', 'pickupdrops', 'appointments',
-  'salaryentities', 'partconsumptions', 'rtorecords', 'customers', 'leaves', 'expenses',      // 🆕 इनके बदलने पर भी Dashboard ताज़ा हो
+  'salaryentities', 'partconsumptions', 'rtorecords', 'customers', 'leaves', 'expenses', 'stockentries',      // 🆕 इनके बदलने पर भी Dashboard ताज़ा हो
 ];
 // किनका "आख़िरी बदलाव" देखना है. 🆕 stock बदला, वेतन दिया, check-out हुआ, RTO हुआ — इनमें गिनती
 // नहीं बदलती, इसलिए पहले Dashboard पुराना आँकड़ा ही दिखाता रहता था.
-const FRESH = ['servicedatas', 'invoices', 'reminders', 'visitors', 'parts', 'attendances', 'salarypayments', 'salaryentities', 'rtorecords', 'pnlmonths', 'leaves', 'expenses'];
+const FRESH = ['servicedatas', 'invoices', 'reminders', 'visitors', 'parts', 'attendances', 'salarypayments', 'salaryentities', 'rtorecords', 'pnlmonths', 'leaves', 'expenses', 'stockentries'];
 
 let cache = { at: 0, data: null };
 const CACHE_MS = 20000;   // 20 सेकंड — कई tab एक साथ पूछें तो DB पर बोझ न पड़े

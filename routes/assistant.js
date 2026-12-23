@@ -28,6 +28,8 @@ const PaymentTracker = require('../models/PaymentTracker');
 const PaymentReceipt = require('../models/PaymentReceipt');
 const Invoice        = require('../models/Invoice');
 const PnlMonth       = require('../models/PnlMonth');
+const { withPurchases } = require('../utils/stockEntry');     // 🆕 फ़ॉर्म से डाली ख़रीद
+const StockEntry = require('../models/StockEntry');
 const Reminder       = require('../models/Reminder');
 const Attendance     = require('../models/Attendance');
 const StaffIncentive = require('../models/StaffIncentive');
@@ -1124,6 +1126,17 @@ REPORTS.parts = async (req, p) => {
       ...listOut(top.map((x, i) => row({ name: `${i + 1}. ${x.name}`, sub: x.no || '', right: `${Math.round(x.n * 100) / 100} नग`, link }))), link,
     };
   }
+  if (p.status === 'bought') {                                  // 🆕 फ़ॉर्म + Excel (Parts, AcS_SUR) से आई ख़रीद
+    const l = await StockEntry.find({ dir: 'in', undone: { $ne: true }, date: { $gte: C.isoDay(b.from), $lt: C.isoDay(b.to) } }).select('kind name code qty total').lean(), own = req.tier === 'owner', by = new Map();
+    for (const e of l) { const k = partKey(e.code) || partKey(e.name), o = by.get(k) || { name: e.name || e.code, no: e.code, kind: e.kind, n: 0, v: 0 }; o.n += e.qty; o.v += e.total; by.set(k, o); }
+    const list = [...by.values()].sort((a, z) => z.v - a.v), sum = (k, f) => list.filter(x => !k || x.kind === k).reduce((t, x) => t + x[f], 0);
+    return {
+      type: 'parts', title: `🧾 ${b.label} आया सामान`,
+      say: list.length ? `${b.label} ${sum('parts', 'n')} नग parts और ${sum('acc', 'n')} नग accessories आईं${own ? `, कुल ${rs(sum('', 'v'))}` : ''}।` : `${b.label} कोई ख़रीद दर्ज नहीं — दाईं तरफ़ "📝 फ़ॉर्म" से डालें।`,
+      tiles: [{ label: 'Parts नग', value: sum('parts', 'n'), link }, { label: 'Accessories नग', value: sum('acc', 'n'), link }, ...(own ? [{ label: 'Parts रक़म', value: rs(sum('parts', 'v')) }, { label: 'Accessories रक़म', value: rs(sum('acc', 'v')) }] : [])],
+      ...listOut(list.map(x => row({ name: `${x.kind === 'acc' ? '🎁' : '🔩'} ${x.name}`, sub: [x.no, own ? rs(x.v) : ''].filter(Boolean).join(' · '), right: `+${x.n}`, link }))), link,
+    };
+  }
   const out = all.filter(x => stockOf(x) <= 0), low = all.filter(x => stockOf(x) > 0 && isLow(x));
   const list = p.status === 'out' ? out : [...out, ...low];
   return {
@@ -1249,7 +1262,7 @@ function pnlNums(r) {
 }
 REPORTS.profit = async (req, p) => {
   if (req.tier !== 'owner') throw Object.assign(new Error('forbidden'), { code: 403 });
-  const rows = await PnlMonth.find({ key: { $ne: '_meta' } }).select('m y veh fin cash access rto ins service ew gift accesory rent other parts pft').lean();
+  const rows = await withPurchases(await PnlMonth.find({ key: { $ne: '_meta' } }).select('m y veh fin cash access rto ins service ew gift accesory rent other parts pft').lean());     // Dashboard वाला ही हिसाब
   const ord = (r) => r.y * 12 + MON.indexOf(r.m);
   rows.sort((a, z) => ord(a) - ord(z));
   const { y, m } = C.istParts();
@@ -1531,7 +1544,7 @@ router.post('/feedback', limit('feedback', 30, 60 * 1000), wrap(async (req, res)
 //   • सिर्फ़ सवाल का पाठ जाता है (नंबर/ईमेल/PAN हटाकर). कोई ग्राहक डेटा नहीं.
 //   • AI से सिर्फ़ JSON के तय मान लिए जाते हैं — उसका लिखा पाठ कभी नहीं दिखता.
 // ════════════════════════════════════════════════════════════════════════════
-const GUIDE_KEYS = ['new-sale', 'service-entry', 'vehicle-stock', 'customers', 'jobcard', 'payment-tracker', 'receipt', 'documents', 'reminders', 'enquiry', 'quotation',
+const GUIDE_KEYS = ['new-sale', 'service-entry', 'parts-entry', 'acc-entry', 'vehicle-stock', 'customers', 'jobcard', 'payment-tracker', 'receipt', 'documents', 'reminders', 'enquiry', 'quotation',
   'price-list', 'attendance', 'incentive-penalty', 'salary', 'pnl', 'chat', 'parts', 'pickup', 'login-pin', 'offline',
   'sop', 'import-center', 'invoices', 'attendance-dashboard', 'rto', 'salary-slip', 'salary-structure', 'rent', 'notifications', 'my-salary', 'leave', 'expenses'];
 

@@ -219,6 +219,14 @@ router.post('/sale', wrap(async (req, res, b) => {
       c = await Customer.findById(made._id).lean();
     }
     const done = await S.linkSale({ ...c, dueAmount: x.dueAmount, dueDate: x.dueDate });
+    // 🎁 साथ में दी एक्सेसरीज → stock से − (सुधारने पर सिर्फ़ फ़र्क़; हटाने पर वापस)
+    if (Array.isArray(b.acc) && (b.acc.length || (old?.acc || []).length)) {
+      const acc = b.acc.slice(0, 20).map(a => ({ partId: txt(a.partId, 30), code: txt(a.code, 40), name: txt(a.name, 90), qty: Math.max(1, Math.min(50, Math.round(num(a.qty)) || 1)) })).filter(a => a.partId || a.code);
+      const r = await serial(() => applyBill({ invoiceId: `SALE-${c._id}`, invoiceNumber: c.sNo || 'बिक्री', customerId: String(c._id), customerName: c.customerName, regNo: c.registrationNo || '', invoiceDate: c.invoiceDate, consumedBy: by(req) },
+        acc.map(a => ({ partId: a.partId, partNo: a.code, name: a.name, qty: a.qty, unitPrice: 0 })), { force: true }));
+      await Customer.findByIdAndUpdate(c._id, { $set: { acc } });
+      if (acc.length) done.acc = { qty: acc.reduce((s, a) => s + a.qty, 0), short: [...r.zeroStock, ...r.short] };
+    }
     // 🚚 स्टॉक — चुनी हुई गाड़ी सीधे, बाक़ी मिलान से
     let car = b.stockId && mongoose.isValidObjectId(String(b.stockId)) ? await VehicleStock.findById(b.stockId).lean() : null;
     if (car && car.status === 'in_stock') { await VehicleStock.findByIdAndUpdate(car._id, { $set: { status: 'sold', soldAt: c.invoiceDate, soldTo: c.customerName, customerId: String(c._id), soldBy: 'auto' } }); done.stock = true; }

@@ -4,6 +4,7 @@
 // ════════════════════════════════════════════════════════════════════════════
 const router = require('express').Router();
 const Pnl    = require('../models/PnlMonth');
+const { withPurchases, stripPurchases } = require('../utils/stockEntry');     // 🆕 फ़ॉर्म से डाली ख़रीद जो अभी Excel में नहीं
 
 const MONTH_ORDER = { Jan:1,Feb:2,Mar:3,Apr:4,May:5,Jun:6,Jul:7,Aug:8,Sep:9,Oct:10,Nov:11,Dec:12 };
 const META_KEY = '_meta';   // 🆕 मॉडल-वार तालिका + नोट — इसी collection में एक अलग record (नया collection नहीं)
@@ -11,7 +12,7 @@ const META_KEY = '_meta';   // 🆕 मॉडल-वार तालिका + 
 // ── सारे महीने (पुराने से नए क्रम में) ───────────────────────────────────────
 router.get('/', async (req, res) => {
   try {
-    const rows = await Pnl.find({ key: { $ne: META_KEY } }).lean();
+    const rows = await withPurchases(await Pnl.find({ key: { $ne: META_KEY } }).lean());
     rows.sort((a, b) => (a.y - b.y) || ((MONTH_ORDER[a.m] || 0) - (MONTH_ORDER[b.m] || 0)));
     res.json(rows);
   } catch (err) { res.status(500).json({ error: err.message }); }
@@ -96,7 +97,7 @@ router.post('/meta', async (req, res) => {
 // ── एक महीना बदलो (Dashboard के expense boxes से) ────────────────────────────
 router.put('/:key', async (req, res) => {
   try {
-    const doc = await Pnl.findOneAndUpdate({ key: req.params.key }, req.body, { new: true, upsert: true });
+    const doc = await Pnl.findOneAndUpdate({ key: req.params.key }, stripPurchases(req.body), { new: true, upsert: true });
     res.json(doc);
   } catch (err) { res.status(400).json({ error: err.message }); }
 });
