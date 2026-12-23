@@ -169,9 +169,10 @@ router.get('/', async (req, res) => {
     const type = ['vehicle', 'service'].includes(req.query.type) ? req.query.type : '';
     if (type) await ensureKeys();
     let q = Invoice.find(type ? { invoiceType: type } : {}).sort({ createdAt: -1 });
-    if (req.query.lite) q = q.select('invoiceNumber invoiceType customerName customerPhone vehicle regNo frameNo invoiceDate svcDate totals.totalAmount importedFrom createdAt');
+    // 🆕 हल्का रूप: parts की पंक्तियाँ नहीं, सिर्फ़ उनकी गिनती (n). पूरा bill खोलने / छापने पर /api/invoices/<id> से आता है
+    if (req.query.lite) q = q.select('invoiceNumber invoiceType customerId customerName customerPhone vehicle regNo vehicleDetails.regNo frameNo invoiceDate svcDate totals.totalAmount totalAmount grandTotal amount importedFrom importedAt isManualEntry source xl serviceType createdAt items.qty parts.qty');
     const list = await q.lean();                                            // lean = तेज़
-    if (req.query.lite) return res.json(list);
+    if (req.query.lite) return res.json(list.map(({ items, parts, vehicleDetails, ...i }) => ({ ...i, ...(!i.regNo && vehicleDetails?.regNo ? { regNo: vehicleDetails.regNo } : {}), n: items?.length || parts?.length || 0 })));
     res.json(list.map(i => ({ invoiceType: 'service', customerName: '', items: [], totals: {}, ...i })));
   } catch (err) { res.status(500).json({ error: err.message }); }
 });

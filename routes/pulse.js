@@ -15,27 +15,31 @@
 // ════════════════════════════════════════════════════════════════════════════
 const router   = require('express').Router();
 const mongoose = require('mongoose');
+const { keep } = require('../utils/reminderData');
 
 // किस collection की गिनती चाहिए
 const WATCH = [
   'servicedatas', 'invoices', 'parts', 'staffs', 'salarypayments',
   'attendances', 'oldbikes', 'visitors', 'reminders', 'pnlmonths',
   'messages', 'vpdocuments', 'pickupdrops', 'appointments',
-  'salaryentities', 'partconsumptions', 'rtorecords', 'customers', 'leaves', 'expenses', 'stockentries', 'servicerecords',      // 🆕 इनके बदलने पर भी Dashboard ताज़ा हो
+  'salaryentities', 'partconsumptions', 'rtorecords', 'customers', 'leaves', 'expenses', 'stockentries', 'servicerecords', 'followups', 'paymenttrackers', 'paymentreceipts', 'vehiclestocks', 'servicecustomers',      // 🆕 इनके बदलने पर भी Dashboard ताज़ा हो
 ];
 // किनका "आख़िरी बदलाव" देखना है. 🆕 stock बदला, वेतन दिया, check-out हुआ, RTO हुआ — इनमें गिनती
 // नहीं बदलती, इसलिए पहले Dashboard पुराना आँकड़ा ही दिखाता रहता था.
-const FRESH = ['servicedatas', 'invoices', 'reminders', 'visitors', 'parts', 'attendances', 'salarypayments', 'salaryentities', 'rtorecords', 'pnlmonths', 'leaves', 'expenses', 'stockentries'];
+const FRESH = ['servicedatas', 'invoices', 'reminders', 'visitors', 'parts', 'attendances', 'salarypayments', 'salaryentities', 'rtorecords', 'pnlmonths', 'leaves', 'expenses', 'stockentries', 'customers', 'followups', 'paymenttrackers', 'staffs', 'oldbikes', 'pickupdrops', 'appointments', 'vehiclestocks'];
 
-let cache = { at: 0, data: null };
-const CACHE_MS = 20000;   // 20 सेकंड — कई tab एक साथ पूछें तो DB पर बोझ न पड़े
+// 🆕 ⚡ अब जवाब याद रहता है और कुछ भी सेव होते ही हटता है (utils/reminderData.js keep). कुछ न बदला हो तो database को छूता ही नहीं.
+// 🆕 सिर्फ़ Dashboard नहीं: ग्राहक, Reminders, Invoice, Customer Hub और Data Manager भी पहले यही पूछते हैं (utils/pollControl.js changedInterval)
 
 router.get('/', async (req, res) => {
   try {
-    if (cache.data && Date.now() - cache.at < CACHE_MS) {
-      return res.json({ ...cache.data, cached: true });
-    }
+    res.json(await keep('pulse', look));
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
 
+async function look() {
     const db = mongoose.connection.db;
     const counts = {};
     await Promise.all(WATCH.map(async (name) => {
@@ -57,12 +61,7 @@ router.get('/', async (req, res) => {
     // एक छोटी सी "मुहर" — यह बदले तभी पूरा डेटा माँगें
     const stamp = Object.values(counts).join('.') + '|' + (latest ? new Date(latest).getTime() : 0);
 
-    const data = { ok: true, stamp, counts, latestChange: latest, at: new Date().toISOString() };
-    cache = { at: Date.now(), data };
-    res.json(data);
-  } catch (err) {
-    res.status(500).json({ error: err.message });
-  }
-});
+    return { ok: true, stamp, counts, latestChange: latest, at: new Date().toISOString() };
+}
 
 module.exports = router;

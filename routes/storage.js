@@ -10,6 +10,7 @@
 //   /api/storage/report          → हर collection का आकार + सबसे भारी fields
 //   /api/storage/inspect/<name>  → उस collection के सबसे भारी 5 documents
 //   /api/storage/empty           → खाली पड़े collections (जगह घेर रहे हैं)
+//   /api/storage/space           → 🆕 Reports → औज़ार → 💾 जगह (Atlas वाली ही गिनती: data + index)
 //
 // मिटाने वाले काम जान-बूझकर POST रखे हैं और confirm माँगते हैं, ताकि गलती से
 // browser में खुलकर कुछ मिट न जाए.
@@ -17,23 +18,8 @@
 const router   = require('express').Router();
 const mongoose = require('mongoose');
 
-// कौन सा collection किस app का — एक ही cluster में दो apps चल रहे हैं
-const VP_HONDA = new Set([
-  'invoices','messages','servicedatas','salarypayments','parts','documents','sales',
-  'appnotifications','vehicles','oldbikes','sessions','quotations','notificationlogs',
-  'followups','pushsubscriptions','jobcards','salaryentities','users','staffs',
-  'attendances','shopsettings','counters','customers','partconsumptions','paymentreceipts',
-  'paymenttrackers','staffincentives','staffpenalties','vpdocuments','reminders',
-  'visitors','pickupdrops','appointments','paymenttxns','servicecustomers',
-  'newcustomers','genericdatas','parttransactions','penalties','penaltytrackers',
-  'otpverifications','servicerecords','rtorecords','leaves','expenses','stockentries','reminderpushes','reminderruns',
-]);
-const FINANCE_ERP = new Set([
-  'applications','emischedules','loans','cibillogs','cibilreports','repossessions',
-  'branches','payments','emicollections','customerotps','verificationtokens',
-  'backups','bankstatements','collectiontrackers','completeapplications','drafts',
-  'financecompanies','auditlogs','investigations',
-]);
+// कौन सा collection किस app का — एक ही cluster में दो apps चल रहे हैं (सूची utils/dbSpace.js में)
+const { VP_HONDA, FINANCE_ERP, list } = require('../utils/dbSpace');
 
 const mb = b => (b / 1048576).toFixed(2) + ' MB';
 const kb = b => b >= 1048576 ? mb(b) : (b / 1024).toFixed(1) + ' kB';
@@ -62,6 +48,11 @@ function fieldSizes(doc, prefix = '', out = {}) {
   }
   return out;
 }
+
+// ── 0. 🆕 Reports पेज के लिए ─────────────────────────────────────────────────
+router.get('/space', async (_req, res) => {
+  try { res.json(await list()); } catch (err) { console.error('[space]', err.message); res.status(500).json({ error: 'जगह का हिसाब नहीं मिला — थोड़ी देर बाद दबाएँ।' }); }
+});
 
 // ── 1. पूरी रिपोर्ट ─────────────────────────────────────────────────────────
 router.get('/report', async (req, res) => {
