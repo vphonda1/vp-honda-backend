@@ -2,7 +2,8 @@ const mongoose = require('mongoose');
 
 const invoiceSchema = new mongoose.Schema({
   invoiceNumber: { type: String, index: true },
-  invoiceType: { type: String, default: 'service' },
+  invoiceType: { type: String, default: 'service' },   // 'vehicle' = गाड़ी · 'service' = पार्ट्स/सर्विस
+  invKey: { type: String, index: true },               // 🆕 type + नंबर = bill की असली पहचान (utils/billKey.js)
   customerName: { type: String, default: '' },
   customerPhone: { type: String, default: '' },
   customerId: { type: String, default: '' },

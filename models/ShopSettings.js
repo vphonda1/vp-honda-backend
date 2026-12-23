@@ -19,6 +19,10 @@ const shopSettingsSchema = new mongoose.Schema({
   // Penalty rules
   latePenalty:    { type: Number, default: 50 },             // per late day
   absentPenaltyDays:{ type: Number, default: 1 },            // days deducted per absent
+  // 🆕 🌴 छुट्टी के नियम (छुट्टी पेज → ⚙️)
+  leavePenalty:   { type: Number, default: 50 },             // बिना मंज़ूरी छुट्टी — वेतन के अलावा, हर दिन
+  leaveRulesStartDate: { type: String, default: '' },        // ख़ाली = 2027-01-01 (utils/salaryCalc.js)
+  leaveManagerId: { type: String, default: '' },             // पहली मंज़ूरी कौन दे; ख़ाली = सागर तोमर
 
   // ⭐ Attendance rules activation date — grace period for old months
   // ⚠️ FIX: यह field दो बार declare थी (एक default:'' और एक default:null).

@@ -3,6 +3,10 @@ const mongoose = require('mongoose');
 const partSchema = new mongoose.Schema({
   partName: { type: String, default: '' },
   partNumber: { type: String, default: '' },
+  partNo: { type: String },        // Parts पेज और Excel import यही नाम लिखते हैं
+  description: { type: String },
+  stockSetAt: { type: Date },      // 🆕 stock हाथ से कब भरा — इससे पुराने bill से stock नहीं कटता
+  stockAsOf: { type: Date },
   hsnCode: { type: String, default: '' },
   category: { type: String, default: '' },
   unitPrice: { type: Number, default: 0 },
