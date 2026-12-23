@@ -211,6 +211,7 @@ SEC.money = (B, P, me) => {
   const pay = B.brief?.payment, bills = all ? B.bills : cut(B.bills, P);
   const o = {
     in: { rc: r0(sum(rc, r => r.amount)), n: rc.length, tr: r0(sum(tr, e => e.amount)), modes: Object.entries(modes).map(([k, v]) => ({ k, v: r0(v) })).sort((a, b) => b.v - a.v), prev: P.prev ? r0(sum(cut(B.receipts, P.prev), r => r.amount)) : null },
+    months: perMonth(B.receipts, lastMonths(P.live ? Date.now() : P.from), r => r.amount),        // 🆕 रसीदें, महीने-वार (Dashboard का graph)
     due: { amt: r0(B.due.total), n: B.due.rows.length, def: B.due.defaulted, top: B.due.rows.slice(0, 8).map(r => ({ name: r.name, sub: r.sub, amt: r0(r._v), phone: r.phone || '' })) },
     soon: pay ? { today: pay.today, week: pay.week, overdue: pay.overdue } : null,
     last: [...rc].filter(r => r._d !== null).sort((a, b) => b._d - a._d).slice(0, 5).map(r => ({ name: r.customerName || '—', sub: modeOf(r.paymentMethod), d: iso(r._d), amt: r0(r.amount) })),
@@ -285,7 +286,7 @@ SEC.legal = (B, P, me) => {
   const bad = [...folders.values()].map(f => ({ ...f, miss: DOCS.filter(k => !f.has.has(k)) })).filter(f => f.miss.length), LB = { vp_tax_invoice: 'VP बिल', aadhar: 'आधार', pan: 'PAN', chassis_trace: 'Chassis Trace' };
   return {
     ...(me.can('insurance') ? { ins: i ? { today: i.today, week: i.week, month: i.month, overdue: i.overdue, top: i.top } : null } : {}),
-    ...(me.can('rto') ? { rto: { has: B.rto.has, n: r.length, penalty: r.filter(x => x.stage === 'penalty').length, last: r.filter(x => ['last', 'due'].includes(x.stage)).length, top: r.slice(0, 8).map(x => ({ name: x.name || '—', sub: [x.model, /^[A-Z]{2}\s*\d/i.test(x.regNo || '') ? x.regNo : ''].filter(Boolean).join(' · '), left: x.left ?? null, stage: x.stage, phone: phone10(x.phone) })) } } : {}),
+    ...(me.can('rto') ? { rto: { has: B.rto.has, n: r.length, penalty: r.filter(x => x.stage === 'penalty').length, last: r.filter(x => ['last', 'due'].includes(x.stage)).length, today: r.filter(x => x.stage === 'last').length, top: r.slice(0, 8).map(x => ({ name: x.name || '—', sub: [x.model, /^[A-Z]{2}\s*\d/i.test(x.regNo || '') ? x.regNo : ''].filter(Boolean).join(' · '), left: x.left ?? null, stage: x.stage, phone: phone10(x.phone) })) } } : {}),
     ...(me.can('docs') ? { docs: { folders: folders.size, files: B.docs.length, bad: bad.length, top: bad.slice(0, 6).map(f => ({ name: f.name, sub: `बाक़ी: ${f.miss.map(k => LB[k]).join(', ')}`, phone: f.phone })) } } : {}),
   };
 };
@@ -296,7 +297,7 @@ SEC.work = (B, P, me) => {
   for (const t of tasks) { const k = t.assignedToName || t.assignedTo, e = per.get(k) || { name: k, n: 0, late: 0 }; e.n++; if (late(t)) e.late++; per.set(k, e); }
   const own = B.tasks.filter(t => t.type !== 'feedback' && !tasks.includes(t)), mineL = all ? [...tasks, ...own] : [];
   return {
-    ...(all ? { tasks: { n: mineL.length, late: mineL.filter(late).length, per: [...per.values()].sort((a, b) => b.n - a.n), top: mineL.sort((a, b) => String(a.dueDate || '9').localeCompare(String(b.dueDate || '9'))).slice(0, 8).map(taskRow) },
+    ...(all ? { tasks: { n: mineL.length, late: mineL.filter(late).length, today: mineL.filter(t => String(t.dueDate || '').slice(0, 10) === T).length, week: mineL.filter(t => { const d = parseD(t.dueDate); return d !== null && d > parseD(T) && d <= parseD(T) + 7 * DAY; }).length, per: [...per.values()].sort((a, b) => b.n - a.n), top: mineL.sort((a, b) => String(a.dueDate || '9').localeCompare(String(b.dueDate || '9'))).slice(0, 8).map(taskRow) },
       say: B.tasks.filter(t => t.type === 'feedback').sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1)).slice(0, 5).map(t => ({ by: t.createdBy || t.title, t: String(t.notes || '').slice(0, 160), at: t.createdAt })) } : {}),
     pick: { n: B.pick.length, top: B.pick.slice(0, 6).map(p => ({ name: p.customerName || '—', sub: [p.type === 'drop' ? 'छोड़ना है' : 'लाना है', p.vehicleModel, p.vehicleRegNo].filter(Boolean).join(' · '), st: p.status, phone: phone10(p.customerPhone) })) },
     book: { n: B.book.length, today: B.book.filter(x => x.date === T).length, top: [...B.book].sort((a, b) => `${a.date}${a.time}`.localeCompare(`${b.date}${b.time}`)).slice(0, 6).map(x => ({ name: x.customerName || x.title || '—', sub: [x.type, x.time].filter(Boolean).join(' · '), d: x.date, phone: phone10(x.customerPhone) })) },
