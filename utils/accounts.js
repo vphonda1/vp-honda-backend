@@ -364,6 +364,20 @@ async function pushDevices(acc, title, body, url = '/') {
   const r = await Promise.allSettled(subs.map(s => webpush.sendNotification({ endpoint: s.endpoint, keys: s.keys }, payload, { TTL: 600, urgency: 'high', timeout: 10000 })));
   return r.filter(x => x.status === 'fulfilled').length;
 }
+/** 🆕 OTP के अलावा ज़रूरी सूचना का ईमेल (जैसे छुट्टी की मंज़ूरी). गया → true, न जा सका → false (कभी रुकता नहीं) */
+async function sendMail(to, name, subject, lines) {
+  const e = s => String(s ?? '').replace(/[<>&]/g, c => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;' }[c]));
+  if (!brevoKey() || !/^[^\s@]+@[^\s@]+\.[a-z]{2,}$/i.test(String(to || '').trim())) return false;
+  try {
+    await require('axios').post('https://api.brevo.com/v3/smtp/email', {
+      sender: { name: 'VP Honda', email: await mailFrom() }, to: [{ email: String(to).trim(), name: String(name || 'VP Honda') }], subject,
+      htmlContent: `<div style="font-family:Arial,sans-serif;font-size:15px;line-height:1.6"><p>नमस्ते ${e(name)},</p>${lines.map(l => `<p>${e(l)}</p>`).join('')}<p style="color:#666">VP Honda ऐप</p></div>`,
+    }, { headers: { 'api-key': brevoKey() }, timeout: 12000 });
+    return true;
+  } catch (x) { console.error('[mail]', x.response?.status || '', mailWhy(x)); return false; }
+}
+/** मालिक को सूचना किस ईमेल पर: "मेरा login" में लिखा, वरना भेजने वाला पता ही */
+async function ownerMail() { try { return (await owner()).email || (brevoKey() ? await mailFrom() : ''); } catch { return ''; } }
 async function sendEmail(to, name, code) {
   const { data } = await require('axios').post('https://api.brevo.com/v3/smtp/email', {
     sender: { name: 'VP Honda', email: await mailFrom() }, to: [{ email: to, name }],
@@ -520,5 +534,5 @@ if (mongoose.connection?.once) mongoose.connection.once('open', loadRevoked);
 module.exports = {
   Account, OWNER_UID, RULE, fail, sha, ph10, envPw, sidOf, hashPw, checkPw, weakPw, badUsername, normId, freeName, latin,
   owner, ownerReady, envChanged, staffAccounts, lookup, byStaffId, byUid, verify, setPassword, usernameTaken, isTrusted, trust, uaName, sessionOf,
-  staffOtp, needKnownPhone, otpFresh, maskMail, captcha, captchaOk, senders, mailState, pendingOtps, startOtp, resendOtp, useOtp, useTicket, deliver, newCode, loadRevoked,
+  staffOtp, needKnownPhone, otpFresh, maskMail, captcha, captchaOk, senders, mailState, sendMail, ownerMail, pendingOtps, startOtp, resendOtp, useOtp, useTicket, deliver, newCode, loadRevoked,
 };
