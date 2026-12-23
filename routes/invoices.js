@@ -6,7 +6,7 @@ const fs      = require('fs');
 const Invoice = require('../models/Invoice');
 const InvoiceTrash = require('../models/InvoiceTrash');
 const K = require('../utils/billKey');        // 🆕 bill की पहचान = type + नंबर
-const { serial, applyInvoice, revertBills, countMissing } = require('../utils/partStock');
+const { serial, applyInvoice, revertBills, countMissing, loadParts } = require('../utils/partStock');
 
 // ════════════════════════════════════════════════════════════
 // LocalCMapReader — reads .bcmap files from pdfjs-dist package
@@ -85,19 +85,27 @@ const extractTextFromPDF = async (pdfBuffer, filename) => {
   }
 
   // ── Method 2: pdf-parse ───────────────────────────────────────────────────
+  // ⚠️ package.json में pdf-parse v2 है, जिसे बुलाने का तरीका बदल चुका है (class PDFParse). यहाँ v1 वाला
+  //    तरीका लिखा था, इसलिए यह हर बार फेल होता था. अब दोनों चलते हैं.
   try {
-    const PDFParser = require('pdf-parse');
-    const data = await PDFParser(pdfBuffer);
-    if (data.text && data.text.trim().length > 50 && !isGarbled(data.text)) {
-      console.log(`✅ pdf-parse: ${data.text.length} chars from ${filename}`);
-      return { text: data.text };
+    const lib = require('pdf-parse');
+    let got = '';
+    if (typeof lib === 'function') got = (await lib(pdfBuffer)).text;
+    else {
+      const parser = new lib.PDFParse({ data: new Uint8Array(pdfBuffer) });
+      try { got = (await parser.getText()).text; } finally { await parser.destroy?.(); }
+    }
+    if (got && got.trim().length > 50 && !isGarbled(got)) {
+      console.log(`✅ pdf-parse: ${got.length} chars from ${filename}`);
+      return { text: got };
     }
     console.log(`⚠️ pdf-parse returned garbled/short text, trying OCR...`);
   } catch (e2) {
     console.warn('⚠️ pdf-parse failed:', e2.message);
   }
 
-  // ── Method 3: OCR via ocr.space ──────────────────────────────────────────
+  // ── Method 3: OCR via ocr.space (सिर्फ़ scan/फ़ोटो वाली PDF यहाँ तक आती है) ──────────
+  let why = '';
   try {
     const axios    = require('axios');
     const FormData = require('form-data');
@@ -111,21 +119,26 @@ const extractTextFromPDF = async (pdfBuffer, filename) => {
 
     const res = await axios.post('https://api.ocr.space/parse/image', form, {
       headers: form.getHeaders(),
-      timeout: 120000,
+      timeout: 60000,
     });
 
-    if (!res.data.IsErroredOnProcessing) {
-      const ocrText = res.data.ParsedResults.map(r => r.ParsedText).join('\n');
+    if (res.data && !res.data.IsErroredOnProcessing) {
+      const ocrText = (res.data.ParsedResults || []).map(r => r.ParsedText).join('\n');
       if (ocrText && ocrText.trim().length > 50) {
         console.log(`✅ OCR: ${ocrText.length} chars from ${filename}`);
-        return { text: ocrText };
+        return { text: ocrText, ocr: true };
       }
-    }
+    } else why = String(typeof res.data === 'string' ? res.data : [].concat(res.data?.ErrorMessage || '').join(' '));
   } catch (e3) {
+    why = String(typeof e3.response?.data === 'string' ? e3.response.data : e3.message);
     console.warn('⚠️ OCR failed:', e3.message);
   }
 
-  throw new Error('PDF se text extract nahi hua (all 3 methods failed)');
+  // असली वजह बताओ ("all 3 methods failed" से कुछ पता नहीं चलता था)
+  const limit = /limit|quota|maximum|\b(403|429)\b/i.test(why);
+  const err = new Error(limit ? 'scan/फ़ोटो वाली PDF है, और इन्हें पढ़ने (OCR) की आज की मुफ़्त सीमा ख़त्म हो गई — कल दोबारा चुनें' : 'scan/फ़ोटो वाली PDF है, साफ़ नहीं पढ़ी गई — Excel से दोबारा PDF बनाकर चुनें');
+  err.code = limit ? 'ocr-limit' : 'scan';
+  throw err;
 };
 
 // ════════════════════════════════════════════════════════════
@@ -322,59 +335,100 @@ router.post('/duplicates/undo', async (req, res) => {
 //   conflict = नंबर वही, bill किसी और का — बचाया नहीं, बताया
 // parts का stock भी यहीं, एक ही बार.
 // ════════════════════════════════════════════════════════════
+// एक साथ कई bill आएँ तो यही सूचियाँ हर bill के लिए दोबारा न मँगानी पड़ें
+const importCtx = () => {
+  const once = (fn) => { let p; return () => (p = p || fn()); }, gone = new Set();
+  const keep = (fn) => { const get = once(fn); return async () => (await get()).filter(i => !gone.has(String(i._id))); };
+  let parts = once(loadParts);
+  return {
+    used: (id) => gone.add(String(id)),
+    maps: () => parts(),
+    freshParts: () => { parts = once(loadParts); },            // stock कहीं और से बदला → parts दोबारा पढ़ो
+    junk: keep(() => Invoice.find({ importedFrom: { $nin: ['', null] }, invoiceNumber: /^\d{6}$/ }).lean()),
+    forms: keep(() => Invoice.find({ source: 'service-form', invKey: /^service:APP / }).lean()),
+    oldPdf: keep(() => Invoice.find({ parserV: { $exists: true, $lt: 3 }, editedAt: { $exists: false } }).select('invoiceNumber invoiceType importedFrom invoiceDate importedAt parserV dateGuessed totals frameNo customerName customerPhone items.partNo').lean()),
+  };
+};
+const sig = (i) => JSON.stringify([i.invKey, i.customerName, i.customerPhone, i.regNo, i.frameNo, i.engineNo, i.vehicle, K.ymd(i.invoiceDate), i.serviceNumber, i.serviceKm, K.amountOf(i), K.itemsOf(i).map(x => [x.partNo, x.description, Number(x.quantity ?? x.qty) || 0])].map(v => v || ''));
+const importOne = async (raw, ctx) => {
+  const b = { ...(raw || {}) };
+  for (const f of ['_id', '__v', 'createdAt', 'updatedAt', 'editedAt', 'rawText', 'customerId']) delete b[f];
+  b.invoiceType = K.typeOf(b);
+  b.invoiceNumber = String(b.invoiceNumber || '').replace(/\s+/g, ' ').trim();
+  b.invKey = K.invKeyOf(b);
+  if (!b.invKey || K.isJunkNo(b)) return { code: 400, error: 'invoice नंबर नहीं मिला' };
+  await ensureKeys();
+
+  let ex = await Invoice.findOne({ invKey: b.invKey }).lean();
+  if (ex && K.isDifferentBill(ex, b)) return { status: 'conflict', type: b.invoiceType, number: b.invoiceNumber, existing: brief(ex), incoming: brief(b) };
+  if (!ex) {
+    // यही PDF पहले random नंबर से आ चुकी है? → नया bill मत बनाओ, उसी को ठीक करो
+    const cand = (await ctx.junk()).filter(i => K.isJunkNo(i) && K.isSamePdf(i, b));
+    ex = cand.sort((x, y) => score(y) - score(x))[0] || null;
+    // 🆕 यही PDF पहले OCR से पढ़ी गई थी और उसका नंबर ग़लत पढ़ा गया? → उसी bill को सही नंबर दो, दूसरा मत बनाओ
+    if (!ex) ex = (await ctx.oldPdf()).find(i => K.typeOf(i) === b.invoiceType && Number(i.parserV) < Number(b.parserV || 0) && K.fileKey(i.importedFrom) === K.fileKey(b.importedFrom) && !K.isPlainFile(b.importedFrom)
+      && K.sureDate(i) && K.sureDate(i) === K.sureDate(b) && (!K.amountOf(i) || Math.abs(K.amountOf(i) - K.amountOf(b)) <= 2)) || null;
+    // एक गाड़ी एक ही बार बिकती है — वही chassis किसी और नंबर के bill पर है तो दूसरा bill मत बनाओ
+    if (!ex && b.invoiceType === 'vehicle' && b.frameNo) {
+      const same = await Invoice.findOne({ invKey: /^vehicle:/, frameNo: b.frameNo }).lean();
+      if (same) return { status: 'conflict', why: 'chassis', type: b.invoiceType, number: b.invoiceNumber, existing: brief(same), incoming: brief(b) };
+    }
+  }
+
+  // 🆕 यही सर्विस पहले "🔧 सर्विस फ़ॉर्म" से दर्ज हो चुकी (APP-…)? → उसी bill को असली PDF वाला बनाओ, दूसरा मत जोड़ो
+  if (!ex && b.invoiceType === 'service') {
+    const day = K.ymd(b.invoiceDate), reg = String(b.regNo || '').toUpperCase().replace(/[\s-]/g, ''), ph = K.phoneOf(b);
+    const near = day && (reg || ph) ? (await ctx.forms()).filter(i => Math.abs(Date.parse(K.ymd(i.invoiceDate)) - Date.parse(day)) <= 3 * 864e5
+      && ((reg && String(i.regNo || '').toUpperCase().replace(/[\s-]/g, '') === reg) || (ph && K.phoneOf(i) === ph && (!reg || !i.regNo)))) : [];
+    if (near.length === 1) {
+      const f = near[0], keep = { serviceNumber: b.serviceNumber || f.serviceNumber || null, serviceKm: b.serviceKm || f.serviceKm || 0, regNo: b.regNo || f.regNo, customerId: f.customerId || '' };
+      ctx.used(f._id);
+      const d = await Invoice.findByIdAndUpdate(f._id, { $set: { ...b, ...keep, parts: [], source: 'pdf', formNo: f.invoiceNumber } }, { new: true }), o = d.toObject ? d.toObject() : d;
+      return { status: 'updated', id: String(o._id), type: 'service', number: o.invoiceNumber, was: f.invoiceNumber, stock: await applyInvoice(o, { force: true, maps: await ctx.maps() }) };
+    }
+  }
+
+  let status, doc;
+  const was = ex ? sig(ex) : '';
+  if (!ex) { doc = await Invoice.create(b); status = 'added'; }
+  else if (!K.isPdf(ex) || ex.editedAt || ex.grandTotal !== undefined) { doc = ex; status = 'exists'; }                 // app में बना / हाथ से सुधारा — मत छुओ
+  else if (!K.isJunkNo(ex) && Number(ex.parserV || 0) >= Number(b.parserV || 0)) { doc = ex; status = 'exists'; }
+  else {
+    ctx.used(ex._id);
+    doc = await Invoice.findByIdAndUpdate(ex._id, { $set: { ...b, parts: [], importError: '' } }, { new: true });
+    status = 'updated';
+  }
+  const o = doc.toObject ? doc.toObject() : doc;
+  // stock: सिर्फ़ पार्ट्स bill. जॉब कार्ड वाला bill अपना stock ख़ुद काट चुका है.
+  let stock = null;
+  if (K.typeOf(o) === 'service' && K.isPdf(o)) stock = await applyInvoice(o, { maps: await ctx.maps() });
+  else if (K.typeOf(o) === 'vehicle' && status === 'updated') { await revertBills([o._id]); ctx.freshParts(); }
+  // नए parser से दोबारा पढ़ा पर कुछ बदला नहीं → "ठीक हुआ" मत गिनो
+  if (status === 'updated' && !stock?.changed && sig(o) === was) status = 'exists';
+  return { status, id: String(o._id), type: K.typeOf(o), number: o.invoiceNumber, was: status === 'updated' ? brief(ex).number : '', stock };
+};
+
 router.post('/import', async (req, res) => {
   try {
-    const out = await serial(async () => {
-      const b = { ...(req.body.invoice || {}) };
-      for (const f of ['_id', '__v', 'createdAt', 'updatedAt', 'editedAt', 'rawText', 'customerId']) delete b[f];
-      b.invoiceType = K.typeOf(b);
-      b.invoiceNumber = String(b.invoiceNumber || '').replace(/\s+/g, ' ').trim();
-      b.invKey = K.invKeyOf(b);
-      if (!b.invKey || K.isJunkNo(b)) return { code: 400, error: 'invoice नंबर नहीं मिला' };
-      await ensureKeys();
-
-      let ex = await Invoice.findOne({ invKey: b.invKey }).lean();
-      if (ex && K.isDifferentBill(ex, b)) return { status: 'conflict', type: b.invoiceType, number: b.invoiceNumber, existing: brief(ex), incoming: brief(b) };
-      if (!ex) {
-        // यही PDF पहले random नंबर से आ चुकी है? → नया bill मत बनाओ, उसी को ठीक करो
-        const cand = (await Invoice.find({ importedFrom: { $nin: ['', null] }, invoiceNumber: /^\d{6}$/ }).lean()).filter(i => K.isJunkNo(i) && K.isSamePdf(i, b));
-        ex = cand.sort((x, y) => score(y) - score(x))[0] || null;
-        // एक गाड़ी एक ही बार बिकती है — वही chassis किसी और नंबर के bill पर है तो दूसरा bill मत बनाओ
-        if (!ex && b.invoiceType === 'vehicle' && b.frameNo) {
-          const same = await Invoice.findOne({ invKey: /^vehicle:/, frameNo: b.frameNo }).lean();
-          if (same) return { status: 'conflict', why: 'chassis', type: b.invoiceType, number: b.invoiceNumber, existing: brief(same), incoming: brief(b) };
-        }
-      }
-
-      // 🆕 यही सर्विस पहले "🔧 सर्विस फ़ॉर्म" से दर्ज हो चुकी (APP-…)? → उसी bill को असली PDF वाला बनाओ, दूसरा मत जोड़ो
-      if (!ex && b.invoiceType === 'service') {
-        const day = K.ymd(b.invoiceDate), reg = String(b.regNo || '').toUpperCase().replace(/[\s-]/g, ''), ph = K.phoneOf(b);
-        const near = day && (reg || ph) ? (await Invoice.find({ source: 'service-form', invKey: /^service:APP / }).lean()).filter(i => Math.abs(Date.parse(K.ymd(i.invoiceDate)) - Date.parse(day)) <= 3 * 864e5
-          && ((reg && String(i.regNo || '').toUpperCase().replace(/[\s-]/g, '') === reg) || (ph && K.phoneOf(i) === ph && (!reg || !i.regNo)))) : [];
-        if (near.length === 1) {
-          const f = near[0], keep = { serviceNumber: b.serviceNumber || f.serviceNumber || null, serviceKm: b.serviceKm || f.serviceKm || 0, regNo: b.regNo || f.regNo, customerId: f.customerId || '' };
-          const d = await Invoice.findByIdAndUpdate(f._id, { $set: { ...b, ...keep, parts: [], source: 'pdf', formNo: f.invoiceNumber } }, { new: true }), o = d.toObject ? d.toObject() : d;
-          return { status: 'updated', id: String(o._id), type: 'service', number: o.invoiceNumber, was: f.invoiceNumber, stock: await applyInvoice(o, { force: true }) };
-        }
-      }
-
-      let status, doc;
-      if (!ex) { doc = await Invoice.create(b); status = 'added'; }
-      else if (!K.isPdf(ex) || ex.editedAt || ex.grandTotal !== undefined) { doc = ex; status = 'exists'; }                 // app में बना / हाथ से सुधारा — मत छुओ
-      else if (!K.isJunkNo(ex) && Number(ex.parserV || 0) >= Number(b.parserV || 0)) { doc = ex; status = 'exists'; }
-      else {
-        doc = await Invoice.findByIdAndUpdate(ex._id, { $set: { ...b, parts: [], importError: '' } }, { new: true });
-        status = 'updated';
-      }
-      const o = doc.toObject ? doc.toObject() : doc;
-      // stock: सिर्फ़ पार्ट्स bill. जॉब कार्ड वाला bill अपना stock ख़ुद काट चुका है.
-      let stock = null;
-      if (K.typeOf(o) === 'service' && K.isPdf(o)) stock = await applyInvoice(o);
-      else if (K.typeOf(o) === 'vehicle' && status === 'updated') await revertBills([o._id]);
-      return { status, id: String(o._id), type: K.typeOf(o), number: o.invoiceNumber, was: status === 'updated' ? brief(ex).number : '', stock };
-    });
+    const out = await serial(() => importOne(req.body.invoice, importCtx()));
     if (out.code) return res.status(out.code).json({ error: out.error });
     res.status(out.status === 'added' ? 201 : 200).json(out);
+  } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
+// 🆕 25-25 bill एक साथ — हर bill पर अलग request नहीं (सैकड़ों PDF मिनटों में).  { invoices: [] } → { results: [] } उसी क्रम में
+router.post('/import-batch', async (req, res) => {
+  try {
+    const list = Array.isArray(req.body.invoices) ? req.body.invoices.slice(0, 50) : [];
+    const results = await serial(async () => {
+      const ctx = importCtx(), out = [];
+      for (const inv of list) {
+        try { out.push(await importOne(inv, ctx)); }
+        catch (e) { out.push({ code: 500, error: e.message }); }          // एक bill की गड़बड़ से बाक़ी न रुकें
+      }
+      return out;
+    });
+    res.json({ results });
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
@@ -497,12 +551,12 @@ router.post('/parse-pdf', upload.single('pdf'), async (req, res) => {
     if (!req.file) return res.status(400).json({ error: 'No PDF uploaded' });
     console.log(`\n📄 ${req.file.originalname} (${req.file.size} bytes)`);
 
-    const { text, cells } = await extractTextFromPDF(req.file.buffer, req.file.originalname);
-    res.json({ success: true, text, cells, filename: req.file.originalname });
+    const { text, cells, ocr } = await extractTextFromPDF(req.file.buffer, req.file.originalname);
+    res.json({ success: true, text, cells, ocr: !!ocr, filename: req.file.originalname });
 
   } catch (err) {
     console.error('❌ parse-pdf:', err.message);
-    res.status(500).json({ error: err.message });
+    res.status(err.code ? 422 : 500).json({ error: err.message, code: err.code || '' });
   }
 });
 
