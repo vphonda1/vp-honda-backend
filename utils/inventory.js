@@ -29,10 +29,23 @@ const nameOf = p => p.description || p.partName || '';
 const keyOf  = (code, name) => partKey(code) || partKey(name);
 const partK  = p => keyOf(codeOf(p), nameOf(p));
 
+// 🏪 किससे आया / Excel की किस sheet में है. (Parts → HONDA, RAJ → RAJ, Akash → AKASH, AcS_SUR → SURANA, AcS SAHU → SAHU)
+const SHEETS = { parts: [['Parts', 'HONDA'], ['RAJ', 'RAJ'], ['Akash', 'AKASH']], acc: [['AcS_SUR', 'SURANA'], ['AcS SAHU', 'SAHU']] };
+const kindOf = x => (x.kind === 'acc' ? 'acc' : 'parts');
+const supOf  = x => String(x.supplier || '').trim().toUpperCase() || (x.source === 'excel' ? SHEETS[kindOf(x)][0][1] : 'नाम नहीं लिखा');
+/** यह ख़रीद Excel की किस sheet की है (ऐप से डाली हो तो किसमें लिखनी है) */
+const sheetOf = x => x.sheet || (SHEETS[kindOf(x)].find(([, s]) => new RegExp(`^${s}\\b`).test(supOf(x))) || SHEETS[kindOf(x)][0])[0];
+/** supplier-वार जोड़: [{ name, kind, sheet, n, q, amt, last }], सबसे बड़ी रक़म पहले */
+const bySupplier = ins => {
+  const m = new Map();
+  for (const x of ins) { const name = supOf(x), k = `${kindOf(x)}|${name}`, e = m.get(k) || { name, kind: kindOf(x), sheet: sheetOf(x), n: 0, q: 0, amt: 0, last: '' }; e.n++; e.q += Number(x.qty) || 0; e.amt += Number(x.total) || 0; if (x.date > e.last) e.last = x.date; m.set(k, e); }
+  return [...m.values()].sort((a, b) => b.amt - a.amt);
+};
+
 /** सारा आना-जाना एक बार में. लौटाता है: part की पहचान → { in, out, … } */
 async function flows() {
   const [ins, outs] = await Promise.all([
-    StockEntry.find({ dir: 'in', ...LIVE }).select('kind date code name hsn qty total mrp unitPrice discPct gstRate taxable supplier source partId uom createdAt').lean(),
+    StockEntry.find({ dir: 'in', ...LIVE }).select('kind date code name hsn qty total mrp unitPrice discPct gstRate taxable supplier sheet source partId uom createdAt').lean(),
     PartConsumption.find({ reverted: { $ne: true } }).select('partId partNumber partName quantity totalValue unitPrice consumedAt invoiceId invoiceNumber customerName regNo work consumedBy deducted stockBefore stockAfter countOnly').lean(),
   ]);
   return { ins, outs: outs.map(o => (o.work || isWork(o.partNumber, o.partName) ? { ...o, work: true } : o)) };
@@ -206,4 +219,4 @@ const GUESS = [
 const guess = (name, parts) => { const g = GUESS.find(([re]) => re.test(name)); return g ? parts.find(p => partKey(codeOf(p)) === partKey(g[1])) || null : null; };
 const isAcc = (p, e) => p.category === 'Accessory' || (!!e?.moves?.length && e.moves.some(m => m.q > 0 && m.x.kind === 'acc'));
 
-module.exports = { guess, isAcc, inOrder, states, replay, dayOf, flows, indexParts, sums, twins, never, rank, mergeParts, settle, syncPrices, codeOf, nameOf, keyOf, partK, r2, rowDeducted };
+module.exports = { SHEETS, supOf, sheetOf, bySupplier, guess, isAcc, inOrder, states, replay, dayOf, flows, indexParts, sums, twins, never, rank, mergeParts, settle, syncPrices, codeOf, nameOf, keyOf, partK, r2, rowDeducted };

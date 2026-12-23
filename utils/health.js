@@ -55,6 +55,13 @@ async function report() {
       else if (n > max) add('data', 2, `old:${l}`, '📥', `${n} दिन से कोई ${w} दर्ज नहीं`, `आख़िरी ${C.fmtD(C.parseD(d))} की है। सच में नहीं हुई तो ठीक है, नहीं तो Dashboard अधूरा है।`, [`${form}, या नई Excel import करें।`], imp);
       else ok('data', `${w}: आख़िरी ${n === 0 ? 'आज' : n === 1 ? 'कल' : `${n} दिन पहले`}`);
     }
+    // 🆕 ख़रीद की पाँचों sheet (Parts, RAJ, Akash, AcS_SUR, AcS SAHU) में से कोई छूटी तो नहीं
+    const xs = new Map(); for (const x of B.flow.ins) if (x.source === 'excel') { const k = V.sheetOf(x), e = xs.get(k) || { n: 0, amt: 0, last: '' }; e.n++; e.amt += Number(x.total) || 0; if (x.date > e.last) e.last = x.date; xs.set(k, e); }
+    if (xs.size) {
+      const no = [...V.SHEETS.parts, ...V.SHEETS.acc].map(s => s[0]).filter(s => !xs.has(s)), say = [...xs].map(([k, e]) => `${k} ${e.n}`).join(', ');
+      if (no.length) add('data', no.includes('Parts') || no.includes('RAJ') ? 1 : 2, 'sheets', '🧾', `Excel की ${no.join(', ')} sheet का माल ऐप में नहीं आया`, `उसके parts stock और "आया" में नहीं जुड़े, इसलिए गिनती कम दिखेगी। अभी आई हुई: ${say}।`, ['इंपोर्ट केंद्र में नई Veh Details Excel चुनें।', '"🔩 Parts ख़रीद" और "🎁 Accessories ख़रीद" पर टिक रहने दें और import करें।', 'फिर भी यही दिखे तो देखें कि Excel में sheet का नाम ठीक यही है।'], imp);
+      else ok('data', `ख़रीद की पाँचों sheet आ चुकी हैं: ${say} पंक्तियाँ`);
+    }
     const [y, m] = T.split('-').map(Number), prevM = m === 1 ? `${y - 1}-12` : `${y}-${String(m - 1).padStart(2, '0')}`, xl = B.pnl.filter(r => r.source !== 'app').map(r => `${r.y}-${String(['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'].indexOf(r.m) + 1).padStart(2, '0')}`);
     if (!xl.length) add('data', 2, 'pnl', '💹', 'मुनाफ़े का हिसाब (P&L) अभी नहीं आया', 'यह Excel की Summary sheet से आता है।', ['इंपोर्ट केंद्र में Excel चुनकर "📊 Profit & Loss" import करें।'], imp);
     else if (!xl.includes(prevM) && +T.slice(8) >= 5) add('data', 2, 'pnl', '💹', `${hiMon(prevM)} का मुनाफ़ा अभी नहीं आया`, `आख़िरी महीना ${hiMon(xl.sort().at(-1))} है।`, ['Excel की Summary में नया महीना भरें।', 'इंपोर्ट केंद्र से वही Excel दोबारा import करें।'], imp);

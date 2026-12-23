@@ -183,6 +183,7 @@ SEC.parts = (B, P, me) => {
     total: goods.length, out: out.length, low: low.length, value: r0(sum(goods, p => stockOf(p) * n0(p.mrp || p.unitPrice))),
     used: { q: r2(sum(outs, x => x.quantity)), v: r0(sum(outs, x => x.totalValue)), prev: P.prev ? r2(sum(pOut, x => x.quantity)) : null },
     came: ['parts', 'acc'].map(k => ({ k, q: r2(sum(kindOf(k), x => x.qty)), ...(me.owner ? { v: r0(sum(kindOf(k), x => x.total)) } : {}) })),
+    from: V.bySupplier(ins).map(x => ({ k: x.kind, name: x.name, q: r2(x.q), d: x.last, ...(me.owner ? { v: r0(x.amt) } : {}) })),        // 🆕 HONDA / RAJ / AKASH …
     months: months.map((k, i) => ({ k, out: r2(mo[i].v), in: r2(mi[i].v) })),
     top: [...used.values()].sort((a, b) => b.q - a.q).slice(0, 8).map(x => ({ ...x, q: r2(x.q), v: r0(x.v) })),
     order: [...out, ...low].map(p => ({ name: name(p), no: code(p), left: stockOf(p), use: r2(use(p)) })).filter(p => p.use > 0).sort((a, b) => b.use - a.use).slice(0, 10),
@@ -234,8 +235,10 @@ SEC.profit = (B, P) => {
   if (!rows.length) return { none: true, went: went(B, P) };
   const inP = rows.filter(x => P.from === null || C.inRange(parseD(`${x.k}-01`), P) || (P.to - P.from <= 8 * DAY && x.k === mk(P.from))), hit = inP.length > 0, cur = hit ? inP : [rows.at(-1)];
   const T = f => r0(sum(cur, f)), first = cur[0].o, len = cur.length, before = rows.filter(x => x.o >= first - len && x.o < first);
+  // 🆕 "Parts ख़रीद" के अंदर किसका कितना (उन्हीं महीनों की Parts, RAJ और Akash sheet)
+  const inCur = new Set(cur.map(x => x.k)), buy = V.bySupplier(B.flow.ins.filter(x => x.kind !== 'acc' && inCur.has(String(x.date).slice(0, 7)))).map(x => ({ name: x.name, v: r0(x.amt) })).filter(x => x.v > 0);
   return {
-    hit, months: rows.slice(-12).map(x => ({ k: x.k, v: r0(x.pft), inc: r0(x.inc), exp: r0(x.exp) })), label: cur.length === 1 ? cur[0].k : `${cur[0].k}|${cur.at(-1).k}`, count: cur.length,
+    buy, hit, months: rows.slice(-12).map(x => ({ k: x.k, v: r0(x.pft), inc: r0(x.inc), exp: r0(x.exp) })), label: cur.length === 1 ? cur[0].k : `${cur[0].k}|${cur.at(-1).k}`, count: cur.length,
     pft: T(x => x.pft), inc: T(x => x.inc), exp: T(x => x.exp), veh: T(x => x.veh), prev: before.length === len && P.from !== null ? r0(sum(before, x => x.pft)) : null,
     income: [['गाड़ी का मुनाफ़ा (Access)', 'access'], ['RTO', 'rto'], ['बीमा', 'ins'], ['सर्विस', 'service'], ['EW', 'ew']].map(([l, k]) => ({ l, v: T(x => x.r[k]) })).filter(x => x.v),
     spend: [['किराया + वेतन', 'rent'], ['Parts ख़रीद', 'parts'], ['Accessory ख़रीद', 'accesory'], ['Gift', 'gift'], ['अन्य ख़र्च', 'other']].map(([l, k]) => ({ l, v: Math.abs(T(x => x.r[k])) })).filter(x => x.v),
