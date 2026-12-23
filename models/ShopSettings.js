@@ -23,6 +23,10 @@ const shopSettingsSchema = new mongoose.Schema({
   leavePenalty:   { type: Number, default: 50 },             // बिना मंज़ूरी छुट्टी — वेतन के अलावा, हर दिन
   leaveRulesStartDate: { type: String, default: '' },        // ख़ाली = 2027-01-01 (utils/salaryCalc.js)
   stamp:          { type: String, default: undefined },      // 🔏 सिर्फ़ key:'stamp' वाले record में — गाड़ी bill की मुहर (routes/invoices.js)
+  salesTarget:    { type: Number, default: 0 },              // 🎯 महीने में कितनी गाड़ियाँ (Dashboard)
+  salesTargetAmt: { type: Number, default: 0 },              // 🎯 और कितनी रक़म की बिक्री
+  service:        { type: mongoose.Schema.Types.Mixed, default: undefined },   // 🔧 { firstDays, firstKm, gapDays, gapKm } — ख़ाली = utils/serviceBook.js वाले
+  popup:          { type: mongoose.Schema.Types.Mixed, default: undefined },   // 👋 { roles: { sales: ['month', …] }, notice, noticeTill } — utils/popup.js
   leaveManagerId: { type: String, default: '' },             // पहली मंज़ूरी कौन दे; ख़ाली = सागर तोमर
 
   // ⭐ Attendance rules activation date — grace period for old months

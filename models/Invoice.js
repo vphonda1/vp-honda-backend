@@ -11,7 +11,8 @@ const invoiceSchema = new mongoose.Schema({
   regNo: { type: String, default: '', index: true },
   frameNo: { type: String, default: '' },
   engineNo: { type: String, default: '' },
-  invoiceDate: { type: String, default: '' },
+  invoiceDate: { type: String, default: '' },          // bill पर छपी तारीख़
+  svcDate:     { type: String, default: '' },          // 🆕 गिनती की तारीख़ — सर्विस असल में जिस दिन हुई (छपी तारीख़ से अलग हो तभी). utils/billDates.js
   paymentMode: { type: String, default: 'CASH' },
   serviceKm: { type: Number, default: 0 },
   serviceType: { type: String, default: '' },
