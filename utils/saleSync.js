@@ -31,7 +31,7 @@ const FIELDS = [...TEXT, ...NUM];
 /** दुकान का अपना ख़र्च/मुनाफ़ा वाला हिस्सा — स्टाफ़ को नहीं */
 const OWNER_ONLY = ['swAccsr', 'helmet', 'fincrPay', 'loseBaki', 'ew'];
 /** ग्राहक सूची (GET /api/customers) में नहीं भेजते — सूची हल्की रहे; पूरा ब्योरा फ़ॉर्म में */
-const LIST_HIDE = ['downPay', 'oldVehAmt', 'disburse', ...OWNER_ONLY, 'gift', 'mfgDate', 'insDate', 'dueAmount', 'dueDate', 'appFields', 'formId', 'stockId', 'filledBy', 'excelAt'];
+const LIST_HIDE = ['downPay', 'oldVehAmt', 'disburse', ...OWNER_ONLY, 'gift', 'mfgDate', 'insDate', 'dueAmount', 'dueDate', 'appFields', 'formId', 'stockId', 'filledBy', 'excelAt', 'acc'];
 
 const val = (f, v) => (NUM.includes(f) ? (Number(v) || 0) : String(v ?? '').trim());
 const blank = (f, v) => (NUM.includes(f) ? !(Number(v) || 0) : !String(v ?? '').trim());
@@ -281,6 +281,8 @@ async function unlinkSale(id) {
   for (const p of none) await dueChanged(p, true);
   if (empty.length) await PaymentTracker.deleteMany({ _id: { $in: empty } });
   await Rto.deleteMany({ customerId: ref, source: 'form' });
+  const { serial, revertBills } = require('./partStock');
+  await serial(() => revertBills([`SALE-${ref}`]));                       // 🎁 साथ दी एक्सेसरीज stock में वापस
   if (M) {
     const l = (await M.find({ customerId: ref }).lean()).filter(s => String(s.regNo).startsWith('TEMP-') && !s.firstServiceDate && !(s.services || []).length);
     if (l.length) await M.deleteMany({ _id: { $in: l.map(s => s._id) } });

@@ -191,4 +191,4 @@ const countMissing = async (invoices) => {
   return todo.length;
 };
 
-module.exports = { serial, partKey, stockOf, saneQty, linesOf, applyBill, applyInvoice, revertBills, countMissing, loadParts };
+module.exports = { findPart, saveStock, serial, partKey, stockOf, saneQty, linesOf, applyBill, applyInvoice, revertBills, countMissing, loadParts };
