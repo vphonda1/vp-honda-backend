@@ -31,7 +31,7 @@ const back = n => new Date(Date.now() + 330 * 60000 - n * 864e5).toISOString().s
 /** यह चाल कहाँ से आई */
 const srcIn  = x => (x.source === 'excel' ? 'excel-in' : x.kind === 'acc' ? 'form-acc' : 'form');
 const srcOut = x => (/^USE-/.test(x.invoiceId) ? 'use' : /^SALE-/.test(x.invoiceId) ? 'sale' : /PDF/i.test(x.consumedBy) ? 'pdf' : x.consumedBy === 'Excel' || x.consumedBy === 'गिनती मिलान' ? 'excel-out' : 'bill');
-const moveIn  = (x, owner) => ({ d: x.date, q: Number(x.qty) || 0, code: x.code, name: x.name, who: x.supplier || 'ख़रीद', src: srcIn(x), ...(owner ? { amt: x.total } : {}) });
+const moveIn  = (x, owner) => ({ d: x.date, q: Number(x.qty) || 0, code: x.code, name: x.name, who: V.supOf(x), src: srcIn(x), ...(owner ? { amt: x.total } : {}) });
 const moveOut = x => ({ d: V.dayOf(x.consumedAt), q: -(Number(x.quantity) || 0), code: x.partNumber, name: x.partName, who: x.customerName || x.invoiceNumber || '', reg: x.regNo || '', bill: /^(USE|SALE)-/.test(x.invoiceId) ? '' : x.invoiceNumber, billId: /^(USE|SALE)-/.test(x.invoiceId) ? '' : x.invoiceId, src: srcOut(x), amt: x.totalValue });
 
 router.get('/', wrap(async (req, res) => {
@@ -41,7 +41,7 @@ router.get('/', wrap(async (req, res) => {
     const e = S.get(String(p._id)) || { in: 0, out: 0, moves: [] }, last = e.moves.reduce((m, x) => (x.q < 0 && x.d > m ? x.d : m), ''), used90 = e.moves.reduce((s, x) => (x.q < 0 && x.d >= d90 ? s - x.q : s), 0);
     const work = isWork(V.codeOf(p), V.nameOf(p)), stock = stockOf(p), min = Number(p.minStock) || 0, day = used90 / 90;
     return { id: String(p._id), code: V.codeOf(p), name: V.nameOf(p), cat: p.category || 'Other', hsn: p.hsnCode || '', mrp: V.r2(p.mrp), price: V.r2(p.unitPrice), stock, min, est: !!p.est && !p.stockSetAt, counted: p.stockSetAt ? V.dayOf(p.stockSetAt) : '',
-      in: e.in, out: e.out, used90, last, lastIn: e.lastIn?.date || '', ...(owner && e.lastIn ? { cost: V.r2((Number(e.lastIn.total) || 0) / (Number(e.lastIn.qty) || 1)) } : {}), ...(work ? { work: true } : {}),
+      in: e.in, out: e.out, used90, last, lastIn: e.lastIn?.date || '', ...(e.lastIn ? { sup: V.supOf(e.lastIn), sups: [...new Set(e.moves.filter(m => m.q > 0).map(m => V.supOf(m.x)))] } : {}), ...(owner && e.lastIn ? { cost: V.r2((Number(e.lastIn.total) || 0) / (Number(e.lastIn.qty) || 1)) } : {}), ...(work ? { work: true } : {}),
       days: day > 0 ? Math.floor(stock / day) : null, ...(p.mergedFrom?.length ? { merged: p.mergedFrom.map(m => m.partNo || m.name) } : {}) };
   });
   // महीने-वार और "कहाँ से बदला"
@@ -68,7 +68,7 @@ router.get('/moves', wrap(async (req, res) => {
     const list = V.inOrder(e.moves).reverse().map(m => ({ m, ...(m.q > 0 ? moveIn(m.x, owner) : moveOut(m.x)) }));
     if (est) { const { after } = V.replay(e.moves); list.forEach(x => { x.bal = after.get(x.m); }); }
     else { let bal = stockOf(p); for (const x of list) { if (setDay && x.d < setDay) break; x.bal = bal; bal -= x.q; } }        // गिनती वाले दिन तक पीछे चलो
-    const b = e.lastIn, last = b ? { unit: b.unitPrice, disc: b.discPct || 0, gst: b.gstRate || 0, mrp: b.mrp || 0, supplier: b.supplier || '', date: b.date, uom: b.uom || 'Nos' } : null;
+    const b = e.lastIn, last = b ? { unit: b.unitPrice, disc: b.discPct || 0, gst: b.gstRate || 0, mrp: b.mrp || 0, supplier: b.supplier ? V.supOf(b) : '', date: b.date, uom: b.uom || 'Nos' } : null;
     return res.json({ last, acc: V.isAcc(p, e), mrp: Number(p.mrp) || 0, gst: Number(p.gstRate) || 18, hsn: p.hsnCode || '', aliases: p.aliases || [], part: { id: String(p._id), code: V.codeOf(p), name: V.nameOf(p), stock: stockOf(p), est, counted: setDay }, in: e.in, out: e.out, gap: est ? V.replay(e.moves).gap : 0, total: list.length, list: list.slice(0, 400).map(({ m, ...x }) => x) });
   }
   const q = String(req.query.q || '').trim().toUpperCase(), qk = partKey(q), dir = req.query.dir;
@@ -114,7 +114,6 @@ router.get('/vehicles', wrap(async (req, res) => {
 }));
 
 // ── 🔩 / 🎁 ख़रीद की पूरी sheet और उसका सारांश ────────────────────────────────────────
-const SHEET = { parts: 'Parts', acc: 'AcS_SUR' };
 router.get('/register', wrap(async (req, res) => {
   const owner = isOwner(req), kind = req.query.kind === 'acc' ? 'acc' : 'parts', now = today(), m0 = now.slice(0, 7);
   const [parts, F, buys] = await Promise.all([Part.find({}).lean(), V.flows(), StockEntry.find({ kind, dir: 'in', undone: { $ne: true } }).select('-__v -updatedAt -xKey').lean()]);
@@ -124,13 +123,13 @@ router.get('/register', wrap(async (req, res) => {
   for (const x of F.outs) { if (x.work) continue; const p = find(x.partId, x.partNumber, x.partName); if (!p || !ids.has(String(p._id))) continue; const e = at(V.dayOf(x.consumedAt).slice(0, 7)), v = Number(x.totalValue) || 0; e.out += Number(x.quantity) || 0; e.sell += v; sold.set(String(p._id), (sold.get(String(p._id)) || 0) + v); }
   const items = mine.map(p => { const e = S.get(String(p._id)) || { in: 0, out: 0, inAmt: 0, moves: [] };
     return { id: String(p._id), code: V.codeOf(p), name: V.nameOf(p), stock: stockOf(p), est: !!p.est && !p.stockSetAt, mrp: V.r2(p.mrp), in: e.in, out: e.out, used90: e.moves.reduce((s, m) => (m.q < 0 && m.d >= d90 ? s - m.q : s), 0), last: e.lastIn?.date || '', ...(owner ? { amt: Math.round(e.inAmt) } : {}), sell: Math.round(sold.get(String(p._id)) || 0) }; }).filter(x => x.in || x.out || x.stock);
-  const by = new Map(); for (const x of buys) { const k = x.supplier || (x.source === 'excel' ? (acc ? 'SURANA' : 'HONDA') : 'और'), e = by.get(k) || { name: k, n: 0, q: 0, amt: 0 }; e.n++; e.q += Number(x.qty) || 0; e.amt += Number(x.total) || 0; by.set(k, e); }
+  const by = V.bySupplier(buys);
   const cut = x => (owner ? x : { ...x, amt: undefined }), sum = (l, f) => l.reduce((s, x) => s + (Number(x[f]) || 0), 0), cur = mon.get(m0) || { in: 0, amt: 0, out: 0, sell: 0 };
-  const rows = buys.sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : new Date(b.createdAt || 0) - new Date(a.createdAt || 0))).map(x => { const p = find(x.partId, x.code, x.name); return { id: String(x._id), part: p ? String(p._id) : '', d: x.date, code: x.code || '', name: x.name || '', as: p && !x.code && V.codeOf(p) ? V.codeOf(p) : '', hsn: x.hsn || '', mrp: x.mrp || 0, qty: x.qty, uom: x.uom || '', sheet: x.sheet || (x.source === 'app' ? '' : SHEET[kind]), supplier: x.supplier || (x.source === 'excel' ? (acc ? 'SURANA' : 'HONDA') : ''), bill: x.billNo || '', remark: x.remark || '', app: x.source === 'app',
+  const rows = buys.sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : new Date(b.createdAt || 0) - new Date(a.createdAt || 0))).map(x => { const p = find(x.partId, x.code, x.name); return { id: String(x._id), part: p ? String(p._id) : '', d: x.date, code: x.code || '', name: x.name || '', as: p && !x.code && V.codeOf(p) ? V.codeOf(p) : '', hsn: x.hsn || '', mrp: x.mrp || 0, qty: x.qty, uom: x.uom || '', sheet: x.source === 'app' ? '' : V.sheetOf(x), supplier: V.supOf(x), bill: x.billNo || '', remark: x.remark || '', app: x.source === 'app',
     ...(owner ? { unit: x.unitPrice || 0, disc: x.discPct || 0, discAmt: x.discAmt || 0, taxable: x.taxable || 0, gst: x.gst || 0, gstRate: x.gstRate || 0, total: x.total || 0 } : {}) }; });
   const loose = !owner || acc ? [] : mine.filter(p => !partKey(V.codeOf(p)) && !p.solo && (S.get(String(p._id))?.in || 0) > 0).map(p => { const g = V.guess(V.nameOf(p), parts), e = S.get(String(p._id)), t = g && (S.get(String(g._id)) || { in: 0, out: 0 }); return { id: String(p._id), name: V.nameOf(p), in: e.in, guess: g ? { id: String(g._id), code: V.codeOf(g), name: V.nameOf(g), in: t.in, out: t.out } : null }; }).sort((a, b) => !!b.guess - !!a.guess || b.in - a.in);
   res.json({ kind, owner, today: now, total: { rows: buys.length, in: sum(buys, 'qty'), ...(owner ? { amt: Math.round(sum(buys, 'total')), month: Math.round(cur.amt) } : {}), out: sum(items, 'out'), sell: sum(items, 'sell'), stock: sum(items, 'stock'), worth: Math.round(items.reduce((s, x) => s + x.stock * x.mrp, 0)), kinds: items.length, monthIn: cur.in, monthOut: cur.out, last: rows[0]?.d || '' },
-    months: [...mon.values()].filter(x => /^\d{4}-\d\d$/.test(x.m)).sort((a, b) => (a.m < b.m ? -1 : 1)).map(x => cut({ ...x, amt: Math.round(x.amt), sell: Math.round(x.sell) })), by: [...by.values()].map(x => cut({ ...x, amt: Math.round(x.amt) })).sort((a, b) => b.q - a.q), items, rows, loose });
+    months: [...mon.values()].filter(x => /^\d{4}-\d\d$/.test(x.m)).sort((a, b) => (a.m < b.m ? -1 : 1)).map(x => cut({ ...x, amt: Math.round(x.amt), sell: Math.round(x.sell) })), by: by.map(x => cut({ ...x, amt: Math.round(x.amt) })), sheets: V.SHEETS[kind], items, rows, loose });
 }));
 
 router.post('/solo', wrap(async (req, res) => { mustOwner(req); await Part.updateOne({ _id: String(req.body?.id || '') }, { $set: { solo: true } }); res.json({ ok: true }); }));

@@ -15,7 +15,7 @@ const Part       = require('../models/Part');
 const StockEntry = require('../models/StockEntry');
 const E          = require('../utils/stockEntry');
 const S          = require('../utils/saleSync');
-const { settle } = require('../utils/inventory');         // 🆕 import के बाद: list बने, एक जैसे जुड़ें, stock का हिसाब
+const { settle, sheetOf } = require('../utils/inventory');         // 🆕 import के बाद: list बने, एक जैसे जुड़ें, stock का हिसाब
 const { serial, partKey, stockOf, loadParts, applyBill, revertBills } = require('../utils/partStock');
 
 const fail = (http, message, extra) => Object.assign(new Error(message), { http, extra });
@@ -74,15 +74,17 @@ router.get('/recent', wrap(async (req, res) => {
 
 /** Excel में चिपकाने के लिए — Parts: A–Q · AcS_SUR: A–N (sheet के ही क्रम में) */
 const dmy = d => String(d).split('-').reverse().join('-');
-const LINE = {
+const LINE = {                                            // 🆕 RAJ का RAJ sheet में, Akash और SAHU का अपनी sheet में (उनके खाने अलग हैं)
   parts: (e, i) => [i + 1, e.code, e.name, e.hsn, e.mrp, e.unitPrice, e.qty, e.uom || 'Nos', e.discPct, e.discAmt, e.taxable, e.gstRate / 2, E.r2(e.gst / 2), e.gstRate / 2, E.r2(e.gst / 2), e.total, dmy(e.date)],
   acc: (e, i) => [i + 1, dmy(e.date), e.name, e.mrp, e.discPct, e.discAmt, e.qty, e.taxable, E.r2(e.gst / 2), E.r2(e.gst / 2), e.total, e.remark, e.code, e.hsn],
+  Akash: (e, i) => [i + 1, e.name || e.code, e.qty, E.r2(e.total / e.qty), e.total, dmy(e.date)],
+  'AcS SAHU': (e, i) => [i + 1, dmy(e.date), e.name || e.code, E.r2(e.total / e.qty), E.r2(e.total / e.qty), e.qty, e.total],
 };
 router.get('/left', wrap(async (req, res) => {
   mustOwner(req);
   const kind = kindOf(req.query.kind), l = await StockEntry.find({ kind, dir: 'in', source: 'app', inExcel: { $ne: true }, ...LIVE }).sort({ date: 1, createdAt: 1 }).limit(300).lean();
   const raw = new Map(); l.forEach(e => raw.set(e.group, [...(raw.get(e.group) || []), e]));
-  res.json(groups(req, l).map(g => ({ ...g, text: raw.get(g.group).map((e, i) => LINE[kind](e, i).map(v => String(v ?? '').replace(/[\t\n]/g, ' ')).join('\t')).join('\n') })));
+  res.json(groups(req, l).map(g => ({ ...g, sheet: sheetOf(g), text: raw.get(g.group).map((e, i) => (LINE[sheetOf(g)] || LINE[kind])(e, i).map(v => String(v ?? '').replace(/[\t\n]/g, ' ')).join('\t')).join('\n') })));
 }));
 
 const lineOf = (x, kind, i) => {

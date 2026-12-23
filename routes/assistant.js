@@ -581,9 +581,10 @@ router.get('/report', limit('report', 30, 60 * 1000), wrap(async (req, res) => {
     color: String(req.query.color || '').slice(0, 12),
     q: String(req.query.q || '').trim().slice(0, 40),          // पार्ट का नाम
     no: String(req.query.no || '').trim().slice(0, 25),        // पार्ट नंबर / bill नंबर
+    from: String(req.query.from || '').trim().toUpperCase().slice(0, 20),   // 🆕 किससे आया: RAJ, AKASH, SAHU, SURANA
   };
   const isPrivate = PRIVATE_TYPES.has(type);
-  const key = `r:${req.tier}:${isPrivate ? req.user.uid : '-'}:${type}:${p.range}:${p.status}:${p.model}:${p.color}:${p.q}:${p.no}`;
+  const key = `r:${req.tier}:${isPrivate ? req.user.uid : '-'}:${type}:${p.range}:${p.status}:${p.model}:${p.color}:${p.q}:${p.no}:${p.from || ''}`;
   let out = C.cacheGet(key);
   if (out === undefined) {
     out = await REPORTS[type](req, p);
@@ -643,7 +644,7 @@ REPORTS.sales = async (req, p) => {
 const PART_FIELDS = 'partNo partNumber description partName stock quantity minStock salePrice unitPrice mrp location';
 const pName = (x) => x.description || x.partName || x.partNo || x.partNumber || '—';
 const pNo   = (x) => x.partNo || x.partNumber || '';
-const { states: partStates } = require('../utils/inventory');      // 🆕 ख़त्म / कम का नियम वही जो Parts पेज पर
+const INV = require('../utils/inventory'), { states: partStates } = INV;      // 🆕 ख़त्म / कम का नियम वही जो Parts पेज पर
 
 // 📦 स्टॉक — नई गाड़ियाँ मॉडल-वार (Challan − बिक्री) + रंग (STOCK sheet) + पुरानी गाड़ियाँ + पार्ट्स
 REPORTS.stock = async (req, p) => {
@@ -1136,7 +1137,7 @@ REPORTS.parts = async (req, p) => {
   const link = '/parts';
   const every = await Part.find({}).select(PART_FIELDS).lean(), ST = await partStates(every), is = (x, s) => ST.get(String(x._id)) === s, isLow = (x) => is(x, 'low') || is(x, 'out');
   const all = every.filter(x => !is(x, 'work'));                  // धुलाई, मज़दूरी, consumable part नहीं
-  const b = C.rangeBounds(p.range && p.range !== 'all' ? p.range : 'month', 'parts');
+  const b = C.rangeBounds(p.from ? p.range || 'all' : p.range && p.range !== 'all' ? p.range : 'month', 'parts');
   const find = p.no || p.q;
   const used = new Map();                                       // part → इस अवधि में कितने लगे
   if (find || p.status === 'used') {
@@ -1176,13 +1177,25 @@ REPORTS.parts = async (req, p) => {
     };
   }
   if (p.status === 'bought') {                                  // 🆕 फ़ॉर्म + Excel (Parts, AcS_SUR) से आई ख़रीद
-    const l = await StockEntry.find({ dir: 'in', undone: { $ne: true }, date: { $gte: C.isoDay(b.from), $lt: C.isoDay(b.to) } }).select('kind name code qty total').lean(), own = req.tier === 'owner', by = new Map();
+    const got = await StockEntry.find({ dir: 'in', undone: { $ne: true }, ...(b.from === null ? {} : { date: { $gte: C.isoDay(b.from), $lt: C.isoDay(b.to) } }) }).select('kind name code qty total supplier source sheet date').lean(), own = req.tier === 'owner', by = new Map();
+    const l = p.from ? got.filter(x => INV.supOf(x).startsWith(p.from)) : got;
     for (const e of l) { const k = partKey(e.code) || partKey(e.name), o = by.get(k) || { name: e.name || e.code, no: e.code, kind: e.kind, n: 0, v: 0 }; o.n += e.qty; o.v += e.total; by.set(k, o); }
+    if (p.from) {                                              // 🆕 "RAJ से क्या-क्या आया"
+      const at = `/parts?tab=${l[0]?.kind === 'acc' ? 'acc' : 'buy'}&from=${encodeURIComponent(p.from)}`, left = new Map(all.flatMap(x => [[partKey(pNo(x)), x], [partKey(pName(x)), x]].filter(y => y[0]))), items = [...by.values()].sort((a, z) => z.v - a.v), last = l.reduce((m, x) => (x.date > m ? x.date : m), '');
+      const have = x => { const t = left.get(partKey(x.no) || partKey(x.name)); return t ? stockOf(t) : null; }, n = l.reduce((t, x) => t + x.qty, 0);
+      return {
+        type: 'parts', title: `🏪 ${p.from} से आया माल`,
+        say: l.length ? `${b.label || 'अब तक'} ${p.from} से ${items.length} तरह के ${n} नग आए${own ? `, कुल ${rs(l.reduce((t, x) => t + x.total, 0))}` : ''}। आख़िरी बार ${fmtD(C.parseD(last))} को।` : `${b.label} ${p.from} से कोई ख़रीद दर्ज नहीं। Excel में हो तो इंपोर्ट केंद्र से लाएँ।`,
+        tiles: l.length ? [{ label: 'कुल नग', value: n, link: at }, { label: 'तरह के', value: items.length, link: at }, ...(own ? [{ label: 'रक़म', value: rs(l.reduce((t, x) => t + x.total, 0)), link: at }] : [])] : [],
+        ...listOut(items.map(x => row({ name: `${x.kind === 'acc' ? '🎁' : '🔩'} ${x.name}`, sub: [x.no, own ? rs(x.v) : '', have(x) === null ? '' : `अभी ${have(x)} बचे`].filter(Boolean).join(' · '), right: `+${x.n}`, link: at }))), link: at,
+      };
+    }
     const list = [...by.values()].sort((a, z) => z.v - a.v), sum = (k, f) => list.filter(x => !k || x.kind === k).reduce((t, x) => t + x[f], 0);
     return {
       type: 'parts', title: `🧾 ${b.label} आया सामान`,
       say: list.length ? `${b.label} ${sum('parts', 'n')} नग parts और ${sum('acc', 'n')} नग accessories आईं${own ? `, कुल ${rs(sum('', 'v'))}` : ''}।` : `${b.label} कोई ख़रीद दर्ज नहीं — दाईं तरफ़ "📝 फ़ॉर्म" से डालें।`,
       tiles: [{ label: 'Parts नग', value: sum('parts', 'n'), link }, { label: 'Accessories नग', value: sum('acc', 'n'), link }, ...(own ? [{ label: 'Parts रक़म', value: rs(sum('parts', 'v')) }, { label: 'Accessories रक़म', value: rs(sum('acc', 'v')) }] : [])],
+      ...(l.length ? { note: `किससे: ${INV.bySupplier(l).map(x => `${x.name} ${x.q} नग${own ? ` (${rs(x.amt)})` : ''}`).join(', ')}।` } : {}),
       ...listOut(list.map(x => row({ name: `${x.kind === 'acc' ? '🎁' : '🔩'} ${x.name}`, sub: [x.no, own ? rs(x.v) : ''].filter(Boolean).join(' · '), right: `+${x.n}`, link }))), link,
     };
   }
