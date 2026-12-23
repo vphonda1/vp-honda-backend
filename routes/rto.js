@@ -11,6 +11,7 @@
 //   • RTO हुआ माना जाता है जब: Excel में "Date of RTO" भरी हो, या "RTO No"
 //     (गाड़ी नंबर) आ गया हो, या app में "✅ RTO हो गया" दबाया हो।
 // ════════════════════════════════════════════════════════════════════════════
+const { isStaff } = require('../utils/apiLock');      // 🆕
 const router = require('express').Router();
 const mongoose = require('mongoose');
 const Rto = require('../models/RtoRecord');
@@ -123,6 +124,7 @@ router.post('/:id/done', wrap(async (req, res) => {
   const set = { doneInApp: true, doneBy: String(b.by || '').slice(0, 60), doneAt: new Date().toISOString(),
     rtoDate: isDay(b.date) ? b.date : istToday(), note: String(b.note || '').slice(0, 300) };
   if (realReg(b.regNo)) set.regNo = String(b.regNo).toUpperCase().trim();
+  if (isStaff(req) && (await Rto.findById(req.params.id).lean())?.doneInApp) return res.status(403).json({ error: '🔒 यह RTO पहले ही दर्ज है। बदलना हो तो सिर्फ़ मालिक।' });      // 🆕
   const r = await Rto.findByIdAndUpdate(req.params.id, { $set: set }, { new: true }).lean();
   if (!r) return res.status(404).json({ error: 'रिकॉर्ड नहीं मिला' });
   // 🆕 गाड़ी नंबर ग्राहक / Vehicle Sales में भी (वहाँ ख़ाली हो तो)

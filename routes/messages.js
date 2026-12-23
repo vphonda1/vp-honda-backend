@@ -1,5 +1,6 @@
 // routes/messages.js — VP Honda Team Chat (WhatsApp features + push notif)
 const express  = require('express');
+const { isStaff, sameName } = require('../utils/apiLock');      // 🆕
 const router   = express.Router();
 const mongoose = require('mongoose');
 const Message  = require('../models/Message');
@@ -153,7 +154,7 @@ router.patch('/:room/:id/edit', async (req, res) => {
     const { text, sender } = req.body;
     const msg = await Message.findById(req.params.id);
     if (!msg) return res.status(404).json({ error: 'Message not found' });
-    if (msg.sender !== sender) return res.status(403).json({ error: 'Only sender can edit' });
+    if (msg.sender !== sender || (isStaff(req) && !sameName(msg.sender, req.auth.name))) return res.status(403).json({ error: '🔒 सिर्फ़ अपना संदेश बदल सकते हैं।' });
     msg.text   = text;
     msg.edited = true;
     await msg.save();
@@ -197,6 +198,8 @@ router.patch('/:room/:id/react', async (req, res) => {
 // DELETE message
 router.delete('/:room/:id', async (req, res) => {
   try {
+    // 🆕 स्टाफ़ सिर्फ़ अपना संदेश हटा सकता है
+    if (isStaff(req) && !sameName((await Message.findById(req.params.id).select('sender').lean())?.sender, req.auth.name)) return res.status(403).json({ error: '🔒 सिर्फ़ अपना संदेश हटा सकते हैं।' });
     // deleted:true + content clear → updatedAt bump होगा → दूसरे devices sync कर लेंगे
     await Message.findByIdAndUpdate(req.params.id, {
       deleted: true,

@@ -9,7 +9,10 @@ router.get('/', async (req, res) => {
 });
 
 router.post('/', async (req, res) => {
-  try { res.status(201).json(await ServiceCustomer.create(req.body)); }
+  try {
+    const { _id, ...b } = req.body || {};      // 🆕 पेज अपना नंबर _id में भेजता है — उससे सेव ही नहीं होता था
+    res.status(201).json(await ServiceCustomer.create({ ...b, customerName: b.customerName || b.name || '' }));
+  }
   catch (err) { res.status(400).json({ error: err.message }); }
 });
 

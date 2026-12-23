@@ -140,13 +140,14 @@ router.put('/:id', async (req, res) => {
     if (!Object.keys($set).length) return res.status(400).json({ error: 'कुछ update करने को नहीं मिला' });
     $set.updatedAt = new Date();
 
+    const was = oldFileUrl ? await VpDoc.findById(req.params.id).select('fileUrl').lean() : null;      // 🆕 वही file हटे जो सच में इसी record की थी
     const doc = await VpDoc.findByIdAndUpdate(req.params.id, { $set }, { new: true })
       .select('-fileData')
       .lean();
     if (!doc) return res.status(404).json({ error: 'Not found' });
 
     // ✅ पुरानी बड़ी file हटाएं — तभी, जब नई file सचमुच अलग हो
-    if (oldFileUrl && $set.fileUrl && oldFileUrl !== $set.fileUrl) {
+    if (oldFileUrl && was?.fileUrl === oldFileUrl && $set.fileUrl && oldFileUrl !== $set.fileUrl) {
       destroyAsset(oldFileUrl).catch(() => {});   // background में, response रोके बिना
     }
 

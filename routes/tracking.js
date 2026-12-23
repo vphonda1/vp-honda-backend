@@ -6,6 +6,10 @@
 // डेटा एक बार में server पर उठा लाता है — कुछ खोता नहीं.
 // ════════════════════════════════════════════════════════════════════════════
 const router      = require('express').Router();
+const { isStaff } = require('../utils/apiLock');
+// 🆕 👑 स्टाफ़ चरण / follow-up / तारीख़ बदलता है; किसका record है (नाम, फ़ोन, गाड़ी, पता) भरने के बाद सिर्फ़ मालिक बदलते हैं
+const WHO = ['name', 'phone', 'purpose', 'customerName', 'customerPhone', 'vehicleRegNo', 'vehicleModel', 'pickupAddress', 'title', 'type', 'visitTime'];
+const patchOf = (req, old) => { const { id, _id, __v, ...b } = req.body || {}; if (old && isStaff(req)) for (const k of WHO) if (old[k]) delete b[k]; return b; };
 const Visitor     = require('../models/Visitor');
 const PickupDrop  = require('../models/PickupDrop');
 const Appointment = require('../models/Appointment');
@@ -50,11 +54,11 @@ function crud(basePath, Model, sortField) {
       if (req.body?.localId) {
         const exists = await Model.findOne({ localId: req.body.localId });
         if (exists) {
-          const upd = await Model.findByIdAndUpdate(exists._id, req.body, { new: true });
+          const upd = await Model.findByIdAndUpdate(exists._id, patchOf(req, exists), { new: true });
           return res.json(upd);
         }
       }
-      res.status(201).json(await Model.create(req.body || {}));
+      res.status(201).json(await Model.create(patchOf(req, null)));
     } catch (err) { res.status(400).json({ error: err.message }); }
   });
 
@@ -62,7 +66,7 @@ function crud(basePath, Model, sortField) {
     try {
       const q = /^[0-9a-fA-F]{24}$/.test(req.params.id)
         ? { _id: req.params.id } : { localId: req.params.id };
-      const doc = await Model.findOneAndUpdate(q, req.body, { new: true, upsert: true });
+      const doc = await Model.findOneAndUpdate(q, patchOf(req, isStaff(req) ? await Model.findOne(q).lean() : null), { new: true, upsert: true });
       res.json(doc);
     } catch (err) { res.status(400).json({ error: err.message }); }
   });

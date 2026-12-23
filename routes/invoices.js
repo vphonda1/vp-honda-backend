@@ -1,3 +1,4 @@
+const { isStaff } = require('../utils/apiLock');      // 🆕
 const router  = require('express').Router();
 const multer  = require('multer');
 const upload  = multer({ storage: multer.memoryStorage() });
@@ -437,6 +438,11 @@ router.post('/', async (req, res) => {
           const mine = await Invoice.findOne({ invKey: /^vehicle:/, frameNo: new RegExp(String(body.frameNo).slice(-6).replace(/[^A-Za-z0-9]/g, '.') + '$', 'i') }).lean();
           if (mine) return { code: 409, err: `इस गाड़ी का bill पहले से #${mine.invoiceNumber} है — वही नंबर रखें` };
         }
+      }
+      // 🆕 👑 स्टाफ़ किसी पुराने bill के ऊपर नहीं लिख सकता. वही bill दोबारा आया (दो बार दबा) → वही लौटाओ
+      if (isStaff(req)) {
+        const ex = await Invoice.findOne({ invKey: body.invKey }).lean();
+        if (ex) return K.nameOf(ex) === K.nameOf(body) && Math.abs(K.amountOf(ex) - K.amountOf(body)) < 1 ? { doc: ex } : { code: 409, err: `bill #${body.invoiceNumber} पहले से ${ex.customerName || 'किसी और'} के नाम है। दूसरा नंबर डालें। पुराना bill सिर्फ़ मालिक बदल सकते हैं।` };
       }
       const doc = await Invoice.findOneAndUpdate({ invKey: body.invKey }, { $set: body }, { upsert: true, new: true, setDefaultsOnInsert: true });
       if (K.isManual(body)) await applyInvoice(doc.toObject ? doc.toObject() : doc, { force: true });     // हाथ से बना bill भी stock से कटे

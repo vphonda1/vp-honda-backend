@@ -2,6 +2,7 @@
 // server.js में add करें:
 //   app.use('/api/service-data', require('./routes/servicedata'));
 
+const { isStaff } = require('../utils/apiLock');      // 🆕
 const router   = require('express').Router();
 const mongoose = require('mongoose');
 const { serial } = require('../utils/partStock');
@@ -206,6 +207,14 @@ const clean = b => { const o = { ...b }; for (const k of MADE) delete o[k]; retu
 // PUT upsert single record (when service is marked done)
 router.put('/:regNo', async (req, res) => {
   try {
+    // 🆕 👑 स्टाफ़ यहाँ सिर्फ़ रोज़ का काम दर्ज करता है (पैसा मिला, RTO हुआ, बीमा renew) — भरी हुई बात बदलना मालिक का काम
+    if (isStaff(req)) {
+      const b = req.body || {}, had = (await ServiceData.findOne({ regNo: req.params.regNo }).lean()) || {}, no = t => res.status(403).json({ error: `🔒 ${t} सिर्फ़ मालिक बदल सकते हैं।` });
+      for (const k of ['customerName', 'phone', 'vehicle', 'customerId']) if (had[k]) delete b[k];
+      if (b.pendingAmount !== undefined && Number(had.pendingAmount) >= 0 && had.pendingAmount !== '' && Number(b.pendingAmount) > Number(had.pendingAmount)) return no('बक़ाया बढ़ाना');
+      if (b.rtoDoneDate !== undefined && had.rtoDoneDate && b.rtoDoneDate !== had.rtoDoneDate) return no('RTO की तारीख़');
+      if (b.insuranceStartDate !== undefined && had.insuranceStartDate && !(String(b.insuranceStartDate) >= String(had.insuranceStartDate))) return no('बीमा की तारीख़');
+    }
     const doc = await ServiceData.findOneAndUpdate(
       { regNo: req.params.regNo },
       { $set: { ...clean(req.body), regNo: req.params.regNo } },

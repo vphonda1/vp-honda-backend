@@ -6,6 +6,7 @@ const Customer = require('../models/Customer');
 const { syncSoon: stockSyncSoon } = require('./vehicleStock');
 const S = require('../utils/saleSync');                 // 🆕 Excel और ऐप की बिक्री एक record में
 const { withCodes } = S;
+const { isStaff } = require('../utils/apiLock');        // 🆕 👑 पुराना record स्टाफ़ नहीं बदलता — सिर्फ़ ख़ाली खाने भरते हैं
 const { keep } = require('../utils/reminderData');      // 🆕 ⚡ सूची याद; कुछ भी सेव होते ही ताज़ा
 const HIDE = S.LIST_HIDE.map(f => `-${f}`).join(' ');    // सूची हल्की; दाम का अंदरूनी हिसाब स्टाफ़ के फ़ोन पर नहीं
 
@@ -30,7 +31,8 @@ router.post('/', async (req, res) => {
         ]
       });
       if (existing) {
-        Object.assign(existing, req.body);
+        const { _id, __v, ...b } = req.body;
+        Object.assign(existing, isStaff(req) ? Object.fromEntries(Object.entries(b).filter(([k]) => [undefined, null, '', 0].includes(existing[k]))) : b);
         await existing.save();
         stockSyncSoon();
         return res.json(existing);
@@ -74,7 +76,7 @@ router.post('/sync', async (req, res) => {
     if (!Array.isArray(list)) return res.status(400).json({ error: 'Array required' });
 
     if (req.body.source !== 'excel') {
-      const out = await S.upsertFromApp(list);
+      const out = await S.upsertFromApp(list, { fillOnly: isStaff(req) });
       stockSyncSoon();
       return res.json({ success: true, count: await Customer.countDocuments({}), ...out });
     }

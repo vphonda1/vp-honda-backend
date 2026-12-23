@@ -57,7 +57,7 @@ router.get('/options', wrap(async (req, res) => {
   res.json({ items, suppliers: often('supplier').slice(0, 12), remarks: often('remark').slice(0, 25), disc: newest ? newest.discPct : 0, today: S.istToday() });
 }));
 
-const canUndo = (req, e) => isOwner(req) || (e.by === by(req) && Date.now() - new Date(e.createdAt || 0) < 864e5);
+const canUndo = req => isOwner(req);                      // 🆕 👑 हटाना सिर्फ़ मालिक (पहले स्टाफ़ अपनी 24 घंटे तक हटा सकता था)
 const groups = (req, list) => {
   const m = new Map();
   for (const e of list) {
