@@ -10,6 +10,7 @@
 // ════════════════════════════════════════════════════════════════════════════
 const crypto = require('crypto');
 const VpDoc = require('../models/VpDocument');
+const { clear } = require('./docFolders');
 
 const HOST = 'https://res.cloudinary.com/';
 const md5 = b => crypto.createHash('md5').update(b).digest('hex');
@@ -63,6 +64,25 @@ async function moveSome({ cloud, preset, skip = [], n = 8 }) {
     const r = await Promise.all(l.slice(i, i + 3).map(x => moveOne(x._id, cloud, preset).catch(e => ({ why: String(e.message).slice(0, 120) })).then(o => ({ ...o, id: String(x._id) }))));
     for (const o of r) if (o.ok) { out.done++; out.b += o.b; } else { out.bad.push(o.id); out.why = o.why; if (o.stop) out.stop = true; }
   }
+  if (out.done) clear();                                                  // Wallet की सूची में नया पता तुरंत
+  return out;
+}
+
+/** 🩺 हर काग़ज़ की फ़ाइल सचमुच खुल रही है? एक बार में 60, id के क्रम से. कुछ बदलता नहीं */
+async function alive(url) {
+  for (let i = 0; i < 2; i++) {
+    try { const r = await fetch(url, { method: 'HEAD', ...timed(15000) }); if (r.ok) return ''; if (r.status < 500) return r.status === 404 ? 'फ़ाइल Cloudinary पर नहीं है' : `Cloudinary ने नहीं खोली (${r.status})`; } catch { /* एक बार और */ }
+  }
+  return 'Cloudinary ने जवाब नहीं दिया';
+}
+async function checkSome({ after = '' }) {
+  const N = 60, ok = /^[0-9a-f]{24}$/i.test(String(after)), l = await VpDoc.find(ok ? { _id: { $gt: String(after) } } : {}).select('fileUrl customerName customerPhone docTypeLabel').sort({ _id: 1 }).limit(N).lean();
+  const none = l.filter(d => !/^https?:/.test(d.fileUrl || '')).map(d => d._id), inDb = new Set(none.length ? (await VpDoc.find({ _id: { $in: none }, ...HEAVY }).select('_id').lean()).map(d => String(d._id)) : []);
+  const out = { n: l.length, ok: 0, db: 0, bad: [], next: l.length ? String(l[l.length - 1]._id) : '', end: l.length < N };
+  for (let i = 0; i < l.length; i += 12) {
+    const r = await Promise.all(l.slice(i, i + 12).map(async d => [d, inDb.has(String(d._id)) ? 'db' : onCloud(d.fileUrl) ? await alive(d.fileUrl) : 'इसमें कोई फ़ाइल नहीं है']));
+    for (const [d, why] of r) if (!why) out.ok++; else if (why === 'db') out.db++; else out.bad.push({ id: String(d._id), name: d.customerName || 'नाम नहीं', phone: d.customerPhone || '', label: d.docTypeLabel || 'काग़ज़', why });
+  }
   return out;
 }
 
@@ -71,4 +91,4 @@ async function heavy() {
   const [d] = await VpDoc.aggregate([{ $match: HEAVY }, { $group: { _id: null, n: { $sum: 1 }, b: { $sum: { $strLenBytes: '$fileData' } } } }]);
   return d ? { n: d.n, b: d.b } : { n: 0, b: 0 };
 }
-module.exports = { moveSome, heavy, open };
+module.exports = { moveSome, checkSome, heavy, open };

@@ -24,6 +24,7 @@ const { stockOf, isWork, partKey } = require('./partStock');
 const A  = require('../routes/assistant');
 const { DAY, parseD, phone10 } = C;
 
+const DF = require('./docFolders');      // 🆕 📁 Document Wallet वाले ही folder और वही याद रखी सूची
 const M = n => mongoose.models[n] || null;
 const HOLD = 3 * 60000;
 const n0 = v => Number(v) || 0, sum = (l, f) => l.reduce((t, x) => t + n0(f(x)), 0), r0 = v => Math.round(n0(v));
@@ -60,7 +61,7 @@ async function load() {
     get('मुनाफ़ा', async () => withPurchases(await list('PnlMonth', { key: { $ne: '_meta' } }, 'key m y veh fin cash access rto ins service ew gift accesory rent other parts pft')), []),
     get('गाड़ी स्टॉक', () => require('../routes/vehicleStock').modelStock(), null),
     get('पुरानी गाड़ियाँ', () => list('OldBike', { $or: [{ status: 'Available' }, { status: { $exists: false } }, { status: '' }] }, 'veh'), []),
-    get('दस्तावेज़', () => list('VpDocument', {}, 'folder customerName customerPhone docType'), []),
+    get('दस्तावेज़', () => DF.all(), []),
     get('काम', () => list('Reminder', { status: 'pending' }, 'title type notes assignedTo assignedToName createdBy customerName phone dueDate createdAt'), []),
     get('Pickup-Drop', () => list('PickupDrop', { status: { $in: ['scheduled', 'in-transit'] } }, 'customerName customerPhone vehicleRegNo vehicleModel type status scheduled handledBy'), []),
     get('बुकिंग', () => list('Appointment', { status: 'scheduled', date: { $gte: today } }, 'title customerName customerPhone type date time handledBy'), []),
@@ -281,13 +282,12 @@ const taskRow = t => ({ id: String(t._id), t: t.title || '📌', who: t.assigned
 const myTasks = (B, me) => { const ids = [me.id, me.uid, `staff-${me.id}`]; return B.tasks.filter(t => t.type !== 'feedback' && ids.includes(String(t.assignedTo))).sort((a, b) => String(a.dueDate || '9').localeCompare(String(b.dueDate || '9'))).slice(0, 12).map(taskRow); };
 
 SEC.legal = (B, P, me) => {
-  const i = B.brief?.insurance, r = B.rto.rows, folders = new Map();
-  for (const d of B.docs) { const k = d.folder || `${d.customerName}|${phone10(d.customerPhone)}`, f = folders.get(k) || { name: d.customerName || '—', phone: phone10(d.customerPhone), has: new Set() }; f.has.add(d.docType); folders.set(k, f); }
-  const bad = [...folders.values()].map(f => ({ ...f, miss: DOCS.filter(k => !f.has.has(k)) })).filter(f => f.miss.length), LB = { vp_tax_invoice: 'VP बिल', aadhar: 'आधार', pan: 'PAN', chassis_trace: 'Chassis Trace' };
+  const i = B.brief?.insurance, r = B.rto.rows, folders = DF.folders(B.docs);
+  const bad = folders.map(f => ({ ...f, miss: DOCS.filter(k => !f.has.has(k)) })).filter(f => f.miss.length), LB = { vp_tax_invoice: 'VP बिल', aadhar: 'आधार', pan: 'PAN', chassis_trace: 'Chassis Trace' };
   return {
     ...(me.can('insurance') ? { ins: i ? { today: i.today, week: i.week, month: i.month, overdue: i.overdue, top: i.top } : null } : {}),
     ...(me.can('rto') ? { rto: { has: B.rto.has, n: r.length, penalty: r.filter(x => x.stage === 'penalty').length, last: r.filter(x => ['last', 'due'].includes(x.stage)).length, today: r.filter(x => x.stage === 'last').length, top: r.slice(0, 8).map(x => ({ name: x.name || '—', sub: [x.model, /^[A-Z]{2}\s*\d/i.test(x.regNo || '') ? x.regNo : ''].filter(Boolean).join(' · '), left: x.left ?? null, stage: x.stage, phone: phone10(x.phone) })) } } : {}),
-    ...(me.can('docs') ? { docs: { folders: folders.size, files: B.docs.length, bad: bad.length, top: bad.slice(0, 6).map(f => ({ name: f.name, sub: `बाक़ी: ${f.miss.map(k => LB[k]).join(', ')}`, phone: f.phone })) } } : {}),
+    ...(me.can('docs') ? { docs: { folders: folders.length, files: B.docs.length, bad: bad.length, top: bad.slice(0, 6).map(f => ({ name: f.name, sub: `बाक़ी: ${f.miss.map(k => LB[k]).join(', ')}`, phone: f.phone })) } } : {}),
   };
 };
 
