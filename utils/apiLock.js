@@ -34,7 +34,7 @@ const OPEN = [
 const W = 'POST|PUT|PATCH|DELETE';
 const OWNER = [
   ['*',              /^\/(storage|admin|expenses)(\/|$)/],
-  ['PUT',            /^\/leaves\/rules$/],
+  ['PUT',            /^\/(leaves\/rules|invoices\/stamp)$/],
   [W,                /^\/(staff|salaries|salary-entities|staff-modules|pnl)(\/|$)/],
   ['GET',            /^\/salary-entities\/(dues|overview)$/],
   ['GET',            /^\/salaries\/(overview$|summary\/)/],
@@ -44,6 +44,7 @@ const OWNER = [
   ['*',              /^\/customers\/(backups|restore)(\/|$)/],
   ['DELETE',         /^\/(customers|parts)\//],
   ['POST',           /^\/invoices\/(clear|import-excel|duplicates\/)/],
+  ['POST',           /^\/service-data\/(records\/import|dedupe)$/],
   ['*',              /^\/(import-vehicle-data|export-customer-data)$/],
   ['POST',           /^\/(price-list|vehicle-stock\/import|vehicle-stock\/challan\/import|rto\/import|push\/cleanup)$/],
   ['PATCH|DELETE',   /^\/vehicle-stock\//],

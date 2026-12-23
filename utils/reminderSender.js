@@ -1,6 +1,6 @@
-// utils/reminderSender.js — 🔔 रिमाइंडर भेजने वाला इंजन (अपने-आप बनी copy — हाथ से न बदलें)
-// मूल: frontend के api/_reminderSender.js + src/utils/reminderEngine.js + src/utils/vehicleIdentity.js
-// Vercel चूके तो Render इसी से वही रिमाइंडर भेजता है.
+// utils/reminderSender.js — 🔔 रिमाइंडर का पूरा हिसाब और भेजने वाला इंजन (अपने-आप बनी copy — हाथ से न बदलें)
+// मूल: frontend के api/_reminderSender.js + src/utils/reminderEngine.js + src/utils/serviceBook.js + src/utils/vehicleIdentity.js
+// Reminders पेज, सहायक और notification — सबकी गिनती यहीं से; Vercel चूके तो Render इसी से भेजता है.
 var __defProp = Object.defineProperty;
 var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
 var __getOwnPropNames = Object.getOwnPropertyNames;
@@ -19,20 +19,22 @@ var __copyProps = (to, from, except, desc) => {
 };
 var __toCommonJS = (mod) => __copyProps(__defProp({}, "__esModule", { value: true }), mod);
 
-// ../vphonda-frontend/api/_reminderSender.js
+// api/_reminderSender.js
 var reminderSender_exports = {};
 __export(reminderSender_exports, {
   SLOTS: () => SLOTS,
   activeSubs: () => activeSubs,
   collect: () => collect,
   countsOf: () => countsOf,
+  listAll: () => listAll,
   pushTo: () => pushTo,
+  readBook: () => readBook,
   runReminders: () => runReminders,
   statusOf: () => statusOf
 });
 module.exports = __toCommonJS(reminderSender_exports);
 
-// ../vphonda-frontend/src/utils/vehicleIdentity.js
+// src/utils/vehicleIdentity.js
 var normKey = (k) => String(k || "").trim().toUpperCase();
 var REG_RE = /^[A-Z]{2}[\s-]?\d{1,2}[\s-]?[A-Z]{0,3}[\s-]?\d{1,4}$/;
 var OBJECTID_RE = /^[0-9A-F]{24}$/;
@@ -179,7 +181,7 @@ var dedupeReminders = (list) => {
   return [...seen.values()];
 };
 
-// ../vphonda-frontend/src/utils/reminderEngine.js
+// src/utils/reminderEngine.js
 var DAY = 864e5;
 function istDay(v) {
   if (!v) return "";
@@ -201,8 +203,8 @@ function ladderRung(daysRemaining) {
     if (over >= 60) return -30 * Math.floor(over / 30);
     return -[...OVERDUE_LADDER].reverse().find((d) => d <= over);
   }
-  const up = NOTIFY_LADDER.filter((d) => d >= daysRemaining);
-  return up.length ? Math.min(...up) : null;
+  const up2 = NOTIFY_LADDER.filter((d) => d >= daysRemaining);
+  return up2.length ? Math.min(...up2) : null;
 }
 var PRIORITY = {
   critical: { label: "🔴 अति ज़रूरी", rank: 0, color: "#ef4444" },
@@ -236,25 +238,28 @@ var SERVICE_KEY_MAP = {
   "6th": "sixthService",
   "7th": "seventhService"
 };
+var nthName = (n) => n >= 1 && n <= 20 ? `${n}${["st", "nd", "rd"][n - 1] || "th"}` : "";
 var fmtDate = (d) => d ? new Date(d).toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric", timeZone: "Asia/Kolkata" }) : "—";
-function buildReminders(sdMap, custs = [], followUps = {}, manual = [], leads = [], today = istToday()) {
-  const { clean, merges } = consolidateServiceData(sdMap || {});
+function buildReminders(sdMap, custs = [], followUps = {}, manual = [], leads = [], today = istToday(), opts = {}) {
+  const { clean, merges } = opts.book ? { clean: sdMap || {}, merges: [] } : consolidateServiceData(sdMap || {});
+  const trackers = (opts.trackers || []).filter((t) => t.type !== "emi" && (t.status || "active") === "active").map((t) => ({ ...t, left: Math.max(0, (Number(t.pendingAmount) || 0) - (t.entries || []).reduce((s, e) => s + (Number(e.amount) || 0), 0)) })).filter((t) => t.left > 0), usedT = /* @__PURE__ */ new Set();
+  const ten = (p) => String(p || "").replace(/\D/g, "").slice(-10);
   const out = [];
   const left = (ds) => num(ds) - num(today);
   const findCust = (reg) => custs.find((c) => normKey(c.registrationNo || c.regNo) === normKey(reg));
   for (const [regNo, data] of Object.entries(clean)) {
     if (!regNo || regNo === "NO_REG_") continue;
-    const cust = findCust(regNo);
+    const cust = opts.book ? null : findCust(regNo);
     const nm = data.customerName || cust?.customerName || cust?.name || "Unknown";
     const ph = data.phone || cust?.phone || "";
     const vh = data.vehicle || cust?.vehicleModel || "";
-    const custId = cust?._id || regNo;
+    const custId = data.customerId || cust?._id || (opts.book ? "" : regNo);
     const state = data.reminderState || {};
-    const stateOf = (rid, key, due) => {
+    const stateOf = (rid, key, due, alt) => {
       const st = state[rid];
       if (!st) return { closed: false, snoozed: false, st: null };
       if (st.closedAt) {
-        const old = key && (st.forKey ? st.forKey !== key : rid.startsWith("insr-") && due && num(istDay(st.closedAt)) < num(due) - 90);
+        const old = key && (st.forKey ? st.forKey !== key && st.forKey !== alt : rid.startsWith("insr-") && due && num(istDay(st.closedAt)) < num(due) - 90);
         if (!old) return { closed: true, snoozed: false, st };
         return { closed: false, snoozed: false, st: null };
       }
@@ -264,9 +269,10 @@ function buildReminders(sdMap, custs = [], followUps = {}, manual = [], leads = 
     const add = (r) => {
       const ds = r.dueDate ? istDay(r.dueDate) : "";
       const key = ["payment", "insurance-renewal", "followup"].includes(r.type) ? `${ds}|${Math.round(r.amount || 0)}` : "";
-      const s = stateOf(r.id, key, ds);
+      const s = stateOf(r.id, key, ds, r.altKey);
       out.push({
         ...r,
+        altKey: void 0,
         source: "auto",
         stateKey: key,
         priority: r.priority || autoPriority(r.type, r.daysRemaining, r.amount || 0),
@@ -283,7 +289,9 @@ function buildReminders(sdMap, custs = [], followUps = {}, manual = [], leads = 
       });
     };
     const pend = parseFloat(data.pendingAmount || 0);
+    const mineT = trackers.filter((t) => !usedT.has(t) && (t.sdKey && [regNo, ...data.olds || []].includes(normKey(t.sdKey)) || pend > 0 && ten(ph) && ten(t.customerPhone) === ten(ph) && Math.abs(t.left - pend) < 1));
     if (pend > 0 && !data.paymentReceivedDate) {
+      mineT.forEach((t) => usedT.add(t));
       const dueDs = istDay(data.paymentDueDate);
       const hasDue = !!dueDs;
       let dr = null, dd = null;
@@ -301,20 +309,23 @@ function buildReminders(sdMap, custs = [], followUps = {}, manual = [], leads = 
         status: hasDue ? dr <= 3 ? "critical" : "warning" : "info",
         dueDate: dd,
         amount: pend,
+        trackerId: mineT.length === 1 ? String(mineT[0]._id) : "",
         notifiable: hasDue,
         needsDate: !hasDue
       });
     }
-    if (istDay(data.insuranceDate) && !data.rtoDoneDate) {
-      const rtoDs = plus(istDay(data.insuranceDate), 7);
-      const rto = asDate(rtoDs);
-      const dr = left(rtoDs);
-      if (dr >= -30 && dr <= 7) add({
-        id: `ins-${regNo}`,
+    const R = data.rto, rtoOk = (d) => d && d >= "2024-06-01" && num(d) <= num(today) + 1;
+    const rtoBase = R ? rtoOk(istDay(R.insDate)) ? istDay(R.insDate) : rtoOk(istDay(R.saleDate)) ? istDay(R.saleDate) : "" : istDay(data.insuranceDate) || (opts.book && data.ours && istDay(data.purchaseDate) && left(istDay(data.purchaseDate)) >= -45 ? istDay(data.purchaseDate) : "");
+    if (rtoBase && !data.rtoDoneDate && !isRealRegNo(regNo) && !(R && (R.rtoDate || R.doneInApp || isRealRegNo(R.regNo)))) {
+      const rtoDs = plus(rtoBase, 7), rto = asDate(rtoDs), dr = left(rtoDs);
+      if (dr <= (R ? 4 : 7) && (R || dr >= -30)) add({
+        id: R ? `rto-${R._id}` : `ins-${regNo}`,
         type: "insurance",
         serviceType: null,
+        rtoId: R ? String(R._id) : "",
+        ...R ? { url: "/rto" } : {},
         title: "🚗 RTO बाक़ी",
-        description: `Insurance: ${fmtDate(data.insuranceDate)} | Deadline: ${fmtDate(rto)}`,
+        description: `${(R ? rtoOk(istDay(R.insDate)) : istDay(data.insuranceDate)) ? "बीमा" : "बिक्री"}: ${fmtDate(rtoBase)} | आख़िरी दिन: ${fmtDate(rto)}${dr < 0 ? " — पेनल्टी लग रही" : ""}`,
         daysRemaining: dr,
         status: dr <= 1 ? "critical" : "warning",
         dueDate: rto,
@@ -328,29 +339,30 @@ function buildReminders(sdMap, custs = [], followUps = {}, manual = [], leads = 
     } catch {
     }
     const realStart = lsInsDate || data.insuranceStartDate || data.insuranceDate;
-    const guessStart = !realStart && istDay(data.purchaseDate) ? plus(istDay(data.purchaseDate), 3) : null;
-    const insStartRaw = istDay(realStart) || guessStart;
+    const insStartRaw = istDay(realStart) || (data.ours === false ? "" : istDay(data.purchaseDate));
     if (insStartRaw && !data.insuranceRenewed && !lsRenewed) {
-      const insStart = asDate(insStartRaw);
-      const renewalDs = plus(insStartRaw, 335), expiryDs = plus(insStartRaw, 365);
-      const renewalDue = asDate(renewalDs), insExpiry = asDate(expiryDs);
-      const dr = left(renewalDs);
-      if (dr >= -30 && dr <= 60) {
+      const yearOn = (k2) => `${Number(insStartRaw.slice(0, 4)) + k2}${insStartRaw.slice(4) === "-02-29" ? "-02-28" : insStartRaw.slice(4)}`;
+      let k = 1;
+      while (k < 15 && left(plus(yearOn(k), -1)) < -45) k++;
+      const expiryDs = plus(yearOn(k), -1), dr = left(expiryDs);
+      if (dr <= 45) {
         const isEstimated = !realStart;
         add({
           id: `insr-${regNo}`,
           type: "insurance-renewal",
           serviceType: null,
-          title: left(expiryDs) < 0 ? "🛡️ Insurance Expired!" : "🛡️ Insurance Renewal",
-          description: `Start: ${fmtDate(insStart)} | Expiry: ${fmtDate(insExpiry)} | Renewal: ${fmtDate(renewalDue)}${isEstimated ? " — अनुमानित" : ""}`,
+          altKey: `${plus(insStartRaw, 335)}|0`,
+          title: dr < 0 ? "🛡️ बीमा ख़त्म हो गया" : "🛡️ बीमा ख़त्म होने वाला है",
+          description: `ख़त्म: ${fmtDate(asDate(expiryDs))}${k > 1 ? ` (${k}वाँ साल)` : ""} | शुरू: ${fmtDate(asDate(insStartRaw))}${isEstimated ? " — बिक्री की तारीख़ से माना" : ""}`,
           daysRemaining: dr,
-          status: dr <= 15 ? "critical" : "warning",
-          dueDate: renewalDue,
+          status: dr <= 7 ? "critical" : "warning",
+          dueDate: asDate(expiryDs),
           insuranceStartDate: insStartRaw,
           insuranceExpiryDate: expiryDs,
+          insYear: k,
           isEstimated,
-          notifiable: !isEstimated,
-          needsDate: isEstimated
+          notifiable: true,
+          needsDate: false
         });
       }
     }
@@ -377,7 +389,35 @@ function buildReminders(sdMap, custs = [], followUps = {}, manual = [], leads = 
       });
       break;
     }
-    if (istDay(data.purchaseDate) && !data.firstServiceDate) {
+    if (opts.book) {
+      const x = data.next;
+      if (x) {
+        const n = x.n, nth = nthName(n), dr = left(x.date), lapsed = dr < -60, km = (v) => Number(v).toLocaleString("en-IN");
+        add({
+          id: `svc-${nth || "next"}-${regNo}`,
+          type: "service",
+          serviceType: nth || null,
+          serviceNo: n,
+          kind: x.kind,
+          title: nth ? `🔧 ${nth} Service` : "🔧 अगली सर्विस",
+          description: x.last ? `पिछली${x.last.n ? ` (${nthName(x.last.n)})` : ""}: ${fmtDate(asDate(x.last.date))}${x.last.km ? ` · ${km(x.last.km)} KM` : ""} | अगली: ${fmtDate(asDate(x.date))}${x.km ? ` या ${km(x.km)} KM` : ""}` : `बिक्री: ${fmtDate(asDate(istDay(data.purchaseDate)))} | पहली सर्विस: ${fmtDate(asDate(x.date))} या ${km(x.km)} KM`,
+          daysRemaining: dr,
+          status: dr <= 0 ? "critical" : "warning",
+          dueDate: asDate(x.date),
+          notifiable: !lapsed,
+          lapsed,
+          ...lapsed ? { priority: "low" } : {},
+          lastDate: x.last?.date || "",
+          lastKm: x.last?.km || 0,
+          lastNo: x.last?.n || 0,
+          dueKm: x.km,
+          kmNow: x.kmNow,
+          by: x.by,
+          kit: x.kit || [],
+          saleDate: istDay(data.purchaseDate)
+        });
+      }
+    } else if (istDay(data.purchaseDate) && !data.firstServiceDate) {
       const dueDs = plus(istDay(data.purchaseDate), 30);
       const due = asDate(dueDs);
       const dr = left(dueDs);
@@ -488,7 +528,69 @@ function buildReminders(sdMap, custs = [], followUps = {}, manual = [], leads = 
       callCount: (L.followUps || []).length
     });
   });
-  const reminders = [...dedupeReminders(out.filter((r) => r.source === "auto")), ...out.filter((r) => r.source !== "auto")];
+  trackers.filter((t) => !usedT.has(t)).forEach((t) => {
+    const ds = istDay(t.dueDate), dr = ds ? left(ds) : null;
+    out.push({
+      id: `payt-${t._id}`,
+      trackerId: String(t._id),
+      source: "tracker",
+      type: "payment",
+      serviceType: null,
+      stateKey: "",
+      title: "💳 Payment बाक़ी",
+      description: `बकाया: ₹${t.left.toLocaleString("en-IN")}${ds ? ` | Due: ${fmtDate(asDate(ds))}` : " | तारीख़ तय नहीं"}${t.notes ? ` | ${String(t.notes).slice(0, 60)}` : ""}`,
+      daysRemaining: dr,
+      status: dr !== null && dr <= 3 ? "critical" : "warning",
+      dueDate: ds ? asDate(ds) : null,
+      amount: t.left,
+      priority: autoPriority("payment", dr, t.left),
+      notifiable: !!ds,
+      needsDate: !ds,
+      customerId: /^[0-9a-f]{24}$/i.test(t.customerId || "") && t.source !== "service-form" ? t.customerId : "",
+      customerName: t.customerName || "—",
+      customerPhone: t.customerPhone || "",
+      vehicle: t.vehicleModel || "",
+      regNo: t.regNo || "",
+      closed: false,
+      snoozed: false,
+      stateInfo: null,
+      lastCallStatus: null,
+      callCount: 0
+    });
+  });
+  (opts.bookings || []).forEach((b) => {
+    const ds = istDay(b.date);
+    if (!ds || (b.status || "scheduled") !== "scheduled") return;
+    const dr = left(ds);
+    if (dr > 7 || dr < -3) return;
+    out.push({
+      id: `apt-${b._id}`,
+      bookingId: String(b.localId || b._id),
+      source: "booking",
+      type: "booking",
+      serviceType: null,
+      stateKey: "",
+      title: `📅 ${{ Service: "सर्विस की", Delivery: "डिलीवरी की", Meeting: "मुलाक़ात की" }[b.type] || ""} बुकिंग${b.time ? ` — ${b.time}` : ""}`,
+      description: [b.title, b.notes].filter(Boolean).join(" · ").slice(0, 120) || `${fmtDate(asDate(ds))} को आना है`,
+      daysRemaining: dr,
+      status: dr <= 0 ? "critical" : "warning",
+      dueDate: asDate(ds),
+      priority: autoPriority("followup", dr),
+      notifiable: true,
+      needsDate: false,
+      customerId: "",
+      customerName: b.customerName || b.title || "बुकिंग",
+      customerPhone: b.customerPhone || "",
+      vehicle: "",
+      regNo: "",
+      closed: false,
+      snoozed: false,
+      stateInfo: null,
+      lastCallStatus: null,
+      callCount: 0
+    });
+  });
+  const auto = out.filter((r) => r.source === "auto"), reminders = [...opts.book ? auto : dedupeReminders(auto), ...out.filter((r) => r.source !== "auto")];
   reminders.sort((a, b) => {
     const aN = a.daysRemaining === null, bN = b.daysRemaining === null;
     if (aN !== bN) return aN ? 1 : -1;
@@ -500,8 +602,369 @@ function buildReminders(sdMap, custs = [], followUps = {}, manual = [], leads = 
   return { reminders, mergeInfo: merges };
 }
 
-// ../vphonda-frontend/api/_reminderSender.js
+// src/utils/serviceBook.js
+var GAP_DAYS = 120;
+var GAP_KM = 5e3;
+var FIRST_DAYS = 30;
+var FIRST_KM = 1e3;
+var MIN_DAYS = 45;
 var DAY2 = 864e5;
+var up = (s) => String(s ?? "").toUpperCase().trim();
+var digits = (s) => String(s ?? "").replace(/\D/g, "");
+var isDay = (s) => /^\d{4}-\d{2}-\d{2}$/.test(s);
+var num2 = (d) => Math.round(Date.parse(`${d}T00:00:00Z`) / DAY2);
+var plus2 = (d, n) => new Date((num2(d) + n) * DAY2).toISOString().slice(0, 10);
+var day = (v) => {
+  if (!v) return "";
+  const s = String(v);
+  if (isDay(s)) return s;
+  const d = v instanceof Date ? v : new Date(v);
+  return Number.isNaN(+d) ? "" : new Date(+d + 330 * 6e4).toISOString().slice(0, 10);
+};
+var regKey = (s) => up(s).replace(/[\s-]/g, "");
+var realReg = (s) => /^[A-Z]{2}\d{1,2}[A-Z]{0,3}\d{3,4}$/.test(regKey(s));
+var tail = (s) => {
+  const d = digits(s);
+  return d.length >= 6 ? d.slice(-6) : "";
+};
+var phones = (s) => String(s ?? "").match(/[6-9]\d{9}/g) || (digits(s).length >= 10 ? [digits(s).slice(-10)] : []);
+var nameKey2 = (s) => up(s).replace(/^\d+\s*/, "").replace(/[^A-Z\u0900-\u097F]/g, "");
+var family = (v) => {
+  const s = up(v).replace(/[^A-Z0-9]/g, "");
+  if (!s) return "";
+  if (/^ACT/.test(s)) return /125/.test(s) ? "ACTIVA125" : "ACTIVA";
+  if (/^DIO/.test(s)) return /125/.test(s) ? "DIO125" : "DIO";
+  if (/^SP160/.test(s)) return "SP160";
+  if (/^SP/.test(s)) return "SP125";
+  if (/^(CB)?(SH|SHINE)/.test(s)) return /100/.test(s) ? "SHINE100" : "SHINE125";
+  return (/^(UNICORN|HORNET|LIVO|DREAM|NAVI|CBR?\d+|XBLADE|CLIQ|AVIATOR|GRAZIA|TWISTER)/.exec(s) || [s.slice(0, 5)])[0];
+};
+var NTH = ["first", "second", "third", "fourth", "fifth", "sixth", "seventh"];
+var nByKm = (km) => km <= 2200 ? 1 : km <= 7300 ? 2 : km <= 12800 ? 3 : km <= 20800 ? 4 : km <= 30500 ? 5 : km <= 43e3 ? 6 : 7;
+var NOT_PART = /^(CONSUM|SERVICE|WS\b|WS ?\(|LABOU?R|P-?\d+|COAT)/i;
+var isOil = (i) => /^0823[234]/.test(i.partNo || "") || /ENGINE ?OIL/i.test(i.description || "");
+var itemsOf = (b) => b.items?.length ? b.items : b.parts || [];
+function buildBook({ sd = [], customers = [], rto = [], invoices = [], records = [], parts = [] }, today) {
+  const kitRows = [], cars = [], byReg = /* @__PURE__ */ new Map(), byCh = /* @__PURE__ */ new Map(), byPh = /* @__PURE__ */ new Map(), byCust = /* @__PURE__ */ new Map();
+  const put = (v, o) => {
+    if (o.reg && !v.reg) {
+      v.reg = o.reg;
+      if (!byReg.has(o.reg)) byReg.set(o.reg, v);
+    }
+    if (o.ch && !v.ch) {
+      v.ch = o.ch;
+      if (!byCh.has(o.ch)) byCh.set(o.ch, v);
+    }
+    for (const p of o.ph || []) if (!v.ph.includes(p)) {
+      v.ph.push(p);
+      const l = byPh.get(p);
+      if (l) l.push(v);
+      else byPh.set(p, [v]);
+    }
+    if (o.cust && !v.cust) {
+      v.cust = o.cust;
+      byCust.set(o.cust, v);
+    }
+    if (o.name && !v.name) v.name = String(o.name).trim();
+    if (o.model && !v.model) v.model = String(o.model).trim();
+    if (!v.fam) v.fam = family(o.model);
+  };
+  const make = (o) => {
+    const v = { reg: "", ch: "", ph: [], name: "", model: "", fam: "", cust: "", sale: "", ins: "", visits: [], docs: [], rto: null };
+    cars.push(v);
+    put(v, o);
+    return v;
+  };
+  const absorb = (a, b) => {
+    for (const k of ["reg", "ch", "name", "model", "fam", "cust", "sale", "ins"]) if (!a[k]) a[k] = b[k];
+    a.ours = a.ours || b.ours;
+    a.rto = a.rto || b.rto;
+    a.visits.push(...b.visits);
+    a.docs.push(...b.docs);
+    if (a.reg) byReg.set(a.reg, a);
+    if (a.ch) byCh.set(a.ch, a);
+    if (a.cust) byCust.set(a.cust, a);
+    for (const p of b.ph) {
+      const l = byPh.get(p) || [], i = l.indexOf(b);
+      if (i >= 0) l.splice(i, 1);
+      if (!a.ph.includes(p)) a.ph.push(p);
+      if (!l.includes(a)) l.push(a);
+      byPh.set(p, l);
+    }
+    cars.splice(cars.indexOf(b), 1);
+    for (const k of kitRows) if (k.v === b) k.v = a;
+  };
+  const typo = (a, b) => a.length === b.length && [...a].filter((c, i) => c !== b[i]).length <= 2;
+  const find = (o, at = "") => {
+    if (o.cust && byCust.has(o.cust)) return byCust.get(o.cust);
+    const c = o.ch && byCh.get(o.ch), g = o.reg && byReg.get(o.reg);
+    if (c && g && c !== g && !c.reg && !g.ch) absorb(c, g);
+    if (c || g) return c || g;
+    const fam = family(o.model), nm = nameKey2(o.name);
+    let l = [...new Set((o.ph || []).flatMap((p) => byPh.get(p) || []))].filter((v) => !(o.reg && v.reg && v.reg !== o.reg && !(at && fam && typo(o.reg, v.reg))) && !(o.ch && v.ch && v.ch !== o.ch) && !(fam && v.fam && v.fam !== fam));
+    if (l.length > 1 && nm) {
+      const s = l.filter((v) => nameKey2(v.name) === nm);
+      if (s.length) l = s;
+    }
+    if (l.length > 1 && at) {
+      const s = l.filter((v) => !v.sale || v.sale <= at);
+      if (s.length) l = s;
+      l.sort((a, b) => (b.sale || "").localeCompare(a.sale || ""));
+    }
+    return l[0] || null;
+  };
+  const near = (o, at) => {
+    const v = find(o, at);
+    if (v) {
+      put(v, o);
+      return v;
+    }
+    return make(o);
+  };
+  for (const c of customers) {
+    const o = { cust: String(c._id || ""), reg: realReg(c.registrationNo || c.regNo) ? regKey(c.registrationNo || c.regNo) : "", ch: tail(c.chassisNo), ph: phones(c.phone || c.mobileNo), name: c.customerName || c.name, model: c.vehicleModel };
+    const old = o.ch && byCh.get(o.ch), v = old || make(o);
+    if (old) put(v, o);
+    v.ours = true;
+    if (day(c.invoiceDate)) v.sale = day(c.invoiceDate);
+    if (day(c.insDate)) v.ins = day(c.insDate);
+    if (c.insurance) v.insAmt = Number(c.insurance) || 0;
+  }
+  for (const r of rto) {
+    const o = { reg: realReg(r.regNo) ? regKey(r.regNo) : "", ch: tail(r.chassisNo), ph: phones(r.phone), name: r.name, model: r.model }, sale = day(r.saleDate);
+    let v = r.customerId && byCust.get(String(r.customerId)) || find(o, sale);
+    if (!v && nameKey2(r.name)) {
+      const l = cars.filter((x) => x.ours && nameKey2(x.name) === nameKey2(r.name) && (!x.fam || !o.model || x.fam === family(o.model)) && !x.rto);
+      if (l.length === 1) v = l[0];
+    }
+    if (v) put(v, o);
+    else v = make(o);
+    v.ours = true;
+    v.rto = r;
+    if (!v.sale && sale) v.sale = sale;
+    const ins = day(r.insDate);
+    if (ins >= "2024-06-01" && ins <= plus2(today, 1)) v.ins = v.ins || ins;
+  }
+  for (const d of sd) {
+    const k = up(d.regNo), pk = /^P-(\d{10})-(.*)$/.exec(k), o = { cust: "", reg: realReg(k) ? regKey(k) : "", ch: /^TEMP-\d{6}$/.test(k) ? k.slice(5) : "", ph: phones(d.phone || pk?.[1]), name: d.customerName, model: d.vehicle || (pk?.[2] !== "X" ? pk?.[2] : "") };
+    const known = d.customerId && byCust.get(String(d.customerId)), hit = known || find(o, day(d.purchaseDate));
+    const has = day(d.purchaseDate) || NTH.some((w) => d[`${w}ServiceDate`]) || Number(d.pendingAmount) > 0 || d.services?.length || d.insuranceStartDate || d.insuranceDate;
+    if (!hit && !has && !Object.keys(d.reminderState || {}).length) continue;
+    const v = hit || make(o);
+    if (hit) put(v, o);
+    v.docs.push({ ...d, regNo: k });
+    if (!v.sale && day(d.purchaseDate)) v.sale = day(d.purchaseDate);
+    NTH.forEach((w, i) => {
+      const t = day(d[`${w}ServiceDate`]);
+      if (t) v.visits.push({ date: t, km: Number(d[`${w}ServiceKm`]) || 0, n: i + 1, src: "app" });
+    });
+    (d.services || []).forEach((s) => {
+      if (!s.undone && day(s.date)) v.visits.push({ date: day(s.date), km: Number(s.km) || 0, n: Number(s.n) || 0, type: s.type || "", src: "app", sure: true });
+    });
+  }
+  const byNo = /* @__PURE__ */ new Map(), recOf = /* @__PURE__ */ new Map(), used0 = /* @__PURE__ */ new Set();
+  for (const b of invoices) if (b.invoiceType !== "vehicle") {
+    const k = up(b.invoiceNumber), l = byNo.get(k);
+    if (l) l.push(b);
+    else byNo.set(k, [b]);
+  }
+  for (const r of records) {
+    const k = parseInt(r.inv, 10);
+    if (!(k > 0) || !day(r.date)) continue;
+    const nm = nameKey2(r.name), ph = phones(r.phone);
+    let best = null;
+    [0, -1, 1, -2].forEach((o, i) => {
+      for (const b of byNo.get(String(k + o)) || []) {
+        const bn = nameKey2(b.customerName), g = Math.abs(num2(day(b.invoiceDate) || day(r.date)) - num2(day(r.date)));
+        if (recOf.has(b) || g > 120 || !(nm && bn && nm.slice(0, 4) === bn.slice(0, 4) || phones(b.customerPhone).some((p) => ph.includes(p)))) continue;
+        const s = g + i * 3;
+        if (!best || s < best.s) best = { b, s };
+      }
+    });
+    if (best) {
+      recOf.set(best.b, r);
+      used0.add(r);
+    }
+  }
+  for (const b of invoices) {
+    if (b.invoiceType === "vehicle") continue;
+    const R = recOf.get(b), t = day(R?.date) || day(b.invoiceDate);
+    if (!t || t > today) continue;
+    const V = b.vehicleDetails || {}, S = b.serviceDetails || {}, items = itemsOf(b), reg = realReg(b.regNo || V.regNo) ? b.regNo || V.regNo : R?.regNo;
+    const n = Number(R?.n) || Number(b.serviceNumber) || Number((/^(\d)\s*(?:st|nd|rd|th)/i.exec(S.service || "") || [])[1]) || 0, km = Number(b.serviceKm || S.serviceKm || R?.km) || 0;
+    const o = { reg: realReg(reg) ? regKey(reg) : "", ch: tail(b.frameNo || V.chassisNo), ph: phones(`${b.customerPhone || ""} ${R?.phone || ""}`), name: b.customerName, model: b.vehicle || V.name };
+    const work = R || n || km || items.some(isOil) || items.some((i) => /^SERVICE/i.test(i.partNo || "") || /FREE SERVICE/i.test(i.description || ""));
+    if (!work || !o.reg && !o.ch && !o.ph.length) continue;
+    const v = near(o, t), x = { date: t, km, n, type: /free/i.test(b.serviceType || S.serviceType || "") ? "FREE" : /paid/i.test(b.serviceType || S.serviceType || "") ? "PAID" : "", bill: b.invoiceNumber || "", src: "bill", sure: !!R?.n };
+    v.visits.push(x);
+    if (items.length) kitRows.push({ v, x, items });
+  }
+  for (const r of records) {
+    if (used0.has(r)) continue;
+    const t = day(r.date);
+    if (!t || t > today) continue;
+    const o = { reg: realReg(r.regNo) ? regKey(r.regNo) : "", ch: "", ph: phones(r.phone), name: r.name, model: r.vehicle };
+    if (!o.reg && !o.ph.length) continue;
+    near(o, t).visits.push({ date: t, km: Number(r.km) || 0, n: Number(r.n) || 0, type: r.type || "", bill: "", src: "excel", sure: !!r.n });
+  }
+  for (const v of cars) {
+    v.visits.sort((a, b) => a.date.localeCompare(b.date) || (b.sure ? 1 : 0) - (a.sure ? 1 : 0));
+    const out = [];
+    for (const x of v.visits) {
+      const p = out[out.length - 1];
+      if (p && num2(x.date) - num2(p.date) <= 6 && !(p.n && x.n && p.n !== x.n && p.sure && x.sure)) {
+        if (x.n && (!p.n || x.sure && !p.sure)) {
+          p.n = x.n;
+          p.sure = x.sure;
+        }
+        p.km = Math.max(p.km, x.km);
+        p.type = p.type || x.type;
+        p.bill = p.bill || x.bill;
+        x.into = p;
+        continue;
+      }
+      out.push({ ...x, self: x });
+      x.into = out[out.length - 1];
+    }
+    let cur = 0, prev = null, topKm = 0;
+    for (const x of out) {
+      const gap = prev ? num2(x.date) - num2(prev.date) : 999;
+      if (x.km && x.km < topKm) x.km = 0;
+      topKm = Math.max(topKm, x.km);
+      if (x.n > cur) cur = x.n;
+      else if (!x.n || prev) {
+        if (!cur) cur = v.sale && num2(x.date) - num2(v.sale) <= 100 ? 1 : x.km ? nByKm(x.km) : v.sale ? 1 : 0;
+        else if (gap >= 40) cur += 1;
+      }
+      x.n = cur;
+      prev = x;
+    }
+    v.visits = out;
+  }
+  const kits = /* @__PURE__ */ new Map(), kitOf = (f, n) => kits.get(`${f}|${Math.min(n, 5)}`) || kits.get(`${f}|*`) || null;
+  const tally = (k, items) => {
+    let g = kits.get(k);
+    if (!g) kits.set(k, g = { bills: 0, p: /* @__PURE__ */ new Map() });
+    g.bills++;
+    const seen = /* @__PURE__ */ new Set();
+    for (const i of items) {
+      const c = up(i.partNo || i.description), qty = Number(i.quantity ?? i.qty) || 1;
+      if (!c || seen.has(c) || NOT_PART.test(c) || NOT_PART.test(up(i.description))) continue;
+      seen.add(c);
+      const e = g.p.get(c) || { code: c, name: up(i.description || i.partName), n: 0, q: 0 };
+      e.n++;
+      e.q += qty;
+      g.p.set(c, e);
+    }
+  };
+  for (const { v, x, items } of kitRows) {
+    const n = x.into?.n || x.n;
+    if (v.fam && items.some(isOil)) {
+      tally(`${v.fam}|*`, items);
+      if (n) tally(`${v.fam}|${Math.min(n, 5)}`, items);
+    }
+  }
+  for (const [k, g] of kits) {
+    if (g.bills < 4) {
+      kits.delete(k);
+      continue;
+    }
+    g.list = [...g.p.values()].filter((e) => e.n / g.bills >= 0.5 && e.n >= 2).sort((a, b) => b.n - a.n).map((e) => ({ code: e.code, name: e.name, qty: Math.max(1, Math.round(e.q / e.n)) }));
+  }
+  const stock = /* @__PURE__ */ new Map();
+  for (const p of parts) for (const c of [p.partNumber, p.partNo, ...p.aliases || []]) if (up(c) && !stock.has(up(c))) stock.set(up(c), Number(p.stock ?? p.quantity) || 0);
+  const used = /* @__PURE__ */ new Set();
+  for (const v of cars) {
+    const olds = [...new Set(v.docs.map((d) => d.regNo).filter(Boolean))];
+    v.key = v.reg || (v.ch ? `TEMP-${v.ch}` : "") || olds[0] || (v.ph[0] ? `P-${v.ph[0]}-${v.fam || "X"}` : `N-${nameKey2(v.name)}`);
+    if (used.has(v.key)) v.key = v.ch && !used.has(`TEMP-${v.ch}`) ? `TEMP-${v.ch}` : `${v.key}-2`;
+    used.add(v.key);
+    v.olds = olds.filter((k) => k !== v.key);
+    const L = v.visits[v.visits.length - 1];
+    v.next = null;
+    if (L) {
+      const K = v.visits.filter((x) => x.km > 0), b = K[K.length - 1], a = K.filter((x) => num2(b?.date || today) - num2(x.date) >= 20).pop();
+      let rate = 0;
+      if (b && a && b.km > a.km) rate = (b.km - a.km) / (num2(b.date) - num2(a.date));
+      else if (b && v.sale && num2(b.date) - num2(v.sale) >= 15) rate = b.km / (num2(b.date) - num2(v.sale));
+      rate = rate ? Math.min(120, Math.max(4, rate)) : 0;
+      const byKm = L.km && rate ? Math.round(GAP_KM / rate) : 0, days = byKm ? Math.max(MIN_DAYS, Math.min(GAP_DAYS, byKm)) : GAP_DAYS;
+      const n = L.n ? L.n + 1 : 0;
+      v.next = { n, date: plus2(L.date, days), km: L.km ? Math.round((L.km + GAP_KM) / 100) * 100 : 0, by: byKm && byKm < GAP_DAYS ? "km" : "days", kmNow: L.km && rate ? Math.round((L.km + rate * (num2(today) - num2(L.date))) / 50) * 50 : 0, last: { date: L.date, km: L.km, n: L.n, bill: L.bill } };
+    } else if (v.sale) v.next = { n: 1, date: plus2(v.sale, FIRST_DAYS), km: FIRST_KM, by: "days", kmNow: 0, last: null };
+    if (v.next) {
+      v.next.kind = v.next.n ? v.next.n <= 3 ? "FREE" : "PAID" : "";
+      const g = v.fam ? kitOf(v.fam, v.next.n || 9) : null;
+      v.next.kit = (g?.list || []).slice(0, 8).map((p) => ({ ...p, stock: stock.has(p.code) ? stock.get(p.code) : null }));
+    }
+  }
+  return { cars, kits, stock };
+}
+function bookToMap(book) {
+  const map = {};
+  for (const v of book.cars) {
+    const r = {}, state = {}, docs = [...v.docs].sort((a, b) => String(day(b.updatedAt) && new Date(b.updatedAt).toISOString()).localeCompare(String(day(a.updatedAt) && new Date(a.updatedAt).toISOString())));
+    const pay = docs.find((d) => d.pendingAmount !== void 0 && d.pendingAmount !== null && d.pendingAmount !== "");
+    for (const d of docs) {
+      for (const [k, x] of Object.entries(d)) {
+        if (["_id", "__v", "regNo", "createdAt", "updatedAt", "reminderState", "services"].includes(k) || x === "" || x === null || x === void 0) continue;
+        if (["pendingAmount", "paymentDueDate", "paymentReceivedDate"].includes(k) && d !== pay) continue;
+        if (r[k] === void 0) r[k] = x;
+      }
+      if (d.services?.length) r.services = [...r.services || [], ...d.services];
+      for (const [rid, s] of Object.entries(d.reminderState || {})) {
+        const i = up(rid).lastIndexOf(d.regNo), id = i > 0 ? rid.slice(0, i) + v.key : rid;
+        if (!state[id] || String(s?.updatedAt || "") > String(state[id]?.updatedAt || "")) state[id] = s;
+      }
+    }
+    const set = (k, x) => {
+      if (x && !r[k]) r[k] = x;
+    };
+    r.regNo = v.key;
+    r.reminderState = state;
+    set("customerName", v.name);
+    set("phone", v.ph[0]);
+    set("vehicle", v.model);
+    set("customerId", v.cust);
+    set("purchaseDate", v.sale);
+    if (v.ins && !r.insuranceStartDate) r.insuranceStartDate = v.ins;
+    for (const x of v.visits) {
+      const w = NTH[x.n - 1];
+      if (!w) continue;
+      set(`${w}ServiceDate`, x.date);
+      if (x.km && r[`${w}ServiceDate`] === x.date) set(`${w}ServiceKm`, String(x.km));
+    }
+    r.ours = !!v.ours;
+    r.next = v.next;
+    r.lastVisit = v.next?.last || null;
+    r.reg = v.reg;
+    r.chassis = v.ch;
+    r.visitCount = v.visits.length;
+    r.olds = v.olds;
+    if (v.rto) r.rto = v.rto;
+    map[v.key] = r;
+  }
+  return map;
+}
+function partsNeed(list, days = 15, past = 15) {
+  const need = /* @__PURE__ */ new Map();
+  let cars = 0;
+  for (const r of list) {
+    if (r.type !== "service" || r.closed || !r.kit?.length || r.daysRemaining === null || r.daysRemaining > days || r.daysRemaining < -past) continue;
+    cars++;
+    for (const p of r.kit) {
+      const e = need.get(p.code) || { code: p.code, name: p.name, need: 0, stock: p.stock, cars: 0 };
+      e.need += p.qty;
+      e.cars++;
+      need.set(p.code, e);
+    }
+  }
+  const l = [...need.values()].map((e) => ({ ...e, short: e.stock === null ? 0 : Math.max(0, e.need - Math.max(0, e.stock)) })).sort((a, b) => b.short - a.short || b.need - a.need);
+  return { days, cars, parts: l, short: l.filter((e) => e.short > 0).length };
+}
+
+// api/_reminderSender.js
+var DAY3 = 864e5;
 var SLOTS = [
   { n: 1, at: "10:00", types: ["service"], label: "🔧 सर्विस" },
   { n: 2, at: "11:00", types: ["payment"], label: "💳 पैसे" },
@@ -514,41 +977,21 @@ var SLOTS = [
 var LAST_TIME = "20:30";
 var MAX_EACH = 6;
 var MAX_OLD = 2;
-var ANY_SLOT = ["manual", "followup"];
+var ANY_SLOT = ["manual", "followup", "booking"];
 var istHM = (ms) => new Date(ms + 330 * 6e4).toISOString().slice(11, 16);
-var digits = (p) => String(p || "").replace(/\D/g, "").slice(-10);
+var digits2 = (p) => String(p || "").replace(/\D/g, "").slice(-10);
 var money = (n) => `₹${Math.round(Number(n) || 0).toLocaleString("en-IN")}`;
-var num2 = (ds) => Math.round(Date.parse(`${ds}T00:00:00Z`) / DAY2);
+var num3 = (ds) => Math.round(Date.parse(`${ds}T00:00:00Z`) / DAY3);
 var isDup = (e) => e?.code === 11e3 || /E11000/.test(e?.message || "");
 var rungOf = (r) => {
   const d = r.daysRemaining;
   if (r.type === "insurance" && d !== null && d >= 0) return d <= 4 ? d : null;
+  if (r.type === "insurance-renewal" && d !== null && d > 7) return d <= 15 ? 15 : d <= 30 ? 30 : null;
   return ladderRung(d);
 };
 var keyOf = (r) => `${r.id}@${rungOf(r)}@${istDay(r.dueDate) || "x"}`;
-function rtoReminders(rows, today) {
-  const real = (s) => /^[A-Z]{2}\d{1,2}[A-Z]{0,3}\d{3,4}$/.test(String(s || "").toUpperCase().replace(/[\s-]/g, ""));
-  const ok = (s) => /^\d{4}-\d{2}-\d{2}$/.test(String(s || "")) && s >= "2024-06-01" && num2(s) <= num2(today) + 1;
-  return rows.filter((r) => !r.rtoDate && !r.doneInApp && !real(r.regNo)).map((r) => {
-    const base = ok(r.insDate) ? r.insDate : ok(r.saleDate) ? r.saleDate : "";
-    if (!base) return null;
-    const due = new Date((num2(base) + 7) * DAY2).toISOString().slice(0, 10);
-    return {
-      id: `rto-${r._id}`,
-      type: "insurance",
-      title: "🚗 RTO बाक़ी",
-      customerName: r.name || "—",
-      customerPhone: r.phone || "",
-      vehicle: r.model || "",
-      regNo: "",
-      daysRemaining: num2(due) - num2(today),
-      dueDate: due,
-      notifiable: true,
-      url: "/rto"
-    };
-  }).filter(Boolean);
-}
-async function collect(db, today) {
+var F = (l) => Object.fromEntries(l.split(" ").map((k) => [k, 1]));
+async function readBook(db, today) {
   const all = async (name, q = {}, projection) => {
     try {
       return await db.collection(name).find(q, projection ? { projection } : void 0).toArray();
@@ -556,28 +999,48 @@ async function collect(db, today) {
       return [];
     }
   };
-  const [sd, custs, manual, leads, fus, rto] = await Promise.all([
+  const [sd, customers, rto, invoices, records, parts] = await Promise.all([
     db.collection("servicedatas").find({}).toArray(),
     // यह न मिले तो error ऊपर जाए (slot दोबारा चलेगा)
-    all("customers", {}, { customerName: 1, name: 1, phone: 1, registrationNo: 1, regNo: 1, vehicleModel: 1 }),
-    all("reminders", { status: { $nin: ["completed", "cancelled"] } }),
-    all("visitors", { nextFollowUp: { $nin: ["", null] } }),
-    all("followups", {}, { reminderId: 1, date: 1, status: 1, note: 1, nextCallDate: 1 }),
-    all("rtorecords", { doneInApp: { $ne: true } }, { name: 1, phone: 1, model: 1, regNo: 1, rtoDate: 1, insDate: 1, saleDate: 1, doneInApp: 1 })
+    all("customers", {}, F("customerName name phone mobileNo registrationNo regNo vehicleModel chassisNo invoiceDate insDate")),
+    all("rtorecords", {}, F("name phone model regNo rtoDate insDate saleDate doneInApp chassisNo customerId")),
+    all("invoices", { invoiceType: { $ne: "vehicle" } }, F("invoiceType invoiceNumber invoiceDate customerName customerPhone vehicle regNo frameNo serviceKm serviceNumber serviceType serviceDetails.service serviceDetails.serviceKm serviceDetails.serviceType vehicleDetails.name vehicleDetails.regNo vehicleDetails.chassisNo items.partNo items.description items.quantity items.qty parts.partNo parts.description parts.quantity")),
+    all("servicerecords", {}),
+    all("parts", {}, F("partNumber partNo aliases stock"))
   ]);
-  const map = {};
-  sd.forEach((r, i) => {
-    const k = String(r.regNo || r._id || i);
-    map[map[k] ? `${k} ` : k] = r;
-  });
-  const log = {};
+  return buildBook({ sd, customers, rto, invoices, records, parts }, today);
+}
+async function listAll(db, today) {
+  const all = async (name, q = {}, projection) => {
+    try {
+      return await db.collection(name).find(q, projection ? { projection } : void 0).toArray();
+    } catch {
+      return [];
+    }
+  };
+  const [book, manual, leads, fus, trackers, bookings] = await Promise.all([
+    readBook(db, today),
+    all("reminders", { status: { $ne: "cancelled" } }),
+    all("visitors", { nextFollowUp: { $nin: ["", null] } }),
+    all("followups", {}, F("reminderId date status note nextCallDate by")),
+    all("paymenttrackers", { status: "active" }, F("customerId customerName customerPhone vehicleModel regNo type status pendingAmount dueDate source sdKey entries.amount notes")),
+    all("appointments", { date: { $gte: new Date((num3(today) - 3) * DAY3).toISOString().slice(0, 10) } })
+  ]);
+  const map = bookToMap(book), log = {};
+  const now = new Map(Object.values(map).flatMap((r) => (r.olds || []).map((k) => [k, r.regNo])));
   [...fus].sort((a, b) => String(a.date).localeCompare(String(b.date))).forEach((f) => {
-    (log[f.reminderId] ||= []).push(f);
+    let id = String(f.reminderId || "");
+    const m = /^([a-z]+(?:-(?:\d+(?:st|nd|rd|th)|next))?-)(.+)$/.exec(id);
+    if (m && now.has(m[2])) id = m[1] + now.get(m[2]);
+    (log[id] ||= []).push({ date: f.date, status: f.status, note: f.note, nextCallDate: f.nextCallDate, by: f.by });
   });
-  const { reminders } = buildReminders(map, custs, log, manual, leads, today);
-  const rtos = rtoReminders(rto, today);
-  const rtoPhones = new Set(rtos.map((r) => digits(r.customerPhone)).filter(Boolean));
-  return [...reminders.filter((r) => !(r.type === "insurance" && rtoPhones.has(digits(r.customerPhone)))), ...rtos].filter((r) => !r.closed && !r.snoozed && r.notifiable && r.daysRemaining !== null);
+  const since = Date.now() - 45 * DAY3, mine = manual.filter((m) => m.status !== "completed" || !m.completedAt || +new Date(m.completedAt) > since);
+  const { reminders } = buildReminders(map, [], log, mine, leads, today, { book: true, trackers, bookings });
+  return { reminders, log, map, need: partsNeed(reminders) };
+}
+async function collect(db, today) {
+  const { reminders } = await listAll(db, today);
+  return reminders.filter((r) => !r.closed && !r.snoozed && r.notifiable && r.daysRemaining !== null);
 }
 function countsOf(live) {
   const c = { today: 0, tomorrow: 0, overdue: 0, week: 0 };
@@ -635,12 +1098,12 @@ var score = (r) => {
   return 7;
 };
 function textOf(r, extra) {
-  const d = r.daysRemaining, ph = digits(r.customerPhone);
-  const when = d === 0 ? r.type === "insurance" ? "🔴 आज आख़िरी दिन!" : "📅 आज है" : d === 1 ? "⏰ कल है" : d > 1 ? `⏰ ${d} दिन बाक़ी` : r.type === "insurance" ? `🚨 ${-d} दिन से पेनल्टी लग रही` : `🚨 ${-d} दिन ऊपर हो गए`;
+  const d = r.daysRemaining, ph = digits2(r.customerPhone);
+  const when = d === 0 ? r.type.startsWith("insurance") ? "🔴 आज आख़िरी दिन!" : "📅 आज है" : d === 1 ? "⏰ कल है" : d > 1 ? `⏰ ${d} दिन बाक़ी` : r.type === "insurance" ? `🚨 ${-d} दिन से पेनल्टी लग रही` : `🚨 ${-d} दिन ऊपर हो गए`;
   const same = r.source === "manual" && r.customerName === r.title;
   return {
     title: same ? r.title : `${r.customerName} — ${r.title}`,
-    body: [when + (r.amount ? ` · ${money(r.amount)}` : ""), [r.vehicle && `🏍 ${r.vehicle}`, ph && `📞 ${ph}`].filter(Boolean).join(" · "), extra ? `➕ इनके ${extra} और काम बाक़ी` : ""].filter(Boolean).join("\n"),
+    body: [when + (r.amount ? ` · ${money(r.amount)}` : "") + (r.type === "service" && r.dueKm ? ` · ${Number(r.dueKm).toLocaleString("en-IN")} KM` : ""), [r.vehicle && `🏍 ${r.vehicle}`, ph && `📞 ${ph}`].filter(Boolean).join(" · "), extra ? `➕ इनके ${extra} और काम बाक़ी` : ""].filter(Boolean).join("\n"),
     url: r.url || `/reminders?rid=${encodeURIComponent(r.id)}&focus=${encodeURIComponent(r.customerName)}&phone=${ph}&type=${r.type}`,
     tag: `vph-${r.id}`,
     type: r.type
@@ -676,7 +1139,7 @@ async function runReminders(db, webpush, { slot = null, source = "vercel", note 
   if (!mine.length) return { ok: true, mode: "already-done" };
   const ids = mine.map((s) => `${today}#${s.n}`);
   try {
-    const [subs, live] = await Promise.all([activeSubs(db), collect(db, today)]);
+    const [subs, L] = await Promise.all([activeSubs(db), listAll(db, today)]), live = L.reminders.filter((r) => !r.closed && !r.snoozed && r.notifiable && r.daysRemaining !== null);
     const save = async (x) => {
       await runs.updateMany({ _id: { $in: ids } }, { $set: x }).catch(() => {
       });
@@ -693,7 +1156,7 @@ async function runReminders(db, webpush, { slot = null, source = "vercel", note 
     const c = countsOf(live);
     if (c.today + c.tomorrow + c.overdue > 0 && await claim(runs, `${today}#सार`, { day: today })) {
       const by = (t) => live.filter((r2) => r2.daysRemaining <= 1 && t.includes(r2.type)).length;
-      const parts = [["🔧 सर्विस", ["service"]], ["💳 पैसे", ["payment"]], ["🛡️ Insurance", ["insurance-renewal"]], ["🚗 RTO", ["insurance"]], ["📞 call/काम", ANY_SLOT]].map(([l, t]) => [l, by(t)]).filter((x) => x[1]).map(([l, n]) => `${l} ${n}`).join(" · ");
+      const parts = [["🔧 सर्विस", ["service"]], ["💳 पैसे", ["payment"]], ["🛡️ Insurance", ["insurance-renewal"]], ["🚗 RTO", ["insurance"]], ["📞 call/काम", ANY_SLOT]].map(([l, t]) => [l, by(t)]).filter((x) => x[1]).map(([l, n]) => `${l} ${n}`).concat(L.need.short ? [`🔩 ${L.need.short} parts कम पड़ेंगे`] : []).join(" · ");
       const r = await pushTo(db, webpush, subs, { title: "🔔 VP Honda — आज के काम", body: `📅 आज ${c.today} · ⏰ कल ${c.tomorrow} · 🚨 निकल चुके ${c.overdue}
 ${parts}`, url: "/reminders", tag: `vph-day-${today}` });
       add(r);
@@ -707,7 +1170,7 @@ ${parts}`, url: "/reminders", tag: `vph-day-${today}` });
     const fresh = cand.filter((r) => !gone.has(keyOf(r))).sort((a, b) => score(a) - score(b) || (b.amount || 0) - (a.amount || 0) || b.daysRemaining - a.daysRemaining);
     const people = /* @__PURE__ */ new Map();
     for (const r of fresh) {
-      const k = r.source === "manual" ? r.id : digits(r.customerPhone) || `${r.customerName}|${r.regNo}`;
+      const k = r.source === "manual" ? r.id : digits2(r.customerPhone) || `${r.customerName}|${r.regNo}`;
       if (people.has(k)) people.get(k).extra++;
       else people.set(k, { r, extra: 0 });
     }
@@ -765,7 +1228,9 @@ async function statusOf(db, deviceId = "", now = Date.now()) {
   activeSubs,
   collect,
   countsOf,
+  listAll,
   pushTo,
+  readBook,
   runReminders,
   statusOf
 });

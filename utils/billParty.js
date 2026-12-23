@@ -22,7 +22,7 @@ async function partyOf(inv) {
   if (c && t && S.tail(c.chassisNo) && S.tail(c.chassisNo) !== t) c = null;                     // एक ग्राहक की दूसरी गाड़ी
   if (!c && t) c = await one({ chassisNo: new RegExp(`${t}\\s*$`) });
   if (!c && reg.length > 6) c = await one({ registrationNo: new RegExp(`^\\s*${reg.split('').join('[\\s-]*')}\\s*$`, 'i') });
-  if (c) return { ...take(c, WHO), ...take(c, CAR), ours: true };
+  if (c) return { ...take(c, WHO), ...take(c, CAR), ours: true, id: String(c._id) };
   // गाड़ी नहीं मिली पर वही आदमी (नाम और मोबाइल दोनों) → सिर्फ़ उसका पता
   const ph = (String(inv.customerPhone || '').match(/[6-9]\d{9}/) || [''])[0];
   c = ph ? await one({ phone: new RegExp(ph) }) : null;

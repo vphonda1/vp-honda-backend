@@ -339,11 +339,13 @@ function lastServiceDate(sd) {
   for (const k of keys) { const v = parseD(sd?.[k]); if (v !== null) return v; }
   return null;
 }
-/** बीमा ख़त्म होने की तारीख़ (शुरू + 365 दिन); renew हो चुका हो तो null */
+/** बीमा ख़त्म होने की तारीख़ (शुरू + 1 साल, फिर हर साल); renew हो चुका हो तो null */
 function insuranceExpiry(sd) {
   if (!sd || sd.insuranceRenewed) return null;
   const start = parseD(sd.insuranceStartDate || sd.insuranceDate);
-  return start === null ? null : start + 365 * DAY;
+  if (start === null) return null;
+  let k = 1; while (k < 15 && start + (365 * k + Math.floor(k / 4) - 1) * DAY < istDay(Date.now()) - 45 * DAY) k++;      // 🆕 हर साल फिर — दो साल पुरानी गाड़ी में "एक साल पहले ख़त्म" न दिखे
+  return start + (365 * k + Math.floor(k / 4) - 1) * DAY;
 }
 /** RTO बाक़ी? बीमा हुआ पर rtoDoneDate नहीं → deadline = बीमा + 7 दिन */
 function rtoPending(sd) {
