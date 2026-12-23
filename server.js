@@ -284,6 +284,8 @@ app.use('/api/entry',            require('./routes/entry'));          // 🆕 �
 app.use('/api/leaves',           require('./routes/leaves'));         // 🆕 🌴 छुट्टी के आवेदन
 app.use('/api/expenses',         require('./routes/expenses'));       // 🆕 🧾 बिजली, मेंटेनेंस…
 app.use('/api/messages',         require('./routes/messages'));
+app.use('/api/meetings',         require('./routes/meetings'));       // 🆕 🎥 वीडियो मीटिंग
+app.use('/api/birthdays',        require('./routes/birthdays'));      // 🆕 🎂 ग्राहक और नॉमिनी के जन्मदिन
 app.use('/api/payment-tracker',  paymentTracker);
 app.use('/api/payment-receipts', paymentReceipts);
 app.use('/api/staff-modules',    require('./routes/staffModules'));
