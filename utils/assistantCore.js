@@ -28,10 +28,14 @@ const b64 = (s) => Buffer.from(s).toString('base64url');
 const unb64 = (s) => Buffer.from(s, 'base64url').toString('utf8');
 
 function signToken(payload, days = 30) {
-  const body = b64(JSON.stringify({ ...payload, exp: Date.now() + days * DAY }));
+  const body = b64(JSON.stringify({ ...payload, iat: Date.now(), exp: Date.now() + days * DAY }));
   const sig = crypto.createHmac('sha256', secret()).update(body).digest('base64url');
   return `${body}.${sig}`;
 }
+
+// 🆕 password बदला / "सब फ़ोन logout" → उस खाते के इससे पुराने token बंद (utils/accounts.js भरता है)
+const REVOKED = new Map();
+const revoke = (uid, ts) => REVOKED.set(String(uid), Number(ts) || 0);
 
 function verifyToken(token) {
   if (!token || typeof token !== 'string' || token.length > 2000) return null;
@@ -43,6 +47,7 @@ function verifyToken(token) {
   try {
     const p = JSON.parse(unb64(body));
     if (!p || !p.exp || p.exp < Date.now()) return null;
+    if ((p.iat || p.exp - 30 * DAY) < (REVOKED.get(String(p.uid)) || 0)) return null;
     return p;
   } catch { return null; }
 }
@@ -70,16 +75,16 @@ function tierOf(user) {
 }
 
 const ALL_TYPES = ['summary', 'sales', 'stock', 'jobcard', 'servicedue', 'pending', 'payments', 'insurance',
-  'rto', 'enquiry', 'docs', 'staff', 'salary', 'profit', 'reminders', 'customers'];
+  'rto', 'enquiry', 'docs', 'staff', 'salary', 'profit', 'reminders', 'customers', 'parts', 'bills', 'sop', 'leave', 'expense'];      // expense = सिर्फ़ मालिक
 
 /** हर tier को कौन सी रिपोर्ट. salary: owner = सबकी, बाक़ी = सिर्फ़ अपनी */
 const ALLOWED = {
   owner:   ALL_TYPES,
   manager: ['summary', 'sales', 'stock', 'jobcard', 'servicedue', 'pending', 'payments', 'insurance', 'rto',
-            'enquiry', 'docs', 'staff', 'salary', 'reminders', 'customers'],
+            'enquiry', 'docs', 'staff', 'salary', 'reminders', 'customers', 'parts', 'bills', 'sop', 'leave'],
   staff:   ['summary', 'sales', 'stock', 'servicedue', 'pending', 'payments', 'insurance', 'rto', 'enquiry',
-            'docs', 'salary', 'reminders', 'customers'],
-  service: ['summary', 'stock', 'jobcard', 'servicedue', 'salary', 'reminders'],
+            'docs', 'salary', 'reminders', 'customers', 'parts', 'sop', 'leave'],
+  service: ['summary', 'stock', 'jobcard', 'servicedue', 'salary', 'reminders', 'parts', 'sop', 'leave'],
   viewer:  ['summary'],
 };
 
@@ -366,6 +371,28 @@ function trackerDue(t, now = Date.now()) {
   return { paid, remaining, nextDue, nextDr: daysFrom(nextDue, now), lastPay: lastPay || null };
 }
 
+// 6½) 🔩 पार्ट ढूँढना — बोला हिंदी में, list में नाम अंग्रेज़ी में ("ब्रेक शू" = "SHOE SET, BRAKE")
+const PART_WORDS = [
+  ['chain', 'चेन', 'चैन'], ['seat', 'सीट'], ['brake', 'ब्रेक', 'break'], ['shoe', 'शू', 'शूज'], ['clutch', 'क्लच'], ['cable', 'केबल', 'तार'], ['air', 'एयर', 'हवा'],
+  ['plug', 'प्लग'], ['filter|element', 'फिल्टर', 'filter'], ['oil', 'ऑयल', 'आयल', 'तेल'], ['mirror', 'शीशा', 'मिरर', 'दर्पण'], ['tyre|tire', 'टायर', 'tyre', 'tire'],
+  ['tube', 'ट्यूब'], ['battery', 'बैटरी', 'बैट्री'], ['bulb', 'बल्ब'], ['light|lamp', 'लाइट', 'light'], ['horn', 'हॉर्न', 'हार्न'], ['handle', 'हैंडल', 'हेंडल'],
+  ['lever', 'लीवर'], ['lock', 'लॉक', 'ताला'], ['key', 'चाबी'], ['belt', 'बेल्ट', 'पट्टा'], ['piston', 'पिस्टन'], ['ring', 'रिंग'], ['gasket', 'गैसकेट', 'गास्केट'],
+  ['bearing|brg', 'बेयरिंग', 'बेरिंग', 'bearing'], ['fender|mudguard', 'मडगार्ड', 'mudguard'], ['muffler|silencer', 'साइलेंसर', 'silencer'], ['winker|indicator', 'इंडिकेटर', 'indicator'],
+  ['switch', 'स्विच'], ['kit', 'किट'], ['sprocket', 'स्प्रॉकेट', 'गरारी'], ['disc|disk', 'डिस्क', 'disc', 'disk'], ['pad', 'पैड'], ['cover', 'कवर'], ['grip', 'ग्रिप'],
+  ['step|footrest', 'फुटरेस्ट', 'footrest'], ['stand', 'स्टैंड'], ['shock|cushion', 'शॉकर', 'shocker'], ['seal', 'सील'], ['valve', 'वाल्व'], ['bolt', 'बोल्ट'], ['nut', 'नट'],
+  ['washer', 'वॉशर'], ['guard', 'गार्ड'], ['helmet', 'हेलमेट'], ['roller', 'रोलर'], ['wheel', 'पहिया', 'व्हील'], ['carburetor', 'कार्बोरेटर'], ['relay', 'रिले'], ['pump', 'पंप'],
+];
+const plainWord = (w) => String(w || '').toLowerCase().normalize('NFC').replace(/\u093C/g, '');
+const PART_ALT = new Map();
+PART_WORDS.forEach(([alts, ...ws]) => { const a = alts.split('|'); [...a, ...ws].forEach(w => PART_ALT.set(plainWord(w), a)); });
+/** पूछे नाम से मिलने वाला part? (हर शब्द मिले) — partMatcher('ब्रेक शू')('SHOE SET, BRAKE') → true */
+function partMatcher(q) {
+  const ws = plainWord(q).replace(/[^\p{L}\p{M}\p{N}\s]/gu, ' ').split(/\s+/).filter(Boolean);
+  if (!ws.length) return () => false;
+  const need = ws.map(w => PART_ALT.get(w) || [/[\u0900-\u097F]/.test(w) ? translit(w) : w]);
+  return (name) => { const n = String(name || '').toLowerCase(); return need.every(a => a.some(x => x.length > 1 && n.includes(x))); };
+}
+
 // ════════════════════════════════════════════════════════════════════════════
 // 7) cache (अधिकतम 200, पुराना हटे) और rate-limit
 // ════════════════════════════════════════════════════════════════════════════
@@ -404,7 +431,7 @@ function scrub(q) {
 }
 const AI_ACTIONS = ['report', 'lookup', 'guide', 'unknown'];
 const AI_RANGES = ['today', 'yesterday', 'tomorrow', 'week', 'nextweek', 'lastweek', 'month', 'lastmonth', 'all', ''];
-const AI_INTENTS = ['vehicle', 'phone', 'due', 'payment', 'service', 'insurance', 'rto', 'docs', 'photo', 'signature', 'salary'];
+const AI_INTENTS = ['vehicle', 'phone', 'due', 'payment', 'service', 'insurance', 'rto', 'docs', 'photo', 'signature', 'salary', 'attendance'];
 /** AI के जवाब से सिर्फ़ schema वाले मान — उसका लिखा पाठ कभी नहीं */
 function cleanAi(obj, guideKeys = []) {
   if (!obj || typeof obj !== 'object') return null;
@@ -418,11 +445,11 @@ function cleanAi(obj, guideKeys = []) {
 }
 
 module.exports = {
-  DAY, IST, signToken, verifyToken, safeEqual,
+  DAY, IST, secret, signToken, verifyToken, revoke, safeEqual,
   tierOf, ALL_TYPES, ALLOWED, CARD_PARTS, TIER_LABEL,
   istDay, istParts, istMonthStart, isoDay, rangeBounds, inRange, parseD, daysFrom, fmtD, dueText,
   phone10, maskPhone, rs, last, escRe,
   translit, skel, skelWord, nameScore, firstLetterRegex,
   nextService, lastServiceDate, insuranceExpiry, rtoPending, closedState, trackerDue,
-  cacheGet, cacheSet, rateOk, scrub, cleanAi, AI_INTENTS,
+  cacheGet, cacheSet, rateOk, scrub, cleanAi, AI_INTENTS, partMatcher,
 };

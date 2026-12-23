@@ -1,0 +1,91 @@
+// ════════════════════════════════════════════════════════════════════════════
+// utils/billKey.js — एक bill की एक ही पहचान 🆕
+//
+// पहले पहचान सिर्फ़ "नंबर" थी. पर गाड़ी का bill #5 और पार्ट्स का bill #5 दो अलग
+// bill हैं — वे एक-दूसरे को मिटा देते थे. अब पहचान = type + नंबर:
+//     vehicle:SMH/25-26 257     service:876
+//
+// 'service' = पार्ट्स / सर्विस Tax Invoice (नाम पुराना रखा है, ताकि Dashboard,
+// Reports, Reminders — जो यही नाम पढ़ते हैं — पहले जैसे चलते रहें)
+//
+// ⚠️ यही नियम frontend की src/utils/invoiceKey.js में भी हैं — दोनों साथ बदलें.
+// ════════════════════════════════════════════════════════════════════════════
+
+const amountOf = (i) => Number(i?.totals?.totalAmount || i?.totalAmount || i?.grandTotal || i?.amount || i?.total || 0) || 0;
+
+/** bill की पंक्तियाँ — PDF वाले bill 'items' में रखते हैं, जॉब कार्ड वाले 'parts' में */
+const itemsOf = (i) => (Array.isArray(i?.items) && i.items.length ? i.items : Array.isArray(i?.parts) ? i.parts : []);
+
+const typeOf = (i) => {
+  const t = String(i?.invoiceType || '').toLowerCase();
+  if (t === 'vehicle' || t === 'sales') return 'vehicle';
+  if (!itemsOf(i).length && amountOf(i) >= 50000) return 'vehicle';
+  return 'service';
+};
+
+/** "005" = "5" · "SMH/25-26 063" = "smh/25-26 63" */
+const noKey = (no) => {
+  let s = String(no ?? '').toUpperCase().replace(/[\u2013\u2014]/g, '-').replace(/\s+/g, ' ').trim().replace(/^#\s*/, '');
+  if (!s) return '';
+  if (/^\d+$/.test(s)) return s.replace(/^0+(?=\d)/, '');
+  s = s.replace(/\s*([/-])\s*/g, '$1');
+  return s.replace(/[\s/-]0*(\d+)$/, ' $1');
+};
+
+const invKeyOf = (i) => { const n = noKey(i?.invoiceNumber); return n ? `${typeOf(i)}:${n}` : ''; };
+
+const isManual = (i) => !!i?.isManualEntry || i?.importedFrom === 'Manual Entry';
+const isPdf    = (i) => !!i?.importedFrom && !isManual(i);
+
+/** पुराना import नंबर न मिलने पर 6 अंकों का random नंबर रख देता था (जैसे 330275) */
+const isJunkNo = (i) => isPdf(i) && /^\d{6}$/.test(String(i?.invoiceNumber || '').trim());
+
+// दुकान के अपने नंबर — पुराना import इन्हें ग्राहक का नंबर समझ लेता था
+const SHOP_PHONES = new Set(['9713394738', '9340985435', '8103476883']);
+const phoneOf = (i) => { const p = String(i?.customerPhone || '').replace(/\D/g, '').slice(-10); return p.length === 10 && !SHOP_PHONES.has(p) ? p : ''; };
+const nameOf  = (i) => String(i?.customerName || '').toUpperCase().replace(/[^A-Z\u0900-\u097F]/g, '');
+
+/** "522_SANJAY (1).pdf" = "522_sanjay.pdf" */
+const fileKey = (f) => String(f || '').toLowerCase().replace(/\.pdf$/, '').replace(/\s*\(\d+\)$/, '').replace(/[\s_-]*copy$/, '').replace(/[\s_-]+/g, ' ').trim();
+/** "Tax Invoice.pdf" जैसा नाम हर ग्राहक की file का हो सकता है — इस पर भरोसा नहीं */
+const isPlainFile = (f) => !fileKey(f).replace(/tax|invoice|veh(icle)?|bill|document|doc|scan(ned)?|print|parts?|service|new|cust(omer)?|pdf|honda|v ?p/g, '').replace(/[^a-z\u0900-\u097f]/g, '');
+
+const ymd = (d) => {
+  if (!d) return '';
+  if (typeof d === 'string' && /^\d{4}-\d\d-\d\d$/.test(d)) return d;
+  const t = new Date(d);
+  return isNaN(t) ? '' : new Date(t.getTime() + 330 * 60000).toISOString().slice(0, 10);   // IST
+};
+/** date पक्की है? पुराना import तारीख़ न मिलने पर उसी दिन की तारीख़ डाल देता था */
+const sureDate = (i) => { const d = ymd(i?.invoiceDate); return d && !i.dateGuessed && !(isPdf(i) && !i.parserV && d === ymd(i.importedAt)) ? d : ''; };
+
+/** एक ही नंबर, पर क्या सचमुच दो अलग bill हैं? */
+const isDifferentBill = (a, b) => {
+  const fa = String(a.frameNo || '').toUpperCase(), fb = String(b.frameNo || '').toUpperCase();
+  if (fa && fb && fa !== fb) return true;
+  if (isPdf(a) && isPdf(b) && fileKey(a.importedFrom) === fileKey(b.importedFrom) && !isPlainFile(a.importedFrom)) return false;
+  const ta = amountOf(a), tb = amountOf(b);
+  if (!(ta > 0 && tb > 0 && Math.abs(ta - tb) > 2)) return false;
+  const pa = phoneOf(a), pb = phoneOf(b), da = sureDate(a), db = sureDate(b), na = nameOf(a), nb = nameOf(b);
+  return (!!pa && !!pb && pa !== pb) || (!!da && !!db && da !== db) || (!!na && !!nb && na !== nb);
+};
+
+/** एक ही PDF दो बार आई? (कम से कम एक तरफ़ random नंबर हो तब पूछा जाता है) */
+const isSamePdf = (a, b) => {
+  if (!isPdf(a) || !isPdf(b)) return false;
+  if (isDifferentBill(a, b)) return false;
+  const fa = String(a.frameNo || '').toUpperCase(), fb = String(b.frameNo || '').toUpperCase();
+  if (fa && fa === fb && typeOf(a) === 'vehicle' && typeOf(b) === 'vehicle') return true;
+  const ta = amountOf(a), tb = amountOf(b), da = sureDate(a), db = sureDate(b);
+  if (ta > 0 && tb > 0 && Math.abs(ta - tb) > 2) return false;
+  if (da && db && da !== db) return false;
+  const sameFile = fileKey(a.importedFrom) === fileKey(b.importedFrom);
+  if (sameFile && !isPlainFile(a.importedFrom)) return true;
+  // file का नाम काम का नहीं / अलग है → तारीख़ + (रक़म या फ़ोन) + नाम मिलें तभी
+  const money = ta > 0 && tb > 0;
+  const samePhone = !!phoneOf(a) && phoneOf(a) === phoneOf(b);
+  const sameName  = !!nameOf(a) && nameOf(a) === nameOf(b);
+  return !!da && da === db && (samePhone || sameName) && (money || (samePhone && sameName));
+};
+
+module.exports = { amountOf, itemsOf, typeOf, noKey, invKeyOf, isManual, isPdf, isJunkNo, phoneOf, nameOf, fileKey, isPlainFile, ymd, sureDate, isDifferentBill, isSamePdf, SHOP_PHONES };

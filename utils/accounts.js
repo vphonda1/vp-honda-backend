@@ -1,0 +1,422 @@
+// ════════════════════════════════════════════════════════════════════════════
+// utils/accounts.js — 🆕 🔐 Login खाते: username, password, captcha, OTP
+// ════════════════════════════════════════════════════════════════════════════
+// यहाँ सिर्फ़ नियम हैं; URL वाले रास्ते routes/auth.js में.
+//   • password कभी लिखा नहीं जाता — सिर्फ़ उसका scrypt hash (Node का अपना crypto, नया पैकेज नहीं)
+//   • OTP भी hash में; 10 मिनट, 5 कोशिश
+//   • captcha सर्वर ख़ुद बनाता है (Google की key नहीं चाहिए), एक बार ही चलता है
+//   • 5 ग़लत password → 15 मिनट ताला (जो फ़ोन पहले से जुड़ा है उसका अलग गिनती — कोई बाहर वाला
+//     ग़लत password डालकर आपको बाहर नहीं कर सकता)
+//
+// Render → Environment (सब मालिक ख़ुद डालते हैं, code में कुछ नहीं):
+//   ASSISTANT_OWNER_PASSWORD — मालिक का पहला password. ऐप में नया बना लें तो यह बंद हो जाता है.
+//                              भूल गए और OTP भी न आए → इसे बदल दें, वही नया password है.
+//   BREVO_API_KEY + OTP_FROM_EMAIL — (मर्ज़ी) OTP ईमेल पर
+//   FAST2SMS_API_KEY               — (मर्ज़ी) OTP SMS पर
+// ════════════════════════════════════════════════════════════════════════════
+const crypto   = require('crypto');
+const mongoose = require('mongoose');
+const C        = require('./assistantCore');
+
+const MIN = 60000;
+const OWNER_UID = 'admin-1';
+const RULE = { fails: 5, lock: 15 * MIN, otpLife: 10 * MIN, otpTries: 5, otpGap: 60000, devices: 8 };
+
+const Account = mongoose.models.AuthAccount || mongoose.model('AuthAccount', new mongoose.Schema({
+  uid:        { type: String, unique: true },          // admin-1 | staff-<staffId>
+  role:       String,                                  // admin | staff
+  staffId:    { type: String, default: '' },
+  username:   { type: String, default: '', index: true },
+  passHash:   { type: String, default: '' },
+  envHash:    { type: String, default: '' },           // मालिक ने password बनाया तब Render वाला क्या था
+  mustChange: { type: Boolean, default: false },       // अस्थायी password — पहली बार बदलना ज़रूरी
+  email:      { type: String, default: '' },           // मालिक का — OTP के लिए
+  phone:      { type: String, default: '' },
+  otpNew:     { type: Boolean, default: false },       // नए फ़ोन पर OTP भी (मालिक का स्विच, सब पर)
+  fails:      { type: Number, default: 0 },
+  lockUntil:  { type: Number, default: 0 },
+  minIat:     { type: Number, default: 0 },            // इससे पहले के सब login रद्द
+  devices:    { type: [Object], default: [] },         // {k, ep, ua, at} — k, ep = sha256
+  otp:        { type: Object, default: null },
+  lastLogin:  Date,
+}, { timestamps: true }));
+
+const Staff = () => mongoose.models.Staff || null;
+const sha   = s => crypto.createHash('sha256').update(String(s || '')).digest('hex').slice(0, 40);
+const envPw = () => String(process.env.ASSISTANT_OWNER_PASSWORD || '').trim();
+const ph10  = p => { const d = C.phone10(p); return d.length === 10 ? d : ''; };
+const sidOf = s => String(s.staffId ?? s._id);
+const fail  = (code, message, extra) => Object.assign(new Error(message), { http: code, extra });
+
+// ── password hash ───────────────────────────────────────────────────────────
+const scrypt = (pw, salt) => new Promise((ok, no) =>
+  crypto.scrypt(String(pw).normalize('NFKC'), salt, 32, { N: 16384, r: 8, p: 1 }, (e, k) => (e ? no(e) : ok(k))));
+async function hashPw(pw) {
+  const salt = crypto.randomBytes(16);
+  return `s1$${salt.toString('base64url')}$${(await scrypt(pw, salt)).toString('base64url')}`;
+}
+async function checkPw(pw, stored) {
+  const [v, salt, want] = String(stored || '').split('$');
+  if (v !== 's1' || !salt || !want) return false;
+  const a = await scrypt(pw, Buffer.from(salt, 'base64url')), b = Buffer.from(want, 'base64url');
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+/** नया password ठीक है? गड़बड़ी हो तो हिंदी में कारण, ठीक हो तो '' */
+const COMMON = /^(password|passw0rd|qwerty|abcdef|abc123|admin|honda|vphonda|vp ?honda|india|bhopal|welcome|iloveyou)[\W\d_]*$/i;
+function weakPw(pw, acc, staff) {
+  const p = String(pw || ''), low = p.toLowerCase(), min = acc.role === 'admin' ? 8 : 6;
+  if (p.length < min) return `password कम से कम ${min} अक्षर का रखें।`;
+  if (p.length > 72) return 'password बहुत लंबा है (72 अक्षर तक)।';
+  if (p !== p.trim()) return 'password के आगे-पीछे ख़ाली जगह न छोड़ें।';
+  if (/^(.)\1+$/.test(p) || '01234567890'.includes(p) || '09876543210'.includes(p) || COMMON.test(p)) return 'यह password बहुत आसान है — कुछ और रखें।';
+  const ph = ph10(staff?.phone || acc.phone);
+  if (low === acc.username || (ph && p === ph)) return 'username या मोबाइल नंबर को password न बनाएँ।';
+  return '';
+}
+
+// ── username ────────────────────────────────────────────────────────────────
+const RESERVED = new Set(['admin', 'owner', 'root', 'vphonda', 'staff']);
+const normId = s => String(s || '').normalize('NFC').trim().toLowerCase().replace(/\s+/g, ' ');
+function badUsername(u, role) {
+  if (role !== 'admin' && RESERVED.has(u)) return 'यह username नहीं रख सकते।';
+  if (!/^[a-z0-9][a-z0-9._-]{2,19}$/.test(u)) return 'username 3–20 अक्षर का हो — अंग्रेज़ी अक्षर, अंक, . _ - ही चलेंगे।';
+  if (!/[a-z]/.test(u)) return 'username में कम से कम एक अक्षर (a–z) हो।';
+  return '';
+}
+/** "Gajender Singh" → gajender · "गजेंद्र" → gajendra */
+function latin(name) {
+  const t = String(name || '').normalize('NFC').toLowerCase();
+  let out = '';
+  for (let i = 0; i < t.length; i++) {
+    const ch = t[i], n = t[i + 1];
+    out += C.translit(ch);
+    if (/[\u0915-\u0939]/.test(ch) && n && !/[\u093C\u093E-\u094D\s]/.test(n)) out += 'a';
+    else if (/[\u0915-\u0939]/.test(ch) && t[i - 1] === '\u094D' && (!n || /\s/.test(n))) out += 'a';
+  }
+  return out.replace(/[^a-z0-9 ]/g, '').trim();
+}
+function freeName(name, taken) {
+  const w = latin(name).split(' ').filter(x => x && !/^(mr|mrs|ms|shri|sri|smt|ji)$/.test(x));
+  let base = (w[0] || 'staff').slice(0, 14);
+  if (base.length < 3) base = (base + (w[1] || 'vph')).slice(0, 14);
+  if (!/[a-z]/.test(base)) base = `s${base}`;
+  const tries = [base, w[1] ? `${base}.${w[1][0]}` : '', w[1] ? `${base}.${w[1]}`.slice(0, 20) : ''].filter(Boolean);
+  for (let i = 2; i < 200; i++) tries.push(`${base}${i}`);
+  return tries.find(x => !taken.has(x) && !RESERVED.has(x));
+}
+
+// ── खाते ────────────────────────────────────────────────────────────────────
+async function owner() {
+  const a = await Account.findOne({ uid: OWNER_UID }).lean();
+  if (a) return a;
+  await Account.findOneAndUpdate({ uid: OWNER_UID }, { $set: { uid: OWNER_UID, role: 'admin', username: 'admin' } }, { upsert: true, new: true });
+  return { uid: OWNER_UID, role: 'admin', username: 'admin', devices: [] };
+}
+const activeStaff = async () => {
+  const S = Staff();
+  if (!S) throw fail(503, 'स्टाफ़ सूची अभी नहीं खुली — 1 मिनट बाद देखें।');
+  return (await S.find({ active: { $ne: false } }).lean()).filter(s => String(s.name || '').trim());
+};
+/** हर चालू कर्मचारी का खाता हो (username अपने-आप) → [{staff, acc}] */
+async function staffAccounts() {
+  const [list, accs, own] = [await activeStaff(), await Account.find({ role: 'staff' }).lean(), await owner()];
+  const by = new Map(accs.map(a => [a.uid, a]));
+  const taken = new Set([own.username, ...accs.map(a => a.username)]);
+  const out = [];
+  for (const s of list) {
+    const uid = `staff-${sidOf(s)}`;
+    let acc = by.get(uid);
+    if (!acc) {
+      const username = freeName(s.name, taken);
+      taken.add(username);
+      acc = { uid, role: 'staff', staffId: sidOf(s), username, devices: [] };
+      await Account.findOneAndUpdate({ uid }, { $set: { uid, role: 'staff', staffId: acc.staffId, username } }, { upsert: true, new: true }).catch(() => {});
+      by.set(uid, acc);
+    }
+    out.push({ staff: s, acc });
+  }
+  return out;
+}
+/** username / मोबाइल / ईमेल / पूरा नाम → {acc, staff} | null */
+async function lookup(raw) {
+  const id = normId(raw), ph = ph10(id.replace(/[^\d]/g, ''));
+  if (!id || id.length > 60) return null;
+  const own = await owner();
+  if (['admin', 'admin@vphonda.com', own.username, normId(own.email)].filter(Boolean).includes(id)
+    || (/^[+\d\s-]+$/.test(id) && ph && ph === ph10(own.phone))) return { acc: own, staff: null };
+  const all = await staffAccounts();
+  const hit = all.find(x => x.acc.username === id);
+  if (hit) return hit;
+  const byPhone = /^[+\d\s-]+$/.test(id) && ph;
+  const m = all.filter(x => (byPhone ? ph10(x.staff.phone) === ph
+    : id.includes('@') ? normId(x.staff.email) === id : normId(x.staff.name) === id));
+  if (m.length > 1) throw fail(409, 'इस नाम/नंबर पर एक से ज़्यादा लोग हैं — अपना username लिखें।');
+  return m[0] || null;
+}
+async function byStaffId(staffId) {
+  return (await staffAccounts()).find(x => sidOf(x.staff) === String(staffId ?? '') || String(x.staff._id) === String(staffId ?? '')) || null;
+}
+async function byUid(uid) {
+  if (uid === OWNER_UID) return { acc: await owner(), staff: null };
+  return byStaffId(String(uid || '').replace(/^staff-/, ''));
+}
+
+// ── password जाँच (ताले के साथ) ──────────────────────────────────────────────
+/** मालिक: ऐप में बनाया password; पर Render वाला बाद में बदला हो तो वही (भूलने पर बचाव) */
+let envSame = { key: '', ok: false };
+async function envChanged(acc) {
+  if (!envPw()) return false;
+  if (!acc.passHash) return true;
+  const key = sha(`${acc.envHash}|${envPw()}`);
+  if (envSame.key !== key) envSame = { key, ok: acc.envHash ? await checkPw(envPw(), acc.envHash) : false };
+  return !envSame.ok;
+}
+const ownerReady = async () => { const a = await owner(); return !!(a.passHash || envPw()); };
+
+/** सही → {via:'pass'|'env'|'pin'}; ग़लत → null */
+async function match({ acc, staff }, pw) {
+  const p = String(pw || '');
+  if (acc.role === 'admin') {
+    if (await envChanged(acc)) return C.safeEqual(p, envPw()) ? { via: 'env' } : null;
+    return acc.passHash && await checkPw(p, acc.passHash) ? { via: 'pass' } : null;
+  }
+  if (acc.passHash) return await checkPw(p, acc.passHash) ? { via: 'pass' } : null;
+  const pin = staff.pin == null ? '1234' : String(staff.pin);      // पुराना PIN — password बनने तक
+  return pin && C.safeEqual(p, pin) ? { via: 'pin' } : null;
+}
+const isTrusted = (acc, dev) => !!dev && (acc.devices || []).some(d => d.k === sha(dev));
+
+async function verify(who, pw, { dev } = {}) {
+  const { acc, staff } = who;
+  if (acc.role === 'admin' && !acc.passHash && !envPw()) {
+    throw fail(503, 'मालिक का password अभी सेट नहीं है। Render → Environment में ASSISTANT_OWNER_PASSWORD डालें, फिर 1 मिनट बाद login करें।');
+  }
+  if (staff && !acc.passHash && staff.pin != null && !String(staff.pin)) throw fail(403, 'आपका password अभी नहीं बना — मालिक से पहला password लें।');
+  const trusted = isTrusted(acc, dev), now = Date.now();
+  if (trusted) {
+    if (!C.rateOk(`pw:${acc.uid}:${sha(dev)}`, 10, 15 * MIN)) throw fail(429, 'बहुत बार कोशिश हुई — 15 मिनट बाद करें।');
+  } else if ((acc.lockUntil || 0) > now) {
+    throw fail(429, `🔒 ग़लत कोशिशों के कारण ताला लगा है — ${Math.ceil((acc.lockUntil - now) / MIN)} मिनट बाद करें, या "पासवर्ड भूल गए" दबाएँ।`);
+  }
+  const ok = await match(who, pw);
+  if (ok) { if (acc.fails) await Account.updateOne({ uid: acc.uid }, { $set: { fails: 0, lockUntil: 0 } }); return ok; }
+  if (trusted) throw fail(403, '❌ username या password ग़लत है।');
+  const a = await Account.findOneAndUpdate({ uid: acc.uid }, { $inc: { fails: 1 } }, { new: true }).lean();
+  const left = RULE.fails - (a?.fails || 0);
+  if (left <= 0) {
+    await Account.updateOne({ uid: acc.uid }, { $set: { fails: 0, lockUntil: now + RULE.lock } });
+    warnOwner(acc, staff).catch(() => {});
+    throw fail(429, '🔒 5 बार ग़लत — 15 मिनट का ताला लगा। "पासवर्ड भूल गए" से नया बना सकते हैं।');
+  }
+  throw fail(403, `❌ username या password ग़लत है।${left <= 2 ? ` ${left} कोशिश बाक़ी।` : ''}`);
+}
+
+/** नया password / username / सेटिंग लिखना. बाक़ी सब फ़ोन logout — मौजूदा फ़ोन छोड़कर */
+async function setPassword(acc, pw, { dev, temp = false } = {}) {
+  const set = { passHash: await hashPw(pw), mustChange: temp, fails: 0, lockUntil: 0, otp: null, minIat: Date.now(),
+    devices: temp ? [] : (acc.devices || []).filter(d => dev && d.k === sha(dev)) };
+  if (acc.role === 'admin') { set.envHash = envPw() ? await hashPw(envPw()) : ''; envSame = { key: '', ok: false }; }
+  await Account.updateOne({ uid: acc.uid }, { $set: set });
+  C.revoke(acc.uid, set.minIat);
+  // पुराना PIN मिटाओ — अब password ही चलेगा
+  if (acc.role === 'staff' && Staff()) {
+    const n = Number(acc.staffId);
+    await Staff().updateMany(Number.isFinite(n) ? { staffId: n } : { _id: acc.staffId }, { $set: { pin: '' } }).catch(() => {});
+  }
+  return { ...acc, ...set };
+}
+async function usernameTaken(u, uid) {
+  if (u === (await owner()).username && uid !== OWNER_UID) return true;
+  const a = await Account.findOne({ username: u }).lean();
+  return !!a && a.uid !== uid;
+}
+
+// ── जुड़े फ़ोन (OTP सिर्फ़ इन्हीं पर) ───────────────────────────────────────────
+const uaName = ua => {
+  const s = String(ua || '');
+  const os = /iPhone|iPad/.test(s) ? 'iPhone' : /Android/.test(s) ? 'Android' : /Windows/.test(s) ? 'Windows' : /Mac/.test(s) ? 'Mac' : 'कंप्यूटर';
+  const br = /Edg\//.test(s) ? 'Edge' : /SamsungBrowser/.test(s) ? 'Samsung' : /Firefox/.test(s) ? 'Firefox' : /Chrome|CriOS/.test(s) ? 'Chrome' : /Safari/.test(s) ? 'Safari' : '';
+  return [os, br].filter(Boolean).join(' · ');
+};
+async function trust(acc, { dev, endpoint, ua }) {
+  if (!dev) return acc.devices || [];
+  const k = sha(dev), ep = endpoint ? sha(endpoint) : '', list = acc.devices || [];
+  const old = list.find(d => d.k === k);
+  if (old && (!ep || old.ep === ep) && Date.now() - (old.at || 0) < C.DAY) return list;      // बेवजह लिखना नहीं
+  const devices = [{ k, ep: ep || old?.ep || '', ua: uaName(ua), at: Date.now() }, ...list.filter(d => d.k !== k && !(ep && d.ep === ep))].slice(0, RULE.devices);
+  await Account.updateOne({ uid: acc.uid }, { $set: { devices } });
+  return devices;
+}
+
+/** login का जवाब — token (सहायक, SOP सब इसी से), और फ़ोन पर रखने लायक पहचान */
+function sessionOf({ acc, staff }, extra = {}) {
+  const user = staff
+    ? { uid: acc.uid, name: staff.name, role: 'staff', position: staff.position || '', staffId: staff.staffId ?? String(staff._id) }
+    : { uid: OWNER_UID, name: 'मालिक', role: 'admin', position: 'Owner', staffId: null };
+  const tier = C.tierOf(user);
+  return {
+    token: C.signToken(user), tier, name: user.name, allowed: C.ALLOWED[tier], username: acc.username,
+    user: staff
+      ? { id: acc.uid, email: staff.email || '', name: staff.name, role: 'staff', staffId: user.staffId, position: user.position, phone: staff.phone || '', username: acc.username }
+      : { id: OWNER_UID, email: acc.email || 'admin@vphonda.com', name: 'Admin User', role: 'admin', staffId: null, username: acc.username },
+    ...extra,
+  };
+}
+
+// ── captcha ─────────────────────────────────────────────────────────────────
+// अंक रेखाओं से बनते हैं (SVG में text नहीं). सर्वर कुछ याद नहीं रखता — उत्तर id में बंद है;
+// सिर्फ़ इस्तेमाल हो चुके id याद रहते हैं ताकि एक captcha एक ही बार चले.
+const GLYPH = {
+  2: 'M1 4 Q2 0 5 0 Q9 0 9 4 Q9 7 1 15 L10 15', 3: 'M1 2 Q4 -1 7 1 Q10 5 4 7 Q11 8 8 13 Q5 17 1 13',
+  4: 'M7 15 L7 0 L0 10 L10 10', 5: 'M9 0 L2 0 L1 7 Q8 4 9 10 Q9 16 1 14', 6: 'M8 0 Q1 4 1 10 Q1 15 5 15 Q9 15 9 11 Q9 7 5 7 Q2 7 1 10',
+  7: 'M0 0 L10 0 L4 15', 8: 'M5 7 Q0 5 2 2 Q5 -2 8 2 Q10 5 5 7 Q-1 9 1 13 Q5 17 9 13 Q11 9 5 7', 9: 'M9 5 Q9 0 5 0 Q1 0 1 4 Q1 8 5 8 Q9 8 9 4 Q10 10 5 15',
+};
+const USED = new Map();
+const capSig = (n, exp, a) => crypto.createHmac('sha256', C.secret()).update(`cap|${n}|${exp}|${a}`).digest('base64url');
+function captcha() {
+  const code = Array.from({ length: 5 }, () => '23456789'[crypto.randomInt(8)]).join('');
+  const r = m => (crypto.randomInt(2001) / 1000 - 1) * m;
+  const f = x => x.toFixed(1);
+  const paths = [...code].map((ch, i) => {
+    const a = r(0.3), s = 1.9 + r(0.25), ox = 18 + i * 30 + r(4), oy = 13 + r(4), sk = r(0.25);
+    let n = 0, x = 0;
+    const d = GLYPH[ch].replace(/-?\d+(\.\d+)?/g, v => {
+      if (n++ % 2 === 0) { x = Number(v) + r(0.5); return '\u0000'; }
+      const y = Number(v) + r(0.5), cx = (x - 5) * s + y * sk, cy = (y - 7.5) * s;
+      return `${f(ox + 10 + cx * Math.cos(a) - cy * Math.sin(a))},${f(oy + 14 + cx * Math.sin(a) + cy * Math.cos(a))}`;
+    }).replace(/\u0000\s/g, '');
+    return `<path d="${d}" stroke-width="${f(3 + r(0.5))}"/>`;
+  });
+  for (let i = 0; i < 4; i++) paths.push(`<path d="M${f(4 + r(3))} ${f(28 + r(22))} Q${f(85 + r(40))} ${f(28 + r(40))} ${f(172 + r(4))} ${f(28 + r(22))}" stroke-width="1.3"/>`);
+  for (let i = paths.length - 1; i > 0; i--) { const j = crypto.randomInt(i + 1); [paths[i], paths[j]] = [paths[j], paths[i]]; }   // क्रम छिपाओ
+  const nonce = crypto.randomBytes(9).toString('base64url'), exp = Date.now() + 5 * MIN;
+  return { id: `${nonce}.${exp}.${capSig(nonce, exp, code)}`,
+    svg: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 176 56" width="176" height="56"><rect width="176" height="56" fill="#f1f5f9"/><g fill="none" stroke="#334155" stroke-linecap="round" stroke-linejoin="round">${paths.join('')}</g></svg>` };
+}
+function captchaOk(id, answer) {
+  const [n, exp, sig] = String(id || '').split('.'), now = Date.now();
+  for (const [k, t] of USED) if (t < now) USED.delete(k);
+  if (!n || !sig || !(Number(exp) > now) || USED.has(n)) return false;
+  USED.set(n, Number(exp));
+  return C.safeEqual(sig, capSig(n, exp, String(answer || '').replace(/\D/g, '')));
+}
+
+// ── OTP ─────────────────────────────────────────────────────────────────────
+const senders = () => ({ email: !!(process.env.BREVO_API_KEY && process.env.OTP_FROM_EMAIL), sms: !!process.env.FAST2SMS_API_KEY });
+const maskMail = e => String(e).replace(/^(.{1,2})[^@]*(@.*)$/, '$1•••$2');
+const maskPh = p => `••••••${String(p).slice(-4)}`;
+
+async function pushDevices(acc, title, body) {
+  const eps = new Set((acc.devices || []).map(d => d.ep).filter(Boolean));
+  const Sub = mongoose.models.PushSubscription;
+  if (!eps.size || !Sub) return 0;
+  const webpush = require('web-push');                       // VAPID server.js में set है
+  const subs = (await Sub.find({}).lean()).filter(s => eps.has(sha(s.endpoint)));
+  const payload = JSON.stringify({ title, body, url: '/', tag: `vph-otp-${Date.now()}`, icon: '/icons/icon-192x192.png', badge: '/icons/icon-96x96.png' });
+  const r = await Promise.allSettled(subs.map(s => webpush.sendNotification({ endpoint: s.endpoint, keys: s.keys }, payload, { TTL: 600, urgency: 'high', timeout: 10000 })));
+  return r.filter(x => x.status === 'fulfilled').length;
+}
+async function sendEmail(to, name, code) {
+  const { data } = await require('axios').post('https://api.brevo.com/v3/smtp/email', {
+    sender: { name: 'VP Honda', email: process.env.OTP_FROM_EMAIL }, to: [{ email: to, name }],
+    subject: `VP Honda OTP: ${code}`,
+    htmlContent: `<p>नमस्ते ${String(name).replace(/[<>&]/g, '')},</p><p>आपका OTP है:</p><p style="font-size:28px;font-weight:bold;letter-spacing:6px">${code}</p><p>यह 10 मिनट चलेगा। किसी को न बताएँ। आपने नहीं माँगा तो इसे छोड़ दें।</p>`,
+  }, { headers: { 'api-key': process.env.BREVO_API_KEY }, timeout: 12000 });
+  return !!data;
+}
+async function sendSms(to, code) {
+  const { data } = await require('axios').post('https://www.fast2sms.com/dev/bulkV2', {
+    route: 'q', language: 'english', flash: 0, numbers: to, message: `VP Honda login OTP: ${code}. Valid 10 minutes. Do not share.`,
+  }, { headers: { authorization: process.env.FAST2SMS_API_KEY }, timeout: 12000 });
+  return data?.return === true;
+}
+/** OTP भेजो → जहाँ-जहाँ सच में गया [{type, to}] */
+async function deliver({ acc, staff }, code, { again = false } = {}) {
+  const on = senders(), to = [], name = staff?.name || 'मालिक';
+  const mail = staff?.email || acc.email, ph = ph10(staff?.phone || acc.phone);
+  const safe = p => p.catch(e => { console.error('[otp]', e.response?.status || '', e.message); return 0; });
+  const [own, boss, em] = await Promise.all([
+    safe(pushDevices(acc, `🔐 OTP: ${code}`, 'VP Honda login का OTP — 10 मिनट चलेगा। किसी को न बताएँ।')),
+    staff ? safe(owner().then(o => pushDevices(o, `🔐 ${staff.name} का OTP: ${code}`, `${staff.name} ने login के लिए OTP माँगा है। पहले पक्का करें कि वही हैं, फिर बता दें।`))) : 0,
+    on.email && mail ? safe(sendEmail(mail, name, code)) : 0,
+  ]);
+  if (own) to.push({ type: 'push', to: 'आपका जुड़ा हुआ फ़ोन (notification)' });
+  if (em) to.push({ type: 'email', to: `ईमेल ${maskMail(mail)}` });
+  if (boss) to.push({ type: 'owner', to: 'मालिक का फ़ोन — उनसे OTP पूछ लें' });
+  // SMS के पैसे लगते हैं — मुफ़्त रास्ता न चले, या "दोबारा भेजें" दबाया हो तभी
+  if (on.sms && ph && ((!own && !em) || again) && await safe(sendSms(ph, code))) to.push({ type: 'sms', to: `SMS ${maskPh(ph)}` });
+  return to;
+}
+async function warnOwner(acc, staff) {
+  if (!C.rateOk(`warn:${acc.uid}`, 1, 60 * MIN)) return;
+  await pushDevices(await owner(), '⚠️ 5 बार ग़लत password', `${staff ? staff.name : 'मालिक'} के खाते में किसी ने 5 बार ग़लत password डाला। 15 मिनट का ताला लगा दिया है।`);
+}
+
+const otpSig = (rid, code) => crypto.createHmac('sha256', C.secret()).update(`otp|${rid}|${code}`).digest('base64url');
+const newCode = () => String(crypto.randomInt(100000, 1000000));
+
+const NO_WAY = who => (who.staff
+  ? 'OTP भेजने का कोई रास्ता नहीं जुड़ा। मालिक से कहें — Staff पन्ना → आपके नाम पर 🔑 → नया password बन जाएगा।'
+  : 'OTP भेजने का कोई रास्ता नहीं जुड़ा। Render → Environment में ASSISTANT_OWNER_PASSWORD बदल दें — 1 मिनट बाद वही आपका password होगा।');
+
+/** purpose: 'reset' (पासवर्ड भूल गए) | 'login' (नया फ़ोन) */
+async function startOtp(who, purpose) {
+  const { acc } = who, now = Date.now();
+  if (acc.otp?.sentAt && now - acc.otp.sentAt < RULE.otpGap && acc.otp.exp > now) throw fail(429, 'OTP अभी-अभी भेजा है — 1 मिनट बाद दोबारा माँगें।');
+  if (!C.rateOk(`otp:${acc.uid}`, 6, 60 * MIN)) throw fail(429, 'बहुत बार OTP माँगा गया — 1 घंटे बाद करें।');
+  const rid = crypto.randomBytes(18).toString('base64url'), code = newCode();
+  await Account.updateOne({ uid: acc.uid }, { $set: { otp: { rid, h: otpSig(rid, code), exp: now + RULE.otpLife, tries: 0, sends: 1, sentAt: now, purpose } } });
+  const sent = await deliver(who, code);
+  if (!sent.length) {
+    await Account.updateOne({ uid: acc.uid }, { $set: { otp: null } });
+    throw fail(409, NO_WAY(who), { noChannel: true });
+  }
+  return { rid, sent: sent.map(x => x.to) };
+}
+async function byRid(rid, purposes) {
+  const acc = rid ? await Account.findOne({ 'otp.rid': String(rid) }).lean() : null;
+  if (!acc || !purposes.includes(acc.otp.purpose) || acc.otp.exp < Date.now()) throw fail(410, 'OTP का समय निकल गया — फिर से माँगें।', { expired: true });
+  const who = await byUid(acc.uid);
+  if (!who) throw fail(403, 'यह खाता बंद है — मालिक से बात करें।');
+  return who;
+}
+async function resendOtp(rid) {
+  const who = await byRid(rid, ['reset', 'login']), o = who.acc.otp, now = Date.now();
+  if (now - o.sentAt < RULE.otpGap) throw fail(429, `${Math.ceil((RULE.otpGap - (now - o.sentAt)) / 1000)} सेकंड बाद दोबारा भेजें।`);
+  if (o.sends >= 4) throw fail(429, 'बहुत बार भेजा गया — थोड़ी देर बाद शुरू से करें।');
+  const code = newCode();
+  await Account.updateOne({ uid: who.acc.uid }, { $set: { otp: { ...o, h: otpSig(rid, code), exp: now + RULE.otpLife, tries: 0, sends: o.sends + 1, sentAt: now } } });
+  const sent = await deliver(who, code, { again: true });
+  if (!sent.length) throw fail(409, NO_WAY(who), { noChannel: true });
+  return { sent: sent.map(x => x.to) };
+}
+/** सही OTP → who (एक बार ही चलता है) */
+async function useOtp(rid, code) {
+  const who = await byRid(rid, ['reset', 'login']), { uid } = who.acc;
+  const a = await Account.findOneAndUpdate({ uid, 'otp.rid': String(rid) }, { $inc: { 'otp.tries': 1 } }, { new: true }).lean();
+  const tries = a?.otp?.tries || 99;
+  if (tries > RULE.otpTries) { await Account.updateOne({ uid }, { $set: { otp: null } }); throw fail(410, '5 बार ग़लत OTP — फिर से माँगें।', { expired: true }); }
+  if (!C.safeEqual(a.otp.h, otpSig(rid, String(code || '').replace(/\D/g, '')))) throw fail(403, `❌ OTP ग़लत है। ${RULE.otpTries - tries} कोशिश बाक़ी।`);
+  const purpose = a.otp.purpose;
+  let ticket = '';
+  if (purpose === 'reset') {                                  // नया password बनाने की पर्ची — 10 मिनट, एक बार
+    ticket = crypto.randomBytes(24).toString('base64url');
+    await Account.updateOne({ uid }, { $set: { otp: { rid: sha(ticket), purpose: 'ticket', exp: Date.now() + RULE.otpLife, sentAt: 0 } } });
+  } else await Account.updateOne({ uid }, { $set: { otp: null } });
+  return { who, purpose, ticket };
+}
+const useTicket = ticket => byRid(ticket ? sha(ticket) : '', ['ticket']);
+
+/** server शुरू होते ही: जिन खातों ने "सब फ़ोन logout" किया, उनके पुराने token बंद */
+async function loadRevoked() {
+  try { for (const a of await Account.find({ minIat: { $gt: 0 } }).lean()) C.revoke(a.uid, a.minIat); }
+  catch (e) { console.error('[auth] revoke सूची:', e.message); }
+}
+if (mongoose.connection?.once) mongoose.connection.once('open', loadRevoked);
+
+module.exports = {
+  Account, OWNER_UID, RULE, fail, sha, ph10, envPw, sidOf, hashPw, checkPw, weakPw, badUsername, normId, freeName, latin,
+  owner, ownerReady, envChanged, staffAccounts, lookup, byStaffId, byUid, verify, setPassword, usernameTaken, isTrusted, trust, uaName, sessionOf,
+  captcha, captchaOk, senders, startOtp, resendOtp, useOtp, useTicket, deliver, newCode, loadRevoked,
+};
