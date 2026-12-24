@@ -34,12 +34,14 @@ const limit = (name, max, ms) => (req, res, next) =>
 const devOf = (req, b) => ({ dev: String(b.dev || '').slice(0, 80), endpoint: String(b.endpoint || '').slice(0, 1000), ua: req.headers['user-agent'] });
 const needCap = b => { if (!A.captchaOk(b.capId, b.cap)) throw A.fail(400, 'तस्वीर वाले अंक ग़लत हैं — नई तस्वीर देखकर भरें।', { field: 'cap' }); };
 
+/** 🆕 🔐 स्टाफ़ को कौन से हिस्से दिखें (utils/perms.js). मेनू इसी से बनता है; असली ताला सर्वर पर */
+const permsOf = async who => { if (!who.staff) return {}; const P = require('../utils/perms'), k = await P.of(who.staff.staffId ?? who.staff._id).catch(() => null); return k ? { perms: [...k], allowed: P.typesOf(k) } : {}; };
 /** login पूरा → token + पहचान. first: मालिक अभी Render वाले password पर है */
 async function finish(req, b, who, via) {
   const { acc } = who, d = devOf(req, b);
   await A.trust(acc, d);
   await A.Account.updateOne({ uid: acc.uid }, { $set: { lastLogin: new Date() } });
-  return A.sessionOf(who, { must: via === 'pin' || !!acc.mustChange, first: via === 'env' });
+  return A.sessionOf(who, { must: via === 'pin' || !!acc.mustChange, first: via === 'env', ...(await permsOf(who)) });
 }
 
 router.post('/captcha', limit('cap', 60, 10 * MIN), (req, res) => res.json(A.captcha()));
@@ -105,7 +107,7 @@ router.post('/me', limit('me', 120, 10 * MIN), wrap(async (req, res, b) => {
   await A.trust(m.who.acc, devOf(req, b));
   const old = m.t.exp - Date.now() < 23 * C.DAY;              // रोज़ चलाने वाले का login कभी न टूटे
   const otp = m.who.acc.role === 'admin' ? A.pendingOtps(m.who).length : 0;      // 🆕 स्टाफ़ का OTP मालिक के पास रुका है → ऐप खुलते ही दिखे
-  res.json({ ok: true, role: m.who.acc.role, username: m.who.acc.username, ...(otp ? { otp } : {}), ...(old ? { renew: A.sessionOf(m.who) } : {}) });
+  res.json({ ok: true, role: m.who.acc.role, username: m.who.acc.username, ...(await permsOf(m.who)), ...(otp ? { otp } : {}), ...(old ? { renew: A.sessionOf(m.who) } : {}) });
 }));
 
 const info = async ({ acc, staff }, dev) => ({

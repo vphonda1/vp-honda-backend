@@ -41,6 +41,7 @@ router.post('/contact', wrap(async (_q, res, me, b) => {
     const p = CT.mobs(b.nomPhone)[0] || ''; if (b.nomPhone && !p) fail(400, 'मोबाइल नंबर 10 अंकों का सही भरें।'); if (c.nomineePhone && c.nomineePhone !== p) ownerOnly(me);
     await Cu.updateOne({ _id: c._id }, { $set: { nomineePhone: p } }, { strict: false }); RD.clear(); return res.json({ ok: true, nomPhone: p });
   }
+  if (b.who !== undefined) { const p = CT.mobs(b.p)[0], had = p && (await CT.all()).list.find(x => x.p === p); if (!had) fail(400, 'मोबाइल नंबर नहीं पहचाना गया।'); return res.json({ ok: true, ...(await CT.setWho(p, { who: txt(b.who, 8), name: txt(b.name, 40), rel: txt(b.rel, 20), by: by(me) })) }); }      // 🆕 दूसरा नंबर किसका है
   const p = CT.mobs(b.p)[0], e = CT.mailOf(b.email); if (!p) fail(400, 'मोबाइल नंबर नहीं पहचाना गया।'); if (b.email && !e) fail(400, 'ईमेल पता सही लिखें, जैसे ram@gmail.com');
   const had = (await CT.all()).list.find(x => x.p === p)?.e; if (had && had !== e) ownerOnly(me);
   await CT.setMail(p, e, by(me)); res.json({ ok: true, email: e });
@@ -107,7 +108,7 @@ router.post('/tpl', wrap(async (_q, res, _me, b) => { const c = await CT.conf(),
 router.delete('/tpl/:id', wrap(async (req, res) => { const c = await CT.conf(), id = String(req.params.id); if (!(c.own || []).some(o => o.id === id)) fail(404, 'यह template नहीं मिला।'); await put({ 'msg.own': c.own.filter(o => o.id !== id) }, { [`msg.tpl.${id}`]: 1 }); res.json({ ok: true }); }));
 
 // 📣 एक साथ
-const groupsOf = v => (Array.isArray(v) ? v : String(v || '').split(',')).map(x => txt(x, 10)).filter(x => /^(all|sale|svc|quote|visit|nom|due|etc|out|open|old)$/.test(x)), reach = l => ({ n: l.length, email: l.filter(x => x.e).length, noMail: l.filter(x => !x.e).length });
+const groupsOf = v => (Array.isArray(v) ? v : String(v || '').split(',')).map(x => txt(x, 10)).filter(x => /^(all|sale|svc|quote|visit|nom|due|etc|out|open|old|with|vbuy|vsvc|vlook|app|noapp)$/.test(x)), reach = l => ({ n: l.length, email: l.filter(x => x.e).length, noMail: l.filter(x => !x.e).length });
 router.get('/people', wrap(async (req, res) => { const l = await E.people(groupsOf(req.query.g), req.query.m); res.json({ ...reach(l), some: l.slice(0, 5).map(x => E.nameOf(x.n)) }); }));
 router.post('/camp', wrap(async (_q, res, me, b) => {
   const g = groupsOf(b.g); if (!g.length) fail(400, 'किसे भेजना है, चुनें।'); const only = Array.isArray(b.only) ? new Set(b.only.map(p => CT.mobs(p)[0])) : null, list = (await E.people(g, b.m)).filter(x => !only || only.has(x.p)); if (!list.length) fail(400, 'इसमें कोई ग्राहक नहीं मिला।');

@@ -64,15 +64,17 @@ const INSURANCE_KEYS = ['vp_tax_invoice', 'aadhar', 'pan', 'chassis_trace'];  //
 // ════════════════════════════════════════════════════════════════════════════
 const sendErr = (res, code, error) => res.status(code).json({ error });
 
-function authenticate(req, res, next) {
+const P = require('../utils/perms');                      // 🆕 🔐 किसको क्या दिखे
+async function authenticate(req, res, next) {
   const h = req.headers.authorization || '';
   const tok = h.startsWith('Bearer ') ? h.slice(7) : '';
   const user = C.verifyToken(tok);
   if (!user) return sendErr(res, 401, 'पहचान पुरानी हो गई — सहायक में दोबारा PIN डालें।');
   req.user = user;
   req.tier = C.tierOf(user);
-  req.allowed = C.ALLOWED[req.tier] || [];
-  next();
+  if (user.role === 'admin') { req.allowed = C.ALLOWED.owner; req.parts = C.CARD_PARTS.owner; return next(); }
+  try { const k = await P.of(user.staffId); req.allowed = P.typesOf(k); req.parts = P.cardOf(k); req.tier = P.tierFor(user, k); req.ptag = [...k].sort().join(); return next(); }
+  catch (e) { console.error('[assistant] हक़:', e.message); return sendErr(res, 503, 'सर्वर अभी तैयार नहीं, 1 मिनट बाद देखें।'); }
 }
 
 /** staff अब भी सूची में है? (5 मिनट cache — हर सवाल पर DB नहीं) */
@@ -149,7 +151,7 @@ router.use(authenticate, stillActive);
 router.get('/access', (req, res) => {
   res.json({
     tier: req.tier, tierLabel: C.TIER_LABEL[req.tier], name: req.user.name,
-    allowed: req.allowed, cardParts: C.CARD_PARTS[req.tier] || [], ai: !!process.env.ANTHROPIC_API_KEY,
+    allowed: req.allowed, cardParts: req.parts, ai: !!process.env.ANTHROPIC_API_KEY,
   });
 });
 
@@ -210,7 +212,7 @@ async function buildCard(kind, id, intents, tier, req = null) {
   const car = await RD.carOf({ customerId: cust?._id, regNo: reg, chassis: cust?.chassisNo, phone: ph10 });
   if (car) sd = { ...(sd || {}), ...car };
 
-  const parts = C.CARD_PARTS[tier] || [];
+  const parts = req?.parts || C.CARD_PARTS[tier] || [];
   let want = intents.filter(i => parts.includes(i));
   const asked = intents.length > 0;
   if (asked && !want.length) return { locked: true, name };
@@ -404,7 +406,7 @@ function sayForCard(name, sections) {
 // GET /lookup
 // ════════════════════════════════════════════════════════════════════════════
 router.get('/lookup', limit('lookup', 60, 60 * 1000), wrap(async (req, res) => {
-  const parts = C.CARD_PARTS[req.tier] || [];
+  const parts = req.parts || [];
   if (!parts.length) return sendErr(res, 403, '🔒 यह जानकारी आपकी भूमिका में नहीं है।');
   const intents = String(req.query.intents || '').split(',').filter(i => C.AI_INTENTS.includes(i) || i === 'info');
   // पूछा हुआ एक भी हिस्सा भूमिका में नहीं → नाम की सूची भी नहीं
@@ -464,7 +466,7 @@ router.get('/lookup', limit('lookup', 60, 60 * 1000), wrap(async (req, res) => {
 // 🆕 ── लिखते-लिखते सुझाव: ग्राहक, पार्ट, bill (हर अक्षर पर नहीं, रुकते ही) ─────────────
 const partNames = () => RD.keep('askParts', () => Part.find({}).select(PART_FIELDS).lean());
 router.get('/suggest', limit('suggest', 200, 60 * 1000), wrap(async (req, res) => {
-  const q = String(req.query.q || '').trim().slice(0, 50), full = !!req.query.more, seeDue = req.allowed.includes('pending'), can = (C.CARD_PARTS[req.tier] || []).length > 0; if (q.length < 2) return res.json({ people: [], parts: [], bills: [] });
+  const q = String(req.query.q || '').trim().slice(0, 50), full = !!req.query.more, seeDue = req.allowed.includes('pending'), can = (req.parts || []).length > 0; if (q.length < 2) return res.json({ people: [], parts: [], bills: [] });
   const reg = F.regOf(q), digits = q.replace(/\D/g, ''), num = /^[\d\s/+-]+$/.test(q) && digits.length >= 3, isReg = /^[A-Z]{2}\d{1,2}[A-Z]{0,3}\d{0,4}$/.test(reg) && /^mp|^MP/.test(q), isCh = /^ME4[A-Z0-9]{2,}$/.test(reg);
   const [hits, parts, bills] = await Promise.all([
     !can ? [] : isCh ? F.all().then(D => D.P.filter(x => x.ch.startsWith(reg)).map(x => ({ p: x, s: 1, how: [] }))) : isReg ? F.byReg(reg) : num ? F.byDigits(digits, true) : F.byName(q, { prefix: !full }).then(r => r.hits.filter(h => h.s >= Math.max(0.5, (r.hits[0]?.s || 0) - 0.2))),
@@ -500,7 +502,7 @@ async function salaryLookup(req, q, range, att = false) {
 // GET /media/:id — सिर्फ़ एक फ़ाइल, छोटा रूप
 // ════════════════════════════════════════════════════════════════════════════
 router.get('/media/:id', limit('media', 30, 60 * 1000), wrap(async (req, res) => {
-  const parts = C.CARD_PARTS[req.tier] || [];
+  const parts = req.parts || [];
   const kind = ['photo', 'signature', 'doc'].includes(req.query.kind) ? req.query.kind : 'doc';
   if (!parts.includes(kind === 'doc' ? 'docs' : kind)) return sendErr(res, 403, '🔒 यह जानकारी आपकी भूमिका में नहीं है।');
   if (!mongoose.isValidObjectId(req.params.id)) return sendErr(res, 400, 'ग़लत id');
@@ -541,7 +543,7 @@ router.get('/report', limit('report', 60, 60 * 1000), wrap(async (req, res) => {
     from: String(req.query.from || '').trim().toUpperCase().slice(0, 20).replace(/^HONDA$/, 'SURANA'),   // 🆕 किससे आया: RAJ, AKASH, SAHU, SURANA
   };
   const isPrivate = PRIVATE_TYPES.has(type);
-  const key = `r:${req.tier}:${isPrivate ? req.user.uid : '-'}:${type}:${p.range}:${p.status}:${p.model}:${p.color}:${p.q}:${p.no}:${p.from || ''}`;
+  const key = `r:${req.tier}${req.ptag || ''}:${isPrivate ? req.user.uid : '-'}:${type}:${p.range}:${p.status}:${p.model}:${p.color}:${p.q}:${p.no}:${p.from || ''}`;
   let out = C.cacheGet(key);
   if (out === undefined) {
     out = await REPORTS[type](req, p);
@@ -1471,7 +1473,7 @@ REPORTS.summary = async (req, p0 = {}) => {
   ].filter(([t]) => req.allowed.includes(t));
   const tiles = [];
   for (const [t, p, pick] of plan) {
-    const key = `r:${req.tier}:${PRIVATE_TYPES.has(t) ? req.user.uid : '-'}:${t}:${p.range}:::::`;
+    const key = `r:${req.tier}${req.ptag || ''}:${PRIVATE_TYPES.has(t) ? req.user.uid : '-'}:${t}:${p.range}:::::`;
     let r = C.cacheGet(key);
     if (r === undefined) { r = await REPORTS[t](req, { type: t, ...p, status: '', model: '', color: '', q: '', no: '' }); C.cacheSet(key, r, PUBLIC_REPORT_MS); }
     tiles.push(pick(r));

@@ -31,7 +31,7 @@ router.get('/list', wrap(async (req, res) => {
   const type = String(req.query.type || ''), me = await H.meOf(authOf(req));
   if (!C.ALL_TYPES.includes(type) || type === 'summary') return res.status(400).json({ error: 'यह सूची नहीं पहचानी।' });
   if (!me.can(type)) return res.status(403).json({ error: '🔒 यह जानकारी आपकी भूमिका में नहीं है।' });
-  const q = { tier: me.tier, allowed: me.allowed, user: { uid: me.uid, role: me.owner ? 'admin' : 'staff', staffId: me.id, name: me.name } };
+  const q = { tier: me.tier, allowed: me.allowed, ptag: me.keys ? [...me.keys].sort().join() : '', user: { uid: me.uid, role: me.owner ? 'admin' : 'staff', staffId: me.id, name: me.name } };
   const r = await REPORTS[type](q, { type, range: String(req.query.range || ''), status: String(req.query.status || '').slice(0, 20), model: '', color: '', q: '', no: '' });
   res.json({ title: r.title, say: r.say, note: r.note || '', rows: (r.rows || []).map(({ pick, phoneMasked, ...x }) => x), total: r.total || 0, link: r.link });
 }));
@@ -107,6 +107,7 @@ async function settingsOut() {
     service: { firstDays: 30, firstKm: 1000, gapDays: 120, gapKm: 5000, ...(s.service || {}) },
     popup: { parts: Object.fromEntries(Object.entries(PU.PARTS).map(([k, [ic, t, d]]) => [k, { ic, t, d }])), roles: PU.ROLES, now: Object.fromEntries(Object.keys(PU.ROLES).map(r => [r, PU.listFor(s.popup, r, false)])), std: PU.DEFAULT, notice: s.popup?.notice || '', noticeTill: s.popup?.noticeTill || '' },
     remind: { single: Array.isArray(s.remind?.single) ? s.remind.single : [], now: require('../utils/reminderSender').singleIds(staff, s), phones: [...await require('../utils/notify').phones()] },      // 🆕 🔔
+    perms: await (async () => { const P = require('../utils/perms'), T = await P.table(); return { keys: P.KEYS, roles: P.ROLES, std: P.DEFAULT, now: Object.fromEntries(Object.keys(P.ROLES).map(r => [r, P.known(s.perms?.roles?.[r]) || P.DEFAULT[r]])), staff: people.map(x => { const t = T.by.get(x.id); return { id: x.id, name: x.name, pos: x.position, role: t?.role || 'other', keys: t ? [...t.keys] : [], own: !!t?.own }; }) }; })(),      // 🆕 🔐
     stamp: !!stamp?.stamp, staff: people, mail: require('../utils/accounts').senders().email,
   };
 }
@@ -131,6 +132,9 @@ router.put('/settings', owner, wrap(async (req, res) => {
     set.service = { firstDays: int(v.firstDays, 7, 120, 'पहली सर्विस 7 से 120 दिन के बीच रखें।', 'firstDays'), firstKm: int(v.firstKm, 300, 5000, 'पहली सर्विस 300 से 5000 KM के बीच रखें।', 'firstKm'), gapDays: int(v.gapDays, 45, 365, 'सर्विस का अंतर 45 से 365 दिन के बीच रखें।', 'gapDays'), gapKm: int(v.gapKm, 1000, 15000, 'सर्विस का अंतर 1000 से 15000 KM के बीच रखें।', 'gapKm') };
   } else if (b.part === 'remind') {                                             // 🆕 🔔 एक-एक रिमाइंडर किसके फ़ोन पर
     const ids = (await require('mongoose').models.Staff.find({ active: { $ne: false } }).select('staffId').lean()).map(x => String(x.staffId ?? x._id)), l = [...new Set((Array.isArray(v.single) ? v.single : []).map(String))]; if (l.some(x => x !== 'admin-1' && !ids.includes(x))) throw bad('यह कर्मचारी चालू सूची में नहीं है।', 'single'); set.remind = { single: l };
+  } else if (b.part === 'perms') {                                              // 🆕 🔐 किसको क्या दिखे: { role | id, keys | null (= पहले जैसा) }
+    const P = require('../utils/perms'), old = (await Shop.findOne({ key: 'main' }).select('perms').lean())?.perms || {}, p = { roles: { ...(old.roles || {}) }, staff: { ...(old.staff || {}) } }, keys = v.keys === null ? null : P.known(v.keys); if (v.keys !== null && !keys) throw bad('सूची सही नहीं आई, पेज 🔄 करके फिर करें।');
+    const at = v.id ? p.staff : p.roles, k = String(v.id || v.role || ''); if (v.id ? !(await P.table()).by.has(k) : !P.ROLES[k]) throw bad(v.id ? 'यह कर्मचारी चालू सूची में नहीं है।' : 'यह पद नहीं पहचाना।'); if (keys) at[k] = keys; else delete at[k]; set.perms = p; P.clear();
   } else if (b.part === 'popup') {
     const old = (await Shop.findOne({ key: 'main' }).select('popup').lean())?.popup || {}, p = { ...old, roles: { ...(old.roles || {}) } };
     if (v.role !== undefined) { if (!PU.ROLES[v.role]) throw bad('यह पद नहीं पहचाना।'); if (v.list === null) delete p.roles[v.role]; else p.roles[v.role] = PU.known(v.list) || []; }

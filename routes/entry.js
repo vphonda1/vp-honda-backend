@@ -171,7 +171,7 @@ router.get('/sale/:id', wrap(async (req, res) => {
 
 function cleanSale(b, old, owner) {
   const o = {};
-  const T = { customerName: 80, fatherName: 80, address: 200, district: 40, state: 30, nomineeName: 120, vehicleModel: 60, variant: 40, vehicleColor: 40, keyNo: 20, batteryNo: 30, financeCompany: 60, gift: 80, sNo: 30, pinCode: 6, dob: 10, mfgDate: 10, invoiceDate: 10 };
+  const T = { customerName: 80, fatherName: 80, address: 200, district: 40, state: 30, nomineeName: 120, vehicleModel: 60, variant: 40, vehicleColor: 40, keyNo: 20, batteryNo: 30, financeCompany: 60, gift: 80, sNo: 30, pinCode: 6, dob: 10, mfgDate: 10, invoiceDate: 10, insNo: 40, insCo: 50 };
   for (const [f, n] of Object.entries(T)) if (b[f] !== undefined) o[f] = txt(b[f], n);
   for (const f of ['chassisNo', 'engineNo', 'registrationNo']) if (b[f] !== undefined) o[f] = up(txt(b[f], 30)).replace(/[^A-Z0-9]/g, '');
   if (b.aadhar !== undefined) o.aadhar = S.digits(b.aadhar).slice(0, 12);
@@ -223,6 +223,7 @@ router.post('/sale', wrap(async (req, res, b) => {
       const made = await Customer.create(doc);
       c = await Customer.findById(made._id).lean();
     }
+    const p2 = CT.mobs(c.phone)[1]; if (p2 && b.phone2Who) await CT.setWho(p2, { who: txt(b.phone2Who, 8), name: txt(b.phone2Name, 40), by: by(req) }).catch(() => {});      // 🆕 दूसरा नंबर किसका है
     if (x.email) await CT.setMail(c.phone, x.email, by(req)).catch(() => {});      // 📇 नंबर-ईमेल की सूची में भी
     const done = await S.linkSale({ ...c, dueAmount: x.dueAmount, dueDate: x.dueDate });
     // 🎁 साथ में दी एक्सेसरीज → stock से − (सुधारने पर सिर्फ़ फ़र्क़; हटाने पर वापस)
