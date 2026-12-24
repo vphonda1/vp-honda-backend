@@ -74,7 +74,7 @@ async function load() {
     get('जगह', () => require('./dbSpace').used(), null),
     get('फ़ोन', () => mongoose.connection.db.collection('pushsubscriptions').countDocuments({}), null),
     get('जॉब कार्ड', () => list('WorkshopJob', { status: { $in: ['open', 'working', 'ready'] } }, 'no name model status promise'), []),      // 🆕 🎫
-    get('सुराना मिलान', async () => (await M('SuranaBook')?.findOne({ kind: 'state' }).select('sum').lean())?.sum || null, null),      // 🆕 🤝
+    get('सुराना मिलान', async () => { const [s, l] = await Promise.all([M('SuranaBook')?.findOne({ kind: 'state' }).select('sum').lean(), require('./suranaLinks').load()]); return s?.sum ? { ...s.sum, pft: l?.pft || null } : null; }, null),      // 🆕 🤝
     get('EW', async () => { const K = await require('./ewBook').load(); return K.has ? { wait: K.wait.map(c => ({ id: c.id, n: c.n, d: c.d })), blank: K.real.filter(p => p.st === 'sug' || p.st === 'none').length, twins: K.twins.length, noEw: K.noEw.length, days: K.real.map(p => p.d), noX: K.list.filter(p => p.cmp === 'noX').length } : null; }, null),      // 🆕 🛡️
   ]);
   const states = await get('Parts की हालत', () => V.states(parts), new Map());
