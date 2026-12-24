@@ -4,6 +4,6 @@
 const mongoose = require('mongoose');
 const S = new mongoose.Schema({
   kind: { type: String, index: true }, name: String, hash: String, at: Date, a: String, z: String, n: Number, info: Object, zip: Buffer,
-  sum: Object, probs: Array, prev: Object, marks: Object, led: String, stm: String, links: Object,
+  sum: Object, probs: Array, prev: Object, marks: Object, led: String, stm: String, links: Object, cfg: Object,
 }, { timestamps: true, minimize: false });
 module.exports = mongoose.models.SuranaBook || mongoose.model('SuranaBook', S, 'suranabooks');

@@ -20,7 +20,8 @@ const vehicleStockSchema = new mongoose.Schema({
   batteryNo:   { type: String, default: '' },
   challanNo:   { type: String, default: '' },
   challanDate: { type: String, default: '' },                     // YYYY-MM-DD
-  price:       { type: Number, default: 0 },
+  price:       { type: Number, default: 0 },                       // EX SH
+  margin:      { type: Number, default: 0 },                       // 🆕 Margine: सुराना का दिया (सिर्फ़ मालिक को दिखता है)
   notes:       { type: String, default: '' },
 
   status:      { type: String, default: 'in_stock', index: true }, // in_stock | sold
