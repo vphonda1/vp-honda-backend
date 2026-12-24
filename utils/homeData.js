@@ -336,6 +336,7 @@ function alertsOf(B, me, S) {
   const a = [], add = (lv, icon, t, sub, to, sec) => a.push({ lv, icon, t, sub: sub || '', to, sec }), T = B.today, hr = new Date(Date.now() + 330 * 60000).toISOString().slice(11, 16), rupee = C.rs;
   const s = B.brief?.service, i = B.brief?.insurance, p = B.brief?.payment;
   for (const m of S.extra?.meet || []) if (m.live || m.day === T) add(1, '🎥', m.live ? `मीटिंग चल रही है: ${m.title}` : `आज ${m.t} मीटिंग`, m.live ? 'जुड़ने के लिए दबाएँ' : m.title, `/meeting?id=${m.id}`, 'work');      // 🆕
+  const ca = S.extra?.capp; if (ca?.n) add(1, '📱', `ग्राहक ऐप: ${ca.n} का जवाब बाक़ी${ca.bad ? `, ${ca.bad} ज़रूरी` : ''}`, ca.top.slice(0, 3).map(x => `${x.name} (${x.what})`).join(', '), '/cust-app', 'cust'); if (ca?.codes) add(1, '📲', `${ca.codes} ग्राहक को ऐप का code भेजना है`, 'एक बटन में WhatsApp पर', '/cust-app?tab=code', 'cust');      // 🆕 📱
   const bd = (S.extra?.bday || []).filter(x => !x.done); if (bd.length) add(1, '🎂', `आज ${bd.length} जन्मदिन, बधाई भेजें`, bd.slice(0, 3).map(x => x.of ? `${x.name} (${x.rel || 'नॉमिनी'}, ${x.of})` : x.name).join(', '), '/birthdays', 'cust');      // 🆕
   if (me.owner && S.staff?.todo.length) add(1, '🌴', `छुट्टी के ${S.staff.todo.length} आवेदन पर फ़ैसला बाक़ी`, S.staff.todo.slice(0, 3).map(x => x.name).join(', '), '/leave', 'staff');
   if (S.legal?.rto?.penalty) add(1, '🚗', `${S.legal.rto.penalty} RTO पर पेनल्टी लग रही है`, S.legal.rto.top.filter(x => x.stage === 'penalty').slice(0, 3).map(x => x.name).join(', '), '/rto', 'legal');
@@ -389,8 +390,8 @@ function sayOf(B, me) {
 // ── 5) जवाब ─────────────────────────────────────────────────────────────────
 async function meOf(auth) {
   const B = await base(), owner = auth.role === 'admin', s = owner ? null : B.staff.find(x => String(x.staffId ?? x._id) === String(auth.staffId));
-  const tier = C.tierOf({ role: auth.role, position: s?.position }), allowed = C.ALLOWED[tier] || [];
-  return { owner, tier, allowed, can: t => allowed.includes(t), id: String(auth.staffId || ''), uid: auth.uid, name: s?.name || auth.name || '' };
+  const P = require('./perms'), keys = owner ? null : await P.of(auth.staffId), tier = owner ? 'owner' : P.tierFor({ role: auth.role, position: s?.position }, keys), allowed = owner ? C.ALLOWED.owner : P.typesOf(keys);      // 🆕 🔐 मालिक ने जो हिस्से दिए
+  return { owner, tier, allowed, keys, has: k => owner || keys.has(k), can: t => allowed.includes(t), id: String(auth.staffId || ''), uid: auth.uid, name: s?.name || auth.name || '' };
 }
 async function home(auth, range) {
   const r = okRange(String(range || 'month')), B = await base(), me = await meOf(auth), P = period(r), S = {};
@@ -398,9 +399,9 @@ async function home(auth, range) {
     staff: me.can('staff'), me: !me.owner, legal: me.can('insurance') || me.can('rto') || me.can('docs'), work: me.tier !== 'viewer', app: me.owner };
   const miss = [...B.miss];
   for (const k of Object.keys(want)) if (want[k]) { try { S[k] = SEC[k](B, P, me); } catch (e) { console.error('[home] हिस्सा', k, e.message); miss.push(k); } }
-  const [bday, meet] = await Promise.all([me.can('customers') ? require('./birthday').todays().catch(() => []) : [], require('../routes/meetings').forMe(me.owner ? 'admin-1' : me.id, me.owner).catch(() => [])]);      // 🆕 🎂 🎥
+  const [capp, bday, meet] = await Promise.all([me.has('capp') ? require('./custApp').brief().catch(() => null) : null, me.can('customers') ? require('./birthday').todays().catch(() => []) : [], require('../routes/meetings').forMe(me.owner ? 'admin-1' : me.id, me.owner).catch(() => [])]);      // 🆕 🎂 🎥
   if (me.owner && S.cust) S.cust.msg = await require('./msgEngine').brief().catch(() => null);      // 🆕 📨 आज के संदेश
-  let alerts = []; try { alerts = alertsOf(B, me, { ...S, extra: { bday, meet } }); } catch (e) { console.error('[home] alerts', e.message); }
+  let alerts = []; try { alerts = alertsOf(B, me, { ...S, extra: { bday, meet, capp } }); } catch (e) { console.error('[home] alerts', e.message); }
   return { tier: me.tier, name: me.name, today: B.today, at: B.at, range: r, label: P.label, from: iso(P.from), to: P.to === null ? '' : iso(P.to - DAY), prev: P.prev ? P.prev.label : '', say: sayOf(B, me), alerts, s: S, ...(miss.length ? { miss: [...new Set(miss)] } : {}) };
 }
 

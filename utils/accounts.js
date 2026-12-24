@@ -540,5 +540,5 @@ if (mongoose.connection?.once) mongoose.connection.once('open', loadRevoked);
 module.exports = {
   Account, OWNER_UID, RULE, fail, sha, ph10, envPw, sidOf, hashPw, checkPw, weakPw, badUsername, normId, freeName, latin,
   owner, ownerReady, envChanged, staffAccounts, lookup, byStaffId, byUid, verify, setPassword, usernameTaken, isTrusted, trust, uaName, sessionOf,
-  staffOtp, needKnownPhone, otpFresh, maskMail, captcha, captchaOk, senders, mailState, sendMail, sendCustom, ownerMail, pendingOtps, startOtp, resendOtp, useOtp, useTicket, deliver, newCode, loadRevoked,
+  staffOtp, needKnownPhone, otpFresh, maskMail, captcha, captchaOk, senders, sendSms, mailState, sendMail, sendCustom, ownerMail, pendingOtps, startOtp, resendOtp, useOtp, useTicket, deliver, newCode, loadRevoked,
 };

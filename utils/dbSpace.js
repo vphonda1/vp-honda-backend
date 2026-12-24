@@ -21,6 +21,7 @@ const LABEL = {
   salarypayments: '💰 दिया हुआ वेतन', salaryentities: '💰 वेतन / किराया खाते', staffs: '👔 स्टाफ़', staffincentives: '🎁 इंसेंटिव', staffpenalties: '💸 जुर्माना', rtorecords: '🚗 RTO', reminders: '🔔 काम / रिमाइंडर', followups: '📞 फ़ोन की टिप्पणियाँ',
   reminderpushes: '🔔 भेजे गए रिमाइंडर (120 दिन)', reminderruns: '⏰ रिमाइंडर कब चले (15 दिन)', paymenttrackers: '💵 बाक़ी पैसा', paymentreceipts: '🧾 रसीदें', vehiclestocks: '🏍️ गाड़ी स्टॉक', stockchallans: '🏍️ चलान', oldbikes: '🏍️ पुरानी गाड़ियाँ',
   pnlmonths: '📊 P&L', pricelists: '🏷️ Price List (आख़िरी 12)', visitors: '🚶 Visitor', pickupdrops: '🚚 Pickup-Drop', appointments: '📅 बुकिंग', quotations: '📝 Quotation', vpdocsentlogs: '📤 भेजे गए दस्तावेज़', pushsubscriptions: '📲 जुड़े फ़ोन',
+  custaccounts: '📱 ग्राहक ऐप: खाते', custthreads: '📱 ग्राहक ऐप: बातें (2 साल)', custcodes: '📱 ग्राहक ऐप: code (अपने-आप मिटते हैं)', custnews: '📱 ग्राहक ऐप: भेजी सूचनाएँ (6 महीने)', contactinfos: '📇 नंबर किसका, ईमेल', msglogs: '📨 भेजे संदेश', msgcamps: '📨 एक साथ भेजे संदेश',
   authaccounts: '🔐 login', shopsettings: '⚙️ सेटिंग्स', errorlogs: '🩺 गड़बड़ियाँ (14 दिन)', notificationlogs: '🔔 पुराने notification', appnotifications: '🔔 पुराने notification', smslogs: '📱 SMS',
 };
 const FIN_LABEL = { auditlogs: '📜 किसने क्या बदला (audit log)', backups: '🗂️ backup', loans: '💳 loan', emischedules: '📅 EMI', applications: '📝 आवेदन', completeapplications: '📝 पूरे आवेदन', drafts: '📝 अधूरे आवेदन' };

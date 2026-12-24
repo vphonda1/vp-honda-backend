@@ -47,7 +47,7 @@ const all = () => RD.keep('dayplan', async () => {
 });
 
 /** इस आदमी के हिस्से */
-async function keysOf(A, id) { const role = await require('../routes/sop').roleOfStaff(id).catch(() => ''), k = new Set(['task', ...(ROLE[role || 'other'] || [])]); if (A.single.includes(id)) CALLS.forEach(x => k.add(x)); if (A.mgr === id) { k.add('ok'); k.add('pay'); k.add('rto'); } return { role, keys: ORDER.filter(x => k.has(x)) }; }
+async function keysOf(A, id) { const P = require('./perms'), own = await P.of(id).catch(() => null), role = await require('../routes/sop').roleOfStaff(id).catch(() => ''), k = new Set(['task', ...(ROLE[role || 'other'] || [])]); if (A.single.includes(id)) CALLS.forEach(x => k.add(x)); if (A.mgr === id) { k.add('ok'); k.add('pay'); k.add('rto'); } return { role, keys: ORDER.filter(x => k.has(x) && (!own || P.partOk(x, own))), money: !own || own.has('money') }; }      // 🆕 🔐 जो हिस्सा मालिक ने नहीं दिया, उसका काम भी नहीं
 const NOBODY = ['', 'undefined', 'null'];
 const partOf = (A, k, id) => { const [ic, t, how] = PART[k]; if (k === 'task') { const l = A.tasks.filter(x => (id === null ? true : [id, `staff-${id}`].includes(x.to))); return l.length ? { k, ic, t: id === null ? 'दिए हुए काम' : t, how, n: l.length, rows: l.slice(0, CAP).map(({ to, who, ...x }) => ({ ...x, ...(id === null ? { d: [who || (NOBODY.includes(to) ? 'किसी को नहीं सौंपा' : ''), x.d].filter(Boolean).join(' · ') } : {}) })) } : null; }
   const o = A.out[k]; return o ? { k, ic, t, how, ...o } : null; };
@@ -55,7 +55,7 @@ const partOf = (A, k, id) => { const [ic, t, how] = PART[k]; if (k === 'task') {
 async function plan(auth, forId = '') {
   const owner = auth.role === 'admin', A = await all(), mine = owner && !forId ? null : String(owner ? forId : auth.staffId || ''), st = mine === null ? null : A.staff.find(s => s.id === mine); if (mine !== null && !st) throw Object.assign(new Error('यह कर्मचारी चालू सूची में नहीं है।'), { http: 404 });
   const ppl = []; for (const s of A.staff) { const k = await keysOf(A, s.id); ppl.push({ ...s, ...k, does: k.keys.map(x => partOf(A, x, s.id)).filter(Boolean).map(x => ({ k: x.k, t: x.t, n: x.n })) }); }
-  const me = mine === null ? null : ppl.find(s => s.id === mine), tier = me ? C.tierOf({ role: 'staff', position: st.pos }) : 'owner', may = t => tier === 'owner' || (C.ALLOWED[tier] || []).includes(t), seePay = may('pending') || (mine !== null && A.single.includes(mine));
+  const me = mine === null ? null : ppl.find(s => s.id === mine), seePay = !me || me.money;
   const keys = me ? me.keys.filter(k => k !== 'pay' || seePay) : ORDER, parts = keys.map(k => partOf(A, k, me ? mine : null)).filter(Boolean), who = k => ppl.filter(s => s.keys.includes(k)).map(s => s.name.split(' ')[0]);
   // 🔴 सबके साझे बड़े काम: गिनती और किसके ज़िम्मे
   const n = k => A.out[k]?.n || 0, bad = k => (A.out[k]?.rows || []).filter(x => x.bad).length, big = [], add = (ic, t, k, red) => big.push({ ic, t, who: k ? who(k).join(', ') : 'सब', red: !!red });

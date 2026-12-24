@@ -14,6 +14,7 @@
 // ════════════════════════════════════════════════════════════════════════════
 const mongoose = require('mongoose');
 const C        = require('./assistantCore');
+const P        = require('./perms');                       // 🆕 🔐 किसको क्या दिखे
 
 const isOff = () => String(process.env.API_LOCK || '').trim().toLowerCase() === 'off';
 const pathOf = req => (req.path || '/').toLowerCase().replace(/\/+$/, '') || '/';
@@ -28,6 +29,7 @@ const OPEN = [
   ['POST', /^\/push\/save-push-subscription$/],            // नीचे saveSub: पुराना पता मालूम हो तभी
   ['POST', /^\/reminder-push\/run$/],                      // Vercel cron — सिर्फ़ गिनती लौटती है
   ['POST', /^\/push\/send-reminder-summary$/],             // GitHub Action — वही
+  ['*',    /^\/my\//],                                     // 🆕 📱 ग्राहक ऐप: उसका अपना अलग ताला है (utils/custAuth.js), यहाँ का कोई data नहीं
   ['GET',  /^\/msg\/off$/],                                // 🆕 📨 ईमेल का "अब न भेजें" (link में हस्ताक्षर; नाम-नंबर नहीं दिखता)
 ];
 
@@ -39,6 +41,7 @@ const OWNER = [
   ['PUT',            /^\/(leaves\/rules|invoices\/stamp)$/],
   ['*',              /^\/msg\/(all|camp|set|tpl|log|ai|test|check|people)(\/|$)/],      // 🆕 📨 सबको भेजना, अपने-आप, template बदलना
   ['*',              /^\/home\/(health|settings|fix|goal|errors)$/],      // 🆕 🩺 Reports पेज और ⚙️ सेटिंग्स
+  ['*',              /^\/cust\/(set|news|block|people)(\/|$)/],                 // 🆕 📱 ग्राहक ऐप की सेटिंग, सबको सूचना, किसी का ऐप बंद करना
   [W,                /^\/(staff|salaries|salary-entities|staff-modules|pnl)(\/|$)/],
   ['GET',            /^\/salary-entities\/(dues|overview)$/],
   ['GET',            /^\/salaries\/(overview$|summary\/)/],
@@ -85,7 +88,7 @@ async function liveIds() {
 async function whoIs(req) {
   const h = req.headers.authorization || '';
   const t = C.verifyToken(h.startsWith('Bearer ') ? h.slice(7) : '');
-  if (!t || !t.role) return null;
+  if (!t || !['admin', 'staff'].includes(t.role)) return null;      // 🆕 और कोई भूमिका यहाँ चलती ही नहीं
   if (t.role !== 'admin') {
     const ids = await liveIds();
     if (ids && !ids.has(String(t.staffId ?? ''))) return null;
@@ -104,6 +107,8 @@ async function gate(req, res, next) {
 const plain = d => (d && typeof d.toObject === 'function' ? d.toObject() : d);
 const nm = s => String(s || '').normalize('NFC').trim().toLowerCase().replace(/\s+/g, ' ');
 const mine = (me, id, name) => (id !== undefined && id !== null && id !== '' && String(id) === me.staffId) || (!!nm(name) && nm(name) === nm(me.name));
+const RTYPE = { payment: ['money'], 'insurance-renewal': ['legal'], insurance: ['legal'], service: ['service', 'customers'], parts: ['parts', 'service'], followup: ['enquiry', 'customers'] };      // 🆕 रिमाइंडर → किस हिस्से का
+const seesRem = (r, me) => !RTYPE[r.type] || r.source === 'manual' || RTYPE[r.type].some(k => me.keys.has(k));
 const list = fn => (d, me) => (Array.isArray(d) ? d.map(plain).map(x => fn(x, me)).filter(Boolean) : d);
 const FILTER = [
   // दूसरों का नाम, पद, मोबाइल — बाक़ी (आधार, PAN, बैंक, वेतन) सिर्फ़ अपना
@@ -117,18 +122,23 @@ const FILTER = [
     if (String(a.staffId) === me.staffId) return a;
     const { checkInLat, checkInLng, checkOutLat, checkOutLng, ...rest } = a; return rest;
   })],
+  // 🆕 काग़ज़ देखने का हक़ नहीं → आधार, PAN नहीं; और दाम-मुनाफ़े के खाने कभी नहीं
+  [/^\/customers(\/[0-9a-f]{24})?$/, (d, me) => { if (me.keys.has('docs') && me.keys.has('sale')) return d; const f = x => { const { aadhar, aadharNo, pan, panNo, ...o } = plain(x) || {}; return me.keys.has('docs') ? { ...o, aadhar, aadharNo, pan, panNo } : o; }; return Array.isArray(d) ? d.map(f) : d && typeof d === 'object' && !d.error ? f(d) : d; }],
+  [/^\/reminder-push\/list$/, (d, me) => (Array.isArray(d?.reminders) ? { ...d, reminders: d.reminders.filter(r => seesRem(r, me)), ...(me.keys.has('service') || me.keys.has('parts') ? {} : { need: [], names: {} }) } : d)],
   [/^\/pnl$/, () => []],                                    // मुनाफ़ा सिर्फ़ मालिक
   [/^\/pnl\/meta$/, () => ({})],
 ];
 
-function rules(req, res, next) {
+async function rules(req, res, next) {
   const me = req.auth;
   if (!me || me.role === 'admin') {
-    if (me && methodOf(req) !== 'GET') live.at = 0;         // मालिक ने किसी को हटाया/जोड़ा हो तो सूची तुरंत ताज़ा
+    if (me && methodOf(req) !== 'GET') { live.at = 0; P.clear(); }         // मालिक ने किसी को हटाया/जोड़ा हो तो सूची तुरंत ताज़ा
     return next();
   }
   const p = pathOf(req), m = methodOf(req);
+  try { me.keys = await P.of(me.staffId); } catch (e) { console.error('[lock] हक़:', e.message); return res.status(503).json({ error: 'सर्वर अभी तैयार नहीं, 1 मिनट बाद देखें।' }); }      // 🆕 🔐 हक़ न पढ़ पाए तो खुला मत छोड़ो
   if (hit(OWNER, m, p)) return res.status(403).json({ error: '🔒 यह काम सिर्फ़ मालिक कर सकते हैं।' });
+  const no = P.block(p, me.keys); if (no) return res.status(403).json({ error: `🔒 "${no}" आपके काम में नहीं है। चाहिए तो मालिक से कहें।`, noPerm: true });
   if (STAFF_EDIT.some(([x, re, ok]) => x === m && re.test(p) && !ok(req.body && typeof req.body === 'object' ? req.body : {}))) return res.status(403).json({ error: '🔒 पुराना record सिर्फ़ मालिक बदल सकते हैं।' });
   // हाज़िरी सिर्फ़ अपनी
   const att = p.match(/^\/attendance\/today\/(.+)$/);
