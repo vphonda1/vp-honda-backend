@@ -353,6 +353,7 @@ function alertsOf(B, me, S) {
   if (S.service && s?.overdue) add(2, '⏰', `${s.overdue} ${s.overdue === 1 ? 'गाड़ी' : 'गाड़ियों'} की सर्विस का समय निकल चुका`, 'इन्हें फ़ोन करें, सर्विस बढ़ेगी', '/reminders?type=service', 'service');
   if (S.legal?.rto?.last) add(2, '🚗', `${S.legal.rto.last} RTO जल्दी कराने हैं`, 'पेनल्टी से पहले', '/rto', 'legal');
   if (me.can('insurance') && (i?.week || i?.overdue)) add(2, '🛡️', i.overdue ? `${i.overdue} ${i.overdue === 1 ? 'बीमा ख़त्म हो चुका' : 'बीमे ख़त्म हो चुके'}` : `7 दिन में ${i.week} ${i.week === 1 ? 'बीमा ख़त्म होगा' : 'बीमे ख़त्म होंगे'}`, i.overdue && i.week ? `7 दिन में ${i.week} और` : '', '/reminders?type=insurance-renewal', 'legal');
+  if (S.cust?.msg?.on && S.cust.msg.wa) add(3, '📨', `${S.cust.msg.wa} संदेश WhatsApp से भेजने हैं`, 'ईमेल या SMS का रास्ता नहीं था', '/reminders?v=auto', 'cust');
   if (S.cust?.follow.n) add(2, '📞', `${S.cust.follow.n} इंक्वायरी पर फ़ोन करना है`, S.cust.follow.top.slice(0, 3).map(x => x.name).join(', '), '/visitors', 'cust');
   if (S.work?.tasks?.late) add(2, '📌', `${S.work.tasks.late} काम की तारीख़ निकल गई`, '', '/reminders', 'work');
   if (S.staff?.sop && hr >= '18:30' && S.staff.sop.submitted < S.staff.sop.total) add(2, '📘', `${S.staff.sop.total - S.staff.sop.submitted} की दैनिक रिपोर्ट बाक़ी`, '', '/sop', 'staff');
@@ -398,6 +399,7 @@ async function home(auth, range) {
   const miss = [...B.miss];
   for (const k of Object.keys(want)) if (want[k]) { try { S[k] = SEC[k](B, P, me); } catch (e) { console.error('[home] हिस्सा', k, e.message); miss.push(k); } }
   const [bday, meet] = await Promise.all([me.can('customers') ? require('./birthday').todays().catch(() => []) : [], require('../routes/meetings').forMe(me.owner ? 'admin-1' : me.id, me.owner).catch(() => [])]);      // 🆕 🎂 🎥
+  if (me.owner && S.cust) S.cust.msg = await require('./msgEngine').brief().catch(() => null);      // 🆕 📨 आज के संदेश
   let alerts = []; try { alerts = alertsOf(B, me, { ...S, extra: { bday, meet } }); } catch (e) { console.error('[home] alerts', e.message); }
   return { tier: me.tier, name: me.name, today: B.today, at: B.at, range: r, label: P.label, from: iso(P.from), to: P.to === null ? '' : iso(P.to - DAY), prev: P.prev ? P.prev.label : '', say: sayOf(B, me), alerts, s: S, ...(miss.length ? { miss: [...new Set(miss)] } : {}) };
 }

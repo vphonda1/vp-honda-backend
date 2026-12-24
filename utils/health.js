@@ -39,6 +39,12 @@ async function report() {
     const st = await A.mailState().catch(e => ({ ok: false, why: e.message }));
     if (!st.ok) { add('app', 2, 'mail', '📧', 'OTP ईमेल पर नहीं जा रही', st.why || 'Render में Brevo की key या भेजने वाला ईमेल नहीं मिला। तब तक OTP सिर्फ़ आपके फ़ोन पर आती है।', ['Render → vp-honda-backend → Environment खोलें।', 'BREVO_API_KEY (xkeysib- से शुरू) और EMAIL_FROM भरें, फिर Save करें।', 'यहाँ वापस आकर 🔄 दबाएँ।']); }
     else ok('app', 'OTP ईमेल पर जा सकती है');
+    // 🆕 📨 ग्राहक संदेश: चालू है पर रास्ता बंद
+    const E = require('./msgEngine'), mc = await require('./contacts').conf(); if (mc.on) {
+      const L = E.LAST, day = 864e5, sm = E.smsState(mc), bad = [L.email && Date.now() - L.email.at < day && `ईमेल: ${L.email.why}`, L.sms && Date.now() - L.sms.at < day && `SMS: ${L.sms.why}`].filter(Boolean);
+      if (!st.ok && !sm.ok) add('app', 2, 'msg', '📨', 'ग्राहकों को अपने-आप संदेश नहीं जा रहे', `ईमेल: ${st.why || 'चालू नहीं'}। SMS: ${sm.why}।`, ['रिमाइंडर → "⚡ अपने-आप" खोलें, ऊपर दोनों रास्तों का हाल और हल लिखा है।'], { to: '/reminders?v=auto', btn: 'खोलें' });
+      else if (bad.length) add('app', 3, 'msg', '📨', 'ग्राहक का कोई संदेश रुका', bad.join('। '), ['रिमाइंडर → "📜 भेजे हुए" में देखें कौन सा नहीं गया।'], { to: '/reminders?v=log', btn: 'देखें' }); else ok('app', 'ग्राहकों को संदेश अपने-आप जा रहे हैं');
+    }
   });
 
   await part('Excel और data', async () => {

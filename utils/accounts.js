@@ -376,6 +376,12 @@ async function sendMail(to, name, subject, lines) {
     return true;
   } catch (x) { console.error('[mail]', x.response?.status || '', mailWhy(x)); return false; }
 }
+/** 🆕 📨 ग्राहक को पूरा बना हुआ ईमेल (utils/msgEngine.js). न जाए तो error: why = हिंदी में वजह, stop = सबके लिए बंद, temp = फिर कोशिश हो सकती है */
+async function sendCustom({ to, name, subject, html, text, headers }) {
+  if (!brevoKey()) throw Object.assign(new Error('no key'), { why: keyNote() || 'Render में BREVO_API_KEY नहीं है', stop: true });
+  try { await require('axios').post('https://api.brevo.com/v3/smtp/email', { sender: { name: 'V P HONDA', email: await mailFrom() }, to: [{ email: to, ...(name ? { name } : {}) }], subject, htmlContent: html, textContent: text, ...(headers ? { headers } : {}) }, { headers: { 'api-key': brevoKey() }, timeout: 12000 }); }
+  catch (x) { const why = mailWhy(x).replace(' — Staff पन्ने पर ठीक करें', ''), s = x.response?.status; throw Object.assign(new Error(why), { why, stop: /सीमा पूरी|KEY ग़लत|IP रोका|चालू नहीं|verified/.test(why), temp: !s || s >= 500 }); }
+}
 /** मालिक को सूचना किस ईमेल पर: "मेरा login" में लिखा, वरना भेजने वाला पता ही */
 async function ownerMail() { try { return (await owner()).email || (brevoKey() ? await mailFrom() : ''); } catch { return ''; } }
 async function sendEmail(to, name, code) {
@@ -534,5 +540,5 @@ if (mongoose.connection?.once) mongoose.connection.once('open', loadRevoked);
 module.exports = {
   Account, OWNER_UID, RULE, fail, sha, ph10, envPw, sidOf, hashPw, checkPw, weakPw, badUsername, normId, freeName, latin,
   owner, ownerReady, envChanged, staffAccounts, lookup, byStaffId, byUid, verify, setPassword, usernameTaken, isTrusted, trust, uaName, sessionOf,
-  staffOtp, needKnownPhone, otpFresh, maskMail, captcha, captchaOk, senders, mailState, sendMail, ownerMail, pendingOtps, startOtp, resendOtp, useOtp, useTicket, deliver, newCode, loadRevoked,
+  staffOtp, needKnownPhone, otpFresh, maskMail, captcha, captchaOk, senders, mailState, sendMail, sendCustom, ownerMail, pendingOtps, startOtp, resendOtp, useOtp, useTicket, deliver, newCode, loadRevoked,
 };

@@ -47,7 +47,7 @@ const nice = s => String(s || '').trim().toLowerCase().replace(/(^|[\s.])([a-z])
 
 /** सब लोग, एक बार पढ़कर याद (कुछ सेव होते ही ताज़ा) */
 const people = () => RD.keep('bday', async () => {
-  const pick = 'customerName name phone mobileNo dob nomineeName wishDob wishNomDob vehicleModel registrationNo linkedVehicle.name linkedVehicle.regNo invoiceDate';
+  const pick = 'customerName name phone mobileNo dob nomineeName nomineePhone wishDob wishNomDob vehicleModel registrationNo linkedVehicle.name linkedVehicle.regNo invoiceDate';
   const [cs, sv] = await Promise.all([M('Customer') ? M('Customer').find({}).select(pick).lean() : [], M('ServiceCustomer') ? M('ServiceCustomer').find({ $or: [{ dob: { $nin: ['', null] } }, { wishDob: { $nin: ['', null] } }] }).select(pick).lean() : []]);
   const list = [], miss = [], seen = new Set();
   const put = (o, raw, real) => {
@@ -59,7 +59,7 @@ const people = () => RD.keep('bday', async () => {
     const id = String(c._id), name = String(c.customerName || c.name || '').trim(); if (!name) continue;
     const ph = C.phone10(c.phone || c.mobileNo), veh = c.vehicleModel || c.linkedVehicle?.name || '', nom = nominee(c.nomineeName), to = `/customer-profile/${id}`;
     const a = put({ k: `c:${id}`, name, ph, veh, to }, c.dob, c.wishDob);
-    const b = nom ? put({ k: `n:${id}`, name: nom.name, of: name, rel: nom.rel, say: nom.say, ph, veh, to }, c.nomineeName, c.wishNomDob) : false;
+    const b = nom ? put({ k: `n:${id}`, name: nom.name, of: name, rel: nom.rel, say: nom.say, ...(C.phone10(c.nomineePhone) ? { ph: C.phone10(c.nomineePhone), own: 1 } : { ph }), veh, to }, c.nomineeName, c.wishNomDob) : false;
     if (sale && (!a || (nom && !b))) miss.push({ id, name, ph, veh, c: a ? 0 : 1, n: nom && !b ? nom.name : '', rel: nom?.rel || '' });
   }
   return { list, miss };

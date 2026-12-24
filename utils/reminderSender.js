@@ -416,6 +416,21 @@ function buildReminders(sdMap, custs = [], followUps = {}, manual = [], leads = 
       });
       break;
     }
+    if (opts.book && data.lastVisit?.date) {
+      const dr = left(plus(istDay(data.lastVisit.date), 2)), fid = `aft-${istDay(data.lastVisit.date).replace(/-/g, "")}-${regNo}`, last = (followUps[fid] || []).at(-1);
+      if (dr <= 1 && dr >= -8 && !(last && !["no_answer", "busy", "later"].includes(last.status))) add({
+        id: fid,
+        type: "followup",
+        serviceType: null,
+        after: istDay(data.lastVisit.date),
+        title: "⭐ सर्विस के बाद हाल-चाल",
+        description: `${fmtDate(asDate(istDay(data.lastVisit.date)))} को सर्विस हुई थी। गाड़ी ठीक चल रही है, पूछ लें`,
+        daysRemaining: dr,
+        status: "warning",
+        dueDate: asDate(plus(istDay(data.lastVisit.date), 2)),
+        notifiable: dr === 0
+      });
+    }
     if (opts.book) {
       const x = data.next;
       if (x) {
@@ -553,6 +568,42 @@ function buildReminders(sdMap, custs = [], followUps = {}, manual = [], leads = 
       stateInfo: null,
       lastCallStatus: null,
       callCount: (L.followUps || []).length
+    });
+  });
+  const bought = opts.bought || {};
+  (opts.quotes || []).forEach((q) => {
+    const made = istDay(q.date || q.createdAt), ph = ten(q.mobile || q.phone);
+    if (!made || ph && bought[ph] >= made) return;
+    const calls = (q.followUpDates || []).map(istDay).filter(Boolean).sort(), lastCall = calls.at(-1) || "", fix = istDay(q.followupDate), ds = fix && fix > lastCall ? fix : calls.length || fix ? "" : plus(made, 2);
+    if (!ds) return;
+    const dr = left(ds);
+    if (dr > 30 || dr < -30) return;
+    out.push({
+      id: `quo-${q._id}`,
+      quoteId: String(q._id),
+      source: "quote",
+      type: "followup",
+      serviceType: null,
+      stateKey: "",
+      title: "📋 Quotation वाले को call",
+      heat: q.status || "",
+      description: `${q.quotationNo || "Quotation"} · ${fmtDate(asDate(made))}${q.finalAmount || q.total ? ` · ₹${Number(q.finalAmount || q.total).toLocaleString("en-IN")}` : ""}${calls.length ? ` · ${calls.length} बार बात हुई` : ""}`,
+      daysRemaining: dr,
+      status: dr <= 0 ? "critical" : "warning",
+      dueDate: asDate(ds),
+      priority: q.status === "Hot" && dr <= 0 ? "high" : autoPriority("followup", dr),
+      notifiable: true,
+      needsDate: false,
+      customerId: "",
+      customerName: q.customerName || "Quotation",
+      customerPhone: q.mobile || q.phone || "",
+      vehicle: q.model || q.vehicleModel || "",
+      regNo: "",
+      closed: false,
+      snoozed: false,
+      stateInfo: null,
+      lastCallStatus: null,
+      callCount: calls.length
     });
   });
   trackers.filter((t) => !usedT.has(t)).forEach((t) => {
@@ -1054,14 +1105,19 @@ async function listAll(db, today) {
       return [];
     }
   };
-  const [book, manual, leads, fus, trackers, bookings] = await Promise.all([
+  const [book, manual, leads, fus, trackers, bookings, quotes, sold] = await Promise.all([
     readBook(db, today),
     all("reminders", { status: { $ne: "cancelled" } }),
     all("visitors", { nextFollowUp: { $nin: ["", null] } }),
     all("followups", {}, F("reminderId date status note nextCallDate by")),
     all("paymenttrackers", { status: "active" }, F("customerId customerName customerPhone vehicleModel regNo type status pendingAmount dueDate source sdKey entries.amount notes")),
-    all("appointments", { date: { $gte: new Date((num3(today) - 3) * DAY3).toISOString().slice(0, 10) } })
+    all("appointments", { date: { $gte: new Date((num3(today) - 3) * DAY3).toISOString().slice(0, 10) } }),
+    all("quotations", {}, F("quotationNo customerName mobile phone model vehicleModel date createdAt status followupDate followUpDates finalAmount total")),
+    // 🆕 📋
+    all("customers", { invoiceDate: { $gte: new Date((num3(today) - 120) * DAY3).toISOString().slice(0, 10) } }, F("phone invoiceDate"))
   ]);
+  const bought = {};
+  for (const c of sold) for (const p of String(c.phone || "").match(/\d{10}/g) || []) if (!(bought[p] > c.invoiceDate)) bought[p] = String(c.invoiceDate).slice(0, 10);
   const map = bookToMap(book), log = {};
   const now = new Map(Object.values(map).flatMap((r) => (r.olds || []).map((k) => [k, r.regNo])));
   [...fus].sort((a, b) => String(a.date).localeCompare(String(b.date))).forEach((f) => {
@@ -1071,7 +1127,7 @@ async function listAll(db, today) {
     (log[id] ||= []).push({ date: f.date, status: f.status, note: f.note, nextCallDate: f.nextCallDate, by: f.by });
   });
   const since = Date.now() - 45 * DAY3, mine = manual.filter((m) => m.status !== "completed" || !m.completedAt || +new Date(m.completedAt) > since);
-  const { reminders } = buildReminders(map, [], log, mine, leads, today, { book: true, trackers, bookings });
+  const { reminders } = buildReminders(map, [], log, mine, leads, today, { book: true, trackers, bookings, quotes, bought });
   return { reminders, log, map, need: partsNeed(reminders) };
 }
 async function collect(db, today) {

@@ -28,6 +28,7 @@ const OPEN = [
   ['POST', /^\/push\/save-push-subscription$/],            // नीचे saveSub: पुराना पता मालूम हो तभी
   ['POST', /^\/reminder-push\/run$/],                      // Vercel cron — सिर्फ़ गिनती लौटती है
   ['POST', /^\/push\/send-reminder-summary$/],             // GitHub Action — वही
+  ['GET',  /^\/msg\/off$/],                                // 🆕 📨 ईमेल का "अब न भेजें" (link में हस्ताक्षर; नाम-नंबर नहीं दिखता)
 ];
 
 // ── सिर्फ़ मालिक (पन्नों पर भी ये बटन मालिक को ही दिखते हैं) ─────────────────────
@@ -36,6 +37,7 @@ const OWNER = [
   ['*',              /^\/(storage|admin|expenses|surana)(\/|$)/],
   ['POST',           /^\/ew\/(excel|stmt)$/],                              // 🆕 🛡️ नाम भरना (/ew/allot) स्टाफ़ भी; भरा हुआ बदलना routes/ew.js में मालिक
   ['PUT',            /^\/(leaves\/rules|invoices\/stamp)$/],
+  ['*',              /^\/msg\/(all|camp|set|tpl|log|ai|test|check|people)(\/|$)/],      // 🆕 📨 सबको भेजना, अपने-आप, template बदलना
   ['*',              /^\/home\/(health|settings|fix|goal|errors)$/],      // 🆕 🩺 Reports पेज और ⚙️ सेटिंग्स
   [W,                /^\/(staff|salaries|salary-entities|staff-modules|pnl)(\/|$)/],
   ['GET',            /^\/salary-entities\/(dues|overview)$/],
