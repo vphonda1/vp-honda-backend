@@ -13,6 +13,8 @@ app.use(cors({ origin:'*', methods:['GET','POST','PUT','PATCH','DELETE','OPTIONS
 // 🆕 🔒 बिना login कोई data नहीं — नियम utils/apiLock.js में
 const lock = require('./utils/apiLock');
 app.use('/api', lock.gate);
+// 🆕 📱 ग्राहक ऐप: अपना अलग ताला और छोटी सीमा, इसलिए बाक़ी सबसे पहले
+app.use('/api/my', require('./routes/my'));
 app.use(express.json({ limit:'50mb' }));
 app.use(express.urlencoded({ limit:'50mb', extended:true }));
 app.use('/api', lock.rules);
@@ -290,6 +292,7 @@ app.use('/api/messages',         require('./routes/messages'));
 app.use('/api/meetings',         require('./routes/meetings'));       // 🆕 🎥 वीडियो मीटिंग
 app.use('/api/birthdays',        require('./routes/birthdays'));      // 🆕 🎂 ग्राहक और नॉमिनी के जन्मदिन
 app.use('/api/msg',              require('./routes/msg'));            // 🆕 📨 ग्राहक को ईमेल, SMS: अपने-आप, एक साथ, एक-एक; 📇 नंबर-ईमेल की सूची
+app.use('/api/cust',             require('./routes/cust'));           // 🆕 📱 ग्राहक ऐप, दुकान की तरफ़: बातें, link, विज़िटर, सेटिंग
 app.use('/api/ew',               require('./routes/ew'));             // 🆕 🛡️ EW: कौन सी policy किस ग्राहक की
 app.use('/api/surana',           require('./routes/surana'));         // 🆕 🤝 सुराना का Statement ↔ अपना Ledger (सिर्फ़ मालिक)
 app.use('/api/payment-tracker',  paymentTracker);
