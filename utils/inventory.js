@@ -29,10 +29,11 @@ const nameOf = p => p.description || p.partName || '';
 const keyOf  = (code, name) => partKey(code) || partKey(name);
 const partK  = p => keyOf(codeOf(p), nameOf(p));
 
-// 🏪 किससे आया / Excel की किस sheet में है. (Parts → HONDA, RAJ → RAJ, Akash → AKASH, AcS_SUR → SURANA, AcS SAHU → SAHU)
-const SHEETS = { parts: [['Parts', 'HONDA'], ['RAJ', 'RAJ'], ['Akash', 'AKASH']], acc: [['AcS_SUR', 'SURANA'], ['AcS SAHU', 'SAHU']] };
+// 🏪 किससे आया / Excel की किस sheet में है. (Parts → SURANA, RAJ → RAJ, Akash → AKASH, AcS_SUR → SURANA, AcS SAHU → SAHU)
+const SHEETS = { parts: [['Parts', 'SURANA'], ['RAJ', 'RAJ'], ['Akash', 'AKASH']], acc: [['AcS_SUR', 'SURANA'], ['AcS SAHU', 'SAHU']] };
 const kindOf = x => (x.kind === 'acc' ? 'acc' : 'parts');
-const supOf  = x => String(x.supplier || '').trim().toUpperCase() || (x.source === 'excel' ? SHEETS[kindOf(x)][0][1] : 'नाम नहीं लिखा');
+// 🆕 Parts sheet का माल सुराना से आता है; पहले यहाँ HONDA लिखा जाता था, इसलिए पुरानी entry में लिखा HONDA भी SURANA
+const supOf  = x => { const s = String(x.supplier || '').trim().toUpperCase(); return (kindOf(x) === 'parts' && s === 'HONDA' ? 'SURANA' : s) || (x.source === 'excel' ? SHEETS[kindOf(x)][0][1] : 'नाम नहीं लिखा'); };
 /** यह ख़रीद Excel की किस sheet की है (ऐप से डाली हो तो किसमें लिखनी है) */
 const sheetOf = x => x.sheet || (SHEETS[kindOf(x)].find(([, s]) => new RegExp(`^${s}\\b`).test(supOf(x))) || SHEETS[kindOf(x)][0])[0];
 /** supplier-वार जोड़: [{ name, kind, sheet, n, q, amt, last }], सबसे बड़ी रक़म पहले */

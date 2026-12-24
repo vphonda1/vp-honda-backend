@@ -193,7 +193,7 @@ SEC.parts = (B, P, me) => {
     total: goods.length, out: out.length, low: low.length, value: r0(sum(goods, p => stockOf(p) * n0(p.mrp || p.unitPrice))),
     used: { q: r2(sum(outs, x => x.quantity)), v: r0(sum(outs, x => x.totalValue)), prev: P.prev ? r2(sum(pOut, x => x.quantity)) : null },
     came: ['parts', 'acc'].map(k => ({ k, q: r2(sum(kindOf(k), x => x.qty)), ...(me.owner ? { v: r0(sum(kindOf(k), x => x.total)) } : {}) })),
-    from: V.bySupplier(ins).map(x => ({ k: x.kind, name: x.name, q: r2(x.q), d: x.last, ...(me.owner ? { v: r0(x.amt) } : {}) })),        // 🆕 HONDA / RAJ / AKASH …
+    from: V.bySupplier(ins).map(x => ({ k: x.kind, name: x.name, q: r2(x.q), d: x.last, ...(me.owner ? { v: r0(x.amt) } : {}) })),        // 🆕 SURANA / RAJ / AKASH …
     months: months.map((k, i) => ({ k, out: r2(mo[i].v), in: r2(mi[i].v) })),
     top: [...used.values()].sort((a, b) => b.q - a.q).slice(0, 8).map(x => ({ ...x, q: r2(x.q), v: r0(x.v) })),
     order: [...out, ...low].map(p => ({ name: name(p), no: code(p), left: stockOf(p), use: r2(use(p)) })).filter(p => p.use > 0).sort((a, b) => b.use - a.use).slice(0, 10),

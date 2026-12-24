@@ -55,7 +55,7 @@ const addLines = async (M, lines) => {
       if (Object.keys(set).length) { await Part.updateOne({ _id: p._id }, { $set: set }); Object.assign(p, set); }
     }
     l.partId = String(p._id); l.added = l.qty;
-    out.push({ code: p.partNo || p.partNumber || '', name: p.description || p.partName || l.name, qty: l.qty, before, after: stockOf(p), fresh });
+    out.push({ id: l.partId, code: p.partNo || p.partNumber || '', name: p.description || p.partName || l.name, qty: l.qty, before, after: stockOf(p), fresh });
   }
   return out;
 };
