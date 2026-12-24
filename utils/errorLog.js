@@ -9,10 +9,11 @@ const { AsyncLocalStorage } = require('async_hooks');
 const ErrorLog = require('../models/ErrorLog');
 const tidy = p => String(p || '').split('?')[0].replace(/[0-9a-f]{24}/gi, ':id').replace(/\/(?=[^/]*\d)[^/]{6,}(?=\/|$)/g, '/:id').slice(0, 90);
 const msgOf = m => String(m || '').replace(/[0-9a-f]{24}/gi, ':id').replace(/\d{6,}/g, '#').replace(/"[^"]{1,60}"/g, '"…"').slice(0, 220);
-async function note(kind, where, msg, who = '') {
+const VER = () => String(process.env.RENDER_GIT_COMMIT || '').slice(0, 12);      // Render हर upload पर बदलता है
+async function note(kind, where, msg, who = '', ver = kind === 'server' ? VER() : '') {
   try {
     const w = tidy(where), m = msgOf(msg), key = `${kind}|${w}|${m}`.slice(0, 300), now = new Date();
-    await ErrorLog.updateOne({ key }, { $inc: { n: 1 }, $set: { last: now, who: String(who).slice(0, 40), kind, where: w, msg: m }, $setOnInsert: { first: now } }, { upsert: true });
+    await ErrorLog.updateOne({ key }, { $inc: { n: 1 }, $set: { last: now, who: String(who).slice(0, 40), kind, where: w, msg: m, ver: String(ver).slice(0, 20) }, $setOnInsert: { first: now } }, { upsert: true });
   } catch { /* गड़बड़ी लिखने में गड़बड़ी से ऐप न रुके */ }
 }
 // 🆕 ज़्यादातर routes फ़ोन को सिर्फ़ "सर्वर पर गड़बड़ी" कहते हैं और असली कारण console में लिखते हैं, जो यहाँ कभी नहीं पहुँचता था.
@@ -33,6 +34,7 @@ const watch = (req, res, next) => box.run({ real: '' }, () => {
 });
 /** संदेश → आसान भाषा में क्या हुआ और क्या करें */
 const RULES = [
+  [/Cannot find module/i, 'GitHub पर फ़ाइलें एक-एक करके चढ़ रही थीं और सर्वर बीच में ही चालू हो गया, तब यह फ़ाइल वहाँ नहीं पहुँची थी।', ['सारी backend फ़ाइलें चढ़ने और Render का Deploy पूरा होने के बाद यह अपने-आप ठीक हो जाती है।', 'फिर भी दिखे तो ZIP के 2_backend वाले फ़ोल्डर दोबारा डालें।']],
   [/dynamically imported module|Importing a module script|ChunkLoad|Failed to fetch/i, 'ऐप का नया रूप आया है और फ़ोन में पुराना अटका है, या internet कमज़ोर है।', ['ऐप पूरा बंद करके दोबारा खोलें।', 'फिर भी हो तो औज़ार → "Cache साफ़ करें"।']],
   [/buffering timed out|ECONN|ETIMEDOUT|topology|MongoNetwork|not connected|server selection|database अभी नहीं/i, 'सर्वर का database से connection टूटा था।', ['5 मिनट बाद फिर कोशिश करें, ज़्यादातर अपने-आप ठीक हो जाता है।', 'बार-बार हो तो MongoDB Atlas खोलकर देखें कि cluster चालू है और Network Access में Render को अनुमति है।']],
   [/E11000|duplicate key/i, 'एक ही चीज़ दो बार सेव होने की कोशिश हुई, इसलिए सर्वर ने रोक दिया।', ['पेज 🔄 करके देखें, record पहले से सेव होगा।', 'न हो तो नंबर बदलकर दोबारा सेव करें।']],
@@ -43,4 +45,7 @@ const RULES = [
   [/is not a function|undefined|null|Cannot read|not defined|Invalid hook/i, 'यह ऐप के code की गड़बड़ी है, आपकी तरफ़ से कुछ ग़लत नहीं।', ['ऊपर "📋 रिपोर्ट copy करें" दबाकर Claude को भेज दें, वहीं से ठीक होगी।']],
 ];
 const explain = m => { const r = RULES.find(([re]) => re.test(m || '')); return r ? { known: true, why: r[1], fix: r[2] } : { why: 'इसका कारण अपने-आप नहीं पहचाना गया।', fix: ['एक बार वही काम दोबारा करके देखें।', 'फिर भी हो तो ऊपर "📋 रिपोर्ट copy करें" दबाकर Claude को भेज दें।'] }; };
-module.exports = { note, watch, explain, ErrorLog };
+/** यह गड़बड़ी अब भी है? पुराने version की, या जो फ़ाइल तब नहीं थी और अब है → नहीं */
+const fs = require('fs'), path = require('path'), has = m => { const f = (/Cannot find module '([^']+)'/.exec(m || '') || [])[1]; return !!f && /^\.{1,2}\//.test(f) && ['utils', 'routes', 'models'].some(d => fs.existsSync(path.join(__dirname, '..', d, `${path.basename(f).replace(/\.js$/, '')}.js`))); };
+const isOver = (e, appVer = '') => (e.kind === 'page' ? !!appVer && e.ver !== appVer : has(e.msg) || (!!VER() && e.ver !== VER()));
+module.exports = { note, watch, explain, isOver, ErrorLog };

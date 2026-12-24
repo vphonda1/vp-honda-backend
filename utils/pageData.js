@@ -212,13 +212,13 @@ async function calendar(auth, month) {
 // ── 4) 💳 किससे कितना लेना ─────────────────────────────────────────────────────
 async function payments(auth) {
   const B = await H.base(), me = await H.meOf(auth); if (!me.can('pending') && !me.can('payments')) deny();
-  const T = today(), t0 = parseD(T), rows = [], seen = new Set(), names = new Map(), pts = await M('PaymentTracker').find({}).lean();
+  const T = today(), t0 = parseD(T), rows = [], seen = new Set(), names = new Map(), rcOf = new Map(B.receipts.filter(r => r.entryId).map(r => [String(r.entryId), r])), pts = await M('PaymentTracker').find({}).lean();
   for (const t of pts) {
     const paid = r0(sum(t.entries || [], e => e.amount)), total = r0(t.type === 'emi' ? n0(t.emiAmount) * n0(t.totalEmis) : t.pendingAmount), d = C.trackerDue(t), left = t.status === 'completed' ? 0 : r0(d.remaining), due = t.type === 'emi' ? iso(d.nextDue) : d10(t.dueDate);
     names.set(String(t._id), t.customerName);
     if (left > 0) seen.add(phone10(t.customerPhone));
     rows.push({ id: String(t._id), src: 'pt', st: t.status || 'active', name: t.customerName || '—', ph: phone10(t.customerPhone), veh: [t.vehicleModel, regOf(t.regNo)].filter(Boolean).join(' · '), type: t.type || 'balance', total, paid, left, due, late: due && left > 0 ? Math.round((t0 - parseD(due)) / DAY) : null, since: iso(parseD(t.createdAt ? new Date(t.createdAt) : null)), note: t.notes || '', cid: mongoose.isValidObjectId(String(t.customerId || '')) && t.source !== 'service-form' ? String(t.customerId) : '',
-      emi: t.type === 'emi' ? { a: r0(t.emiAmount), n: n0(t.totalEmis), paid: n0(t.emiAmount) ? Math.min(n0(t.totalEmis), Math.floor(paid / n0(t.emiAmount))) : n0(t.paidEmis), bank: t.financer || '' } : null, entries: (t.entries || []).map(e => ({ id: String(e._id || ''), d: iso(parseD(new Date(e.date))), a: r0(e.amount), m: e.mode || 'cash', note: e.note || '', by: e.receivedBy || '' })).reverse() });
+      emi: t.type === 'emi' ? { a: r0(t.emiAmount), n: n0(t.totalEmis), paid: n0(t.emiAmount) ? Math.min(n0(t.totalEmis), Math.floor(paid / n0(t.emiAmount))) : n0(t.paidEmis), bank: t.financer || '' } : null, entries: (t.entries || []).map(e => ({ id: String(e._id || ''), d: iso(parseD(new Date(e.date))), a: r0(e.amount), m: e.mode || 'cash', note: e.note || '', by: e.receivedBy || '', ...(rcOf.has(String(e._id)) ? { rc: String(rcOf.get(String(e._id))._id), no: rcOf.get(String(e._id)).receiptNumber } : {}) })).reverse() });
   }
   for (const r of await RD.rows().catch(() => [])) {                                                   // Excel / सर्विस data से आया बाक़ी, जो tracker में नहीं (सहायक और Dashboard वाला ही नियम)
     const a = r0(r.pendingAmount), p = phone10(r.phone); if (!(a > 0) || r.paymentReceivedDate || (p && seen.has(p))) continue;
@@ -230,7 +230,7 @@ async function payments(auth) {
   const months = []; let y = +T.slice(0, 4), m = +T.slice(5, 7); for (let i = 0; i < 12; i++) { months.unshift({ k: `${y}-${String(m).padStart(2, '0')}`, v: 0 }); if (--m === 0) { m = 12; y--; } }
   const at = new Map(months.map(x => [x.k, x])), modes = {}, mode = x => { const s = String(x || 'cash').toLowerCase(); return /upi|gpay|phonepe|paytm/.test(s) ? 'UPI' : /cash/.test(s) ? 'नक़द' : 'बैंक / चेक'; };
   // रसीद + खाते की वे entries जो किसी रसीद की नक़ल नहीं (utils/homeData.js: dup) → हर पैसा एक ही बार
-  const got = [...B.receipts.map(r => ({ _d: r._d, a: n0(r.amount), m: r.paymentMethod, name: r.customerName, s: 'रसीद' })), ...B.entries.filter(e => !e.dup).map(e => ({ _d: e._d, a: e.amount, m: e.mode, name: names.get(e.t), s: 'खाते में' }))].filter(g => g._d !== null && g.a > 0).map(({ _d, ...g }) => ({ ...g, d: iso(_d), m: mode(g.m), a: r0(g.a) }));
+  const got = [...B.receipts.map(r => ({ _d: r._d, a: n0(r.amount), m: r.paymentMethod, name: r.customerName, s: 'रसीद', rc: String(r._id) })), ...B.entries.filter(e => !e.dup).map(e => ({ _d: e._d, a: e.amount, m: e.mode, name: names.get(e.t), s: 'खाते में', t: e.t, e: e.id }))].filter(g => g._d !== null && g.a > 0).map(({ _d, ...g }) => ({ ...g, d: iso(_d), m: mode(g.m), a: r0(g.a) }));
   for (const g of got) { const x = at.get(g.d.slice(0, 7)); if (x) x.v += g.a; modes[g.m] = (modes[g.m] || 0) + g.a; }
   return { today: T, rows, left: sum(live, r => r.left), n: live.length, paid: sum(rows, r => r.paid), closed: rows.length - live.length, age, week: sum(live.filter(r => r.late !== null && r.late <= 0 && r.late >= -7), r => r.left), months, got: { month: at.get(T.slice(0, 7))?.v || 0, year: sum(months, x => x.v) }, modes: Object.entries(modes).map(([l, v]) => ({ l, v: r0(v) })).sort((a, b) => b.v - a.v), last: got.sort((a, b) => b.d.localeCompare(a.d)).slice(0, 8) };
 }

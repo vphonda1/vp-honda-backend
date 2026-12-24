@@ -59,10 +59,10 @@ const importCtx = ({ xlNos = null } = {}) => {
   const ctx = { bills: [], xlNos: xlNos && new Set(xlNos.map(n => `service:${K.noKey(n)}`)), trash: [], batch: String(Date.now()) };
   ctx.load = once(async () => {
     await ensureKeys();
-    if (warm && Date.now() - warm.at < 60000) { Object.assign(ctx, { bills: warm.ctx.bills, saleFrame: warm.ctx.saleFrame, saleNo: warm.ctx.saleNo }); warm = { at: Date.now(), ctx }; return; }
+    if (warm && Date.now() - warm.at < 60000) { Object.assign(ctx, { bills: warm.ctx.bills, saleFrame: warm.ctx.saleFrame, saleNo: warm.ctx.saleNo, sales: warm.ctx.sales }); warm = { at: Date.now(), ctx }; return; }
     ctx.bills = await Invoice.find({}).select('-rawText').lean();
     const Customer = require('../models/Customer');
-    const cs = await Customer.find({}).select('sNo chassisNo engineNo customerName name price onRoad vehicleModel registrationNo').lean();
+    const cs = await Customer.find({}).select('sNo chassisNo engineNo customerName name price onRoad vehicleModel registrationNo phone mobileNo invoiceDate').lean(); ctx.sales = cs;
     ctx.saleFrame = new Map(); ctx.saleNo = new Map();
     for (const c of cs) {
       const f = K.frameKey(c.chassisNo); if (f) ctx.saleFrame.set(f, [...(ctx.saleFrame.get(f) || []), c]);
@@ -245,10 +245,17 @@ async function importOne(raw, ctx) {
   return b.invoiceType === 'vehicle' ? vehicleBill(b, ctx) : serviceBill(b, ctx);
 }
 
+/** 🆕 जिस गाड़ी bill में चेसिस भी नहीं पढ़ा गया: ग्राहक के फ़ोन, नाम या PDF के नाम से उसकी बिक्री. एक ही पक्की मिले तभी, नहीं तो null */
+function saleByPerson(ctx, i) {
+  const ph = K.phoneOf(i), nm = K.nameOf(i), file = K.fileKey(i.importedFrom).toUpperCase().replace(/[^A-Z\u0900-\u097F]/g, ''), d = K.sureDate(i), gap = c => (d && /^\d{4}-\d\d-\d\d/.test(c.invoiceDate || '') ? Math.abs(Date.parse(d) - Date.parse(String(c.invoiceDate).slice(0, 10))) / 864e5 : null);
+  const l = (ctx.sales || []).filter(c => c.sNo && K.frameKey(c.chassisNo)).map(c => { const n = K.nameOf({ customerName: c.customerName || c.name }), g = gap(c), p = !!ph && String(`${c.phone || ''} ${c.mobileNo || ''}`).replace(/\D+/g, ' ').includes(ph), same = n.length >= 5 && n === nm, f = n.length >= 6 && file.includes(n); return { c, pt: (p ? 4 : 0) + (same ? 2 : 0) + (f ? 2 : 0) + (g !== null && g <= 3 ? 1 : 0), hit: p || same || f, far: g !== null && g > 45 }; }).filter(x => x.hit && !x.far).sort((a, b) => b.pt - a.pt);
+  return l.length && (l.length === 1 || l[0].pt > l[1].pt) ? l[0].c : null;                   // दो बराबर के दावेदार → अंदाज़ा नहीं
+}
+
 /** पुराने import से पड़े गाड़ी के bill — PDF दोबारा चुने बिना जितना Excel से ठीक हो सके: सही नंबर, एक गाड़ी एक bill, ₹0.02 जैसी रक़म */
 async function healVehicles(ctx) {
   await ctx.load();
-  const out = { renumbered: 0, removed: 0, priced: 0 };
+  const out = { renumbered: 0, removed: 0, priced: 0, left: 0 };
   const byFrame = new Map();
   for (const i of ctx.bills) if (K.typeOf(i) === 'vehicle' && K.frameKey(i.frameNo)) byFrame.set(K.frameKey(i.frameNo), [...(byFrame.get(K.frameKey(i.frameNo)) || []), i]);
   for (const l of byFrame.values()) {
@@ -257,12 +264,18 @@ async function healVehicles(ctx) {
     out.removed += extra.length; await ctx.drop(extra, `एक गाड़ी = एक bill (#${keep.invoiceNumber})`);
   }
   for (const i of ctx.bills.filter(x => K.typeOf(x) === 'vehicle' && K.isPdf(x) && !x.editedAt)) {
-    const s = ctx.sale(i.frameNo); if (!s) continue;
+    const sick = K.isJunkNo(i) || !K.sane(i), byName = !K.frameKey(i.frameNo) && sick, s = byName ? saleByPerson(ctx, i) : ctx.sale(i.frameNo); if (!s) { if (sick) out.left++; continue; }
     const key = `vehicle:${K.noKey(s.sNo)}`;
     if (i.invKey !== key) {
       const h = ctx.holder(key, i);
-      if (!h || await giveWay(ctx, h, { invKey: key, parserV: 99 })) { await moveTo(ctx, i, s.sNo); out.renumbered++; }
+      // 🆕 चेसिस नहीं था, और इसी बिक्री का ठीक bill पहले से है → यह उसी की टूटी हुई नक़ल है (60 दिन तक वापस ला सकते हैं)
+      if (h && byName && !K.isJunkNo(h) && K.sane(h)) { await ctx.drop([i], `इसी गाड़ी का bill #${h.invoiceNumber} पहले से है`); out.removed++; continue; }
+      if (!h || await giveWay(ctx, h, { invKey: key, parserV: 99 })) { await moveTo(ctx, i, s.sNo); out.renumbered++; } else if (sick) { out.left++; continue; }
     }
+    // 🆕 नंबर Excel ने पक्का कर दिया → "नंबर नहीं पढ़ा गया" का निशान हटे; चेसिस, इंजन, ग्राहक ख़ाली हों तो भरें
+    const fill = {}; for (const [f, v] of [['frameNo', s.chassisNo], ['engineNo', s.engineNo], ['customerName', s.customerName || s.name], ['vehicle', s.vehicleModel], ['regNo', s.registrationNo]]) if (v && !String(i[f] || '').trim()) fill[f] = v;
+    if (byName && s.chassisNo) fill.frameNo = s.chassisNo; if (byName && !K.sureDate(i) && /^\d{4}-\d\d-\d\d/.test(s.invoiceDate || '')) { fill.invoiceDate = new Date(`${String(s.invoiceDate).slice(0, 10)}T00:00:00+05:30`); fill.dateGuessed = false; }
+    if (Object.keys(fill).length || i.needsNo) await ctx.save(i._id, { ...fill, numberFrom: 'excel' }, i.needsNo ? { needsNo: 1 } : undefined);
     if (!K.sane(i) && Number(s.price) > 1000) { await ctx.save(i._id, { totals: { ...(i.totals || {}), totalAmount: Number(s.price) }, amountFrom: 'excel' }); out.priced++; }
   }
   return out;

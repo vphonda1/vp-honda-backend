@@ -31,6 +31,8 @@ __export(reminderSender_exports, {
   pushTo: () => pushTo,
   readBook: () => readBook,
   runReminders: () => runReminders,
+  sendDay: () => sendDay,
+  singleIds: () => singleIds,
   statusOf: () => statusOf
 });
 module.exports = __toCommonJS(reminderSender_exports);
@@ -246,9 +248,17 @@ var fmtDate = (d) => {
   const x = new Date(d);
   return Number.isNaN(+x) ? "Invalid Date" : DAY_FMT.format(x);
 };
+function kist(t, today) {
+  const e = Number(t.emiAmount) || 0, n = Number(t.totalEmis) || 0, ds = istDay(t.startDate), paid = (t.entries || []).reduce((s, x) => s + (Number(x.amount) || 0), 0), rem = Math.max(0, e * n - paid);
+  if (!(e > 0) || !(rem > 0) || !ds) return null;
+  const [y, m, d] = ds.split("-").map(Number), on = (k) => new Date(Date.UTC(y, m - 1 + k, d)).toISOString().slice(0, 10), k0 = Math.floor(paid / e);
+  let due = 0;
+  while (due < n && on(due) <= today) due++;
+  return { ...t, left: Math.min(rem, due * e > paid ? due * e - paid : e - paid % e), dueDate: on(k0), emiNo: `${k0 + 1}${due > k0 + 1 ? `–${due}` : ""}/${n}`, notes: `किस्त ${k0 + 1}${due > k0 + 1 ? ` से ${due}` : ""}, कुल ${n}${t.financer ? ` · ${t.financer}` : ""}` };
+}
 function buildReminders(sdMap, custs = [], followUps = {}, manual = [], leads = [], today = istToday(), opts = {}) {
   const { clean, merges } = opts.book ? { clean: sdMap || {}, merges: [] } : consolidateServiceData(sdMap || {});
-  const trackers = (opts.trackers || []).filter((t) => t.type !== "emi" && (t.status || "active") === "active").map((t) => ({ ...t, left: Math.max(0, (Number(t.pendingAmount) || 0) - (t.entries || []).reduce((s, e) => s + (Number(e.amount) || 0), 0)) })).filter((t) => t.left > 0), usedT = /* @__PURE__ */ new Set();
+  const trackers = (opts.trackers || []).filter((t) => (t.status || "active") === "active").map((t) => t.type === "emi" ? kist(t, today) : { ...t, left: Math.max(0, (Number(t.pendingAmount) || 0) - (t.entries || []).reduce((s, e) => s + (Number(e.amount) || 0), 0)) }).filter((t) => t && t.left > 0), usedT = /* @__PURE__ */ new Set();
   const ten = (p) => String(p || "").replace(/\D/g, "").slice(-10);
   const out = [];
   const left = (ds) => num(ds) - num(today);
@@ -295,7 +305,7 @@ function buildReminders(sdMap, custs = [], followUps = {}, manual = [], leads = 
       });
     };
     const pend = parseFloat(data.pendingAmount || 0);
-    const mineT = trackers.filter((t) => !usedT.has(t) && (t.sdKey && [regNo, ...data.olds || []].includes(normKey(t.sdKey)) || pend > 0 && ten(ph) && ten(t.customerPhone) === ten(ph) && Math.abs(t.left - pend) < 1));
+    const mineT = trackers.filter((t) => t.type !== "emi" && !usedT.has(t) && (t.sdKey && [regNo, ...data.olds || []].includes(normKey(t.sdKey)) || pend > 0 && ten(ph) && ten(t.customerPhone) === ten(ph) && Math.abs(t.left - pend) < 1));
     if (pend > 0 && !data.paymentReceivedDate) {
       mineT.forEach((t) => usedT.add(t));
       const dueDs = istDay(data.paymentDueDate);
@@ -615,8 +625,9 @@ function buildReminders(sdMap, custs = [], followUps = {}, manual = [], leads = 
       type: "payment",
       serviceType: null,
       stateKey: "",
-      title: "💳 Payment बाक़ी",
-      description: `बकाया: ₹${t.left.toLocaleString("en-IN")}${ds ? ` | Due: ${fmtDate(asDate(ds))}` : " | तारीख़ तय नहीं"}${t.notes ? ` | ${String(t.notes).slice(0, 60)}` : ""}`,
+      title: t.type === "emi" ? "💳 EMI की किस्त" : "💳 Payment बाक़ी",
+      ...t.type === "emi" ? { emi: t.emiNo } : {},
+      description: `${t.type === "emi" ? "किस्त" : "बकाया"}: ₹${t.left.toLocaleString("en-IN")}${ds ? ` | Due: ${fmtDate(asDate(ds))}` : " | तारीख़ तय नहीं"}${t.notes ? ` | ${String(t.notes).slice(0, 60)}` : ""}`,
       daysRemaining: dr,
       status: dr !== null && dr <= 3 ? "critical" : "warning",
       dueDate: ds ? asDate(ds) : null,
@@ -1051,6 +1062,8 @@ function partsNeed(list, days = 15, past = 15) {
 // api/_reminderSender.js
 var DAY3 = 864e5;
 var SLOTS = [
+  { n: 8, at: "08:30", types: [], label: "📄 आज के काम की PDF, सबको" },
+  // 🆕
   { n: 1, at: "10:00", types: ["service"], label: "🔧 सर्विस" },
   { n: 2, at: "11:00", types: ["payment"], label: "💳 पैसे" },
   { n: 3, at: "12:00", types: ["insurance-renewal"], label: "🛡️ Insurance" },
@@ -1110,7 +1123,7 @@ async function listAll(db, today) {
     all("reminders", { status: { $ne: "cancelled" } }),
     all("visitors", { nextFollowUp: { $nin: ["", null] } }),
     all("followups", {}, F("reminderId date status note nextCallDate by")),
-    all("paymenttrackers", { status: "active" }, F("customerId customerName customerPhone vehicleModel regNo type status pendingAmount dueDate source sdKey entries.amount notes")),
+    all("paymenttrackers", { status: "active" }, F("customerId customerName customerPhone vehicleModel regNo type status pendingAmount dueDate source sdKey entries.amount notes emiAmount totalEmis startDate financer")),
     all("appointments", { date: { $gte: new Date((num3(today) - 3) * DAY3).toISOString().slice(0, 10) } }),
     all("quotations", {}, F("quotationNo customerName mobile phone model vehicleModel date createdAt status followupDate followUpDates finalAmount total")),
     // 🆕 📋
@@ -1160,6 +1173,33 @@ async function activeSubs(db) {
   } catch {
   }
   return subs;
+}
+function singleIds(staff = [], shop = null) {
+  const on = staff.filter((s) => s.active !== false).map((s) => ({ id: String(s.staffId ?? s._id), name: String(s.name || ""), pos: String(s.position || "") })), set = (Array.isArray(shop?.remind?.single) ? shop.remind.single : []).map(String).filter((id) => id === "admin-1" || on.some((s) => s.id === id));
+  if (set.length) return set;
+  const byName = on.filter((s) => /\bpr(i|ee)?ya\b|प्रिया|प्रीया/i.test(s.name));
+  return (byName.length ? byName : on.filter((s) => /recep|front|रिसेप/i.test(s.pos))).map((s) => s.id);
+}
+async function singles(db) {
+  try {
+    const [staff, shop] = await Promise.all([db.collection("staffs").find({}, { projection: { staffId: 1, name: 1, position: 1, active: 1 } }).toArray(), db.collection("shopsettings").find({ key: "main" }, { projection: { remind: 1 } }).toArray()]);
+    const ids = singleIds(staff, shop[0]);
+    return { ids, names: ids.map((id) => id === "admin-1" ? "मालिक" : staff.find((s) => String(s.staffId ?? s._id) === id)?.name || id) };
+  } catch {
+    return { ids: [], names: [] };
+  }
+}
+var dayPush = (live, need, today) => {
+  const c = countsOf(live), by = (t) => live.filter((r) => r.daysRemaining <= 1 && t.includes(r.type)).length;
+  const parts = [["🔧 सर्विस", ["service"]], ["💳 पैसे", ["payment"]], ["🛡️ बीमा", ["insurance-renewal"]], ["🚗 RTO", ["insurance"]], ["📞 call/काम", ANY_SLOT]].map(([l, t]) => [l, by(t)]).filter((x) => x[1]).map(([l, n]) => `${l} ${n}`).concat(need?.short ? [`🔩 ${need.short} parts कम`] : []).join(" · ");
+  return { n: c.today + c.tomorrow + c.overdue, data: { title: "📄 आज के आपके काम, PDF तैयार है", body: `📅 आज ${c.today} · ⏰ कल ${c.tomorrow} · 🚨 निकल चुके ${c.overdue}
+${parts}
+दबाएँ, आपकी पूरी सूची खुलेगी।`, url: "/reminders?v=day", tag: `vph-day-${today}` } };
+};
+async function sendDay(db, webpush, today) {
+  const [subs, L] = await Promise.all([activeSubs(db), listAll(db, today)]), live = L.reminders.filter((r) => !r.closed && !r.snoozed && r.notifiable && r.daysRemaining !== null);
+  if (!subs.length) return { sent: 0, devices: 0 };
+  return { ...await pushTo(db, webpush, subs, { ...dayPush(live, L.need, today).data, tag: `vph-day-${today}-${Date.now()}` }), devices: subs.length };
 }
 async function pushTo(db, webpush, subs, data) {
   const payload = JSON.stringify({ icon: "/icons/icon-192x192.png", badge: "/icons/icon-96x96.png", ...data });
@@ -1231,7 +1271,8 @@ async function runReminders(db, webpush, { slot = null, source = "vercel", note 
   if (!mine.length) return { ok: true, mode: "already-done" };
   const ids = mine.map((s) => `${today}#${s.n}`);
   try {
-    const [subs, L] = await Promise.all([activeSubs(db), listAll(db, today)]), live = L.reminders.filter((r) => !r.closed && !r.snoozed && r.notifiable && r.daysRemaining !== null);
+    const [subs, L, one] = await Promise.all([activeSubs(db), listAll(db, today), singles(db)]), live = L.reminders.filter((r) => !r.closed && !r.snoozed && r.notifiable && r.daysRemaining !== null);
+    const single = one.ids.length ? subs.filter((s) => one.ids.includes(String(s.userId || ""))) : subs;
     const save = async (x) => {
       await runs.updateMany({ _id: { $in: ids } }, { $set: x }).catch(() => {
       });
@@ -1245,17 +1286,15 @@ async function runReminders(db, webpush, { slot = null, source = "vercel", note 
         total.fail[k] = (total.fail[k] || 0) + v;
       });
     };
-    const c = countsOf(live);
-    if (c.today + c.tomorrow + c.overdue > 0 && await claim(runs, `${today}#सार`, { day: today })) {
-      const by = (t) => live.filter((r2) => r2.daysRemaining <= 1 && t.includes(r2.type)).length;
-      const parts = [["🔧 सर्विस", ["service"]], ["💳 पैसे", ["payment"]], ["🛡️ Insurance", ["insurance-renewal"]], ["🚗 RTO", ["insurance"]], ["📞 call/काम", ANY_SLOT]].map(([l, t]) => [l, by(t)]).filter((x) => x[1]).map(([l, n]) => `${l} ${n}`).concat(L.need.short ? [`🔩 ${L.need.short} parts कम पड़ेंगे`] : []).join(" · ");
-      const r = await pushTo(db, webpush, subs, { title: "🔔 VP Honda — आज के काम", body: `📅 आज ${c.today} · ⏰ कल ${c.tomorrow} · 🚨 निकल चुके ${c.overdue}
-${parts}`, url: "/reminders", tag: `vph-day-${today}` });
+    const D = dayPush(live, L.need, today);
+    if (D.n > 0 && await claim(runs, `${today}#सार`, { day: today })) {
+      const r = await pushTo(db, webpush, subs, D.data);
       add(r);
       total.count++;
       if (!r.sent) await runs.deleteOne({ _id: `${today}#सार` }).catch(() => {
       });
     }
+    if (mine.every((s) => !s.types.length)) return await save({ mode: "sent", devices: subs.length, sent: total.sent, count: total.count, ...Object.keys(total.fail).length ? { fail: total.fail } : {} });
     const types = new Set(mine.flatMap((s) => s.types));
     const cand = live.filter((r) => rungOf(r) !== null && (types.has(r.type) || ANY_SLOT.includes(r.type) || r.source === "manual" || r.daysRemaining === 0 || r.daysRemaining === 1));
     const gone = new Set((await sentCol.find({ _id: { $in: cand.map(keyOf) } }).toArray()).map((x) => x._id));
@@ -1269,16 +1308,16 @@ ${parts}`, url: "/reminders", tag: `vph-day-${today}` });
     let old = 0;
     const picks = [...people.values()].filter(({ r }) => score(r) < 7 || old++ < MAX_OLD).slice(0, MAX_EACH);
     await Promise.all(picks.map(async ({ r, extra }) => {
-      const k = keyOf(r);
+      const k = keyOf(r), own = r.assignedTo ? subs.filter((s) => String(s.userId || "") === String(r.assignedTo)) : [];
+      if (!own.length && !single.length) return;
       if (!await claim(sentCol, k)) return;
-      const own = r.assignedTo ? subs.filter((s) => String(s.userId || "") === String(r.assignedTo)) : [];
-      const out = await pushTo(db, webpush, own.length ? own : subs, textOf(r, extra)).catch(() => ({ sent: 0, fail: { error: 1 } }));
+      const out = await pushTo(db, webpush, own.length ? own : single, textOf(r, extra)).catch(() => ({ sent: 0, fail: { error: 1 } }));
       add(out);
       total.count++;
       if (!out.sent) await sentCol.deleteOne({ _id: k }).catch(() => {
       });
     }));
-    return await save({ mode: "sent", devices: subs.length, sent: total.sent, count: total.count, waiting: Math.max(0, people.size - picks.length), ...Object.keys(total.fail).length ? { fail: total.fail } : {} });
+    return await save({ mode: "sent", devices: subs.length, sent: total.sent, count: total.count, waiting: Math.max(0, people.size - picks.length), ...one.ids.length && !single.length ? { noPhone: one.names.join(", ") } : {}, ...Object.keys(total.fail).length ? { fail: total.fail } : {} });
   } catch (e) {
     await runs.deleteMany({ _id: { $in: ids } }).catch(() => {
     });
@@ -1287,10 +1326,11 @@ ${parts}`, url: "/reminders", tag: `vph-day-${today}` });
 }
 async function statusOf(db, deviceId = "", now = Date.now()) {
   const today = istDay(new Date(now)), hm = istHM(now);
-  const [subs, runs, live] = await Promise.all([
-    db.collection("pushsubscriptions").find({}, { projection: { deviceId: 1, userName: 1 } }).toArray(),
+  const [subs, runs, live, one] = await Promise.all([
+    db.collection("pushsubscriptions").find({}, { projection: { deviceId: 1, userName: 1, userId: 1 } }).toArray(),
     db.collection("reminderruns").find({}).sort({ at: -1 }).limit(30).toArray(),
-    collect(db, today)
+    collect(db, today),
+    singles(db)
   ]);
   const byUser = {};
   subs.forEach((s) => {
@@ -1306,6 +1346,7 @@ async function statusOf(db, deviceId = "", now = Date.now()) {
     byUser,
     thisDevice: !!deviceId && subs.some((s) => s.deviceId === deviceId),
     counts: countsOf(live),
+    single: one.ids.map((id, i) => ({ id, name: one.names[i], on: subs.some((s) => String(s.userId || "") === id) })),
     slots: SLOTS.map((s) => {
       const r = list.find((x) => x.day === today && x.slot === s.n);
       return { n: s.n, at: s.at, label: s.label, state: r ? "done" : hm > LAST_TIME ? s.at <= hm ? "missed" : "later" : s.at <= hm ? "pending" : "later", sent: r?.sent || 0, count: r?.count || 0, source: r?.source || "", fail: r?.fail || null };
@@ -1325,5 +1366,7 @@ async function statusOf(db, deviceId = "", now = Date.now()) {
   pushTo,
   readBook,
   runReminders,
+  sendDay,
+  singleIds,
   statusOf
 });

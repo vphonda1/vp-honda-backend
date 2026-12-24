@@ -50,8 +50,8 @@ async function load() {
     get('बिल', () => list('Invoice', {}, 'invoiceNumber invoiceType importedFrom isManualEntry customerName customerPhone vehicle regNo frameNo invoiceDate svcDate serviceType totals.totalAmount createdAt'), []),
     get('Parts', () => list('Part', {}, 'partNo partNumber description partName stock quantity minStock mrp unitPrice est stockSetAt'), []),
     get('Parts का आना-जाना', () => V.flows(), { ins: [], outs: [] }),
-    get('रसीदें', () => list('PaymentReceipt', {}, 'customerName customerPhone amount paymentMethod receiptDate receiptNumber trackerId'), []),
-    get('किस्त', () => list('PaymentTracker', {}, 'customerPhone entries.amount entries.date entries.mode entries.note'), []),
+    get('रसीदें', () => list('PaymentReceipt', {}, 'customerName customerPhone amount paymentMethod receiptDate receiptNumber trackerId entryId'), []),
+    get('किस्त', () => list('PaymentTracker', {}, 'customerPhone entries._id entries.amount entries.date entries.mode entries.note'), []),
     get('इंक्वायरी', () => list('Visitor', {}, 'name phone interestedModel purpose stage converted visitTime nextFollowUp'), []),
     get('स्टाफ़', () => list('Staff', { active: { $ne: false } }, 'staffId name position'), []),
     get('हाज़िरी', () => list('Attendance', { date: today }, 'staffId staffName checkInTime checkOutTime status isLate'), []),
@@ -85,7 +85,7 @@ async function load() {
   bills.forEach(b => { b._d = A.billDay(b); b._t = K.typeOf(b); b._a = n0(b.totals?.totalAmount); });
   flow.outs = flow.outs.filter(x => !x.work); flow.outs.forEach(x => { x._d = parseD(V.dayOf(x.consumedAt)); }); flow.ins.forEach(x => { x._d = parseD(x.date); });
   receipts.forEach(r => { r._d = parseD(r.receiptDate ? new Date(r.receiptDate) : null); });
-  const entries = trackers.flatMap(t => (t.entries || []).map(e => ({ amount: n0(e.amount), mode: e.mode, _d: parseD(e.date ? new Date(e.date) : null), t: String(t._id), ph: phone10(t.customerPhone), note: e.note || '' })));
+  const entries = trackers.flatMap(t => (t.entries || []).map(e => ({ amount: n0(e.amount), mode: e.mode, _d: parseD(e.date ? new Date(e.date) : null), t: String(t._id), ph: phone10(t.customerPhone), note: e.note || '', id: String(e._id || '') })));
   // 🆕 रसीद काटते ही वही पैसा खाते में भी चढ़ता है → वह entry "dup" (कुल जमा में एक ही बार गिनो)
   const rcpt = new Map(); receipts.forEach(r => { if (r._d !== null) for (const k of new Set([r.trackerId, phone10(r.customerPhone)].filter(Boolean))) { const x = `${k}|${r._d}|${n0(r.amount)}`; rcpt.set(x, [...(rcpt.get(x) || []), r]); } });
   for (const same of [true, false]) entries.forEach(e => { if (e.dup) return; const r = [...(rcpt.get(`${e.t}|${e._d}|${e.amount}`) || []), ...(e.ph ? rcpt.get(`${e.ph}|${e._d}|${e.amount}`) || [] : [])].find(z => !z._u && (!same || modeOf(z.paymentMethod) === modeOf(e.mode))); if (r) { r._u = true; e.dup = true; } });

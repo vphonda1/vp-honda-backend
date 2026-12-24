@@ -106,9 +106,10 @@ async function morning(now = Date.now()) {
     return await require('./notify').push(await helpers(), title, body, '/birthdays', 'vph-bday');
   } catch (e) { console.error('[birthday]', e.message); return 0; }
 }
-/** जन्मदिन की सूचना किसे: मालिक + वे पद जिनके popup में 🎂 चालू है */
+/** जन्मदिन की सूचना किसे: 🆕 जिनके फ़ोन पर एक-एक रिमाइंडर जाते हैं (प्रिया). कोई तय न हो तो मालिक + वे पद जिनके popup में 🎂 चालू है */
 async function helpers() {
-  const PU = require('./popup'), sop = require('../routes/sop'), S = M('Staff'), shop = await Shop.findOne({ key: 'main' }).select('popup').lean(), out = ['admin-1'];
+  const PU = require('./popup'), sop = require('../routes/sop'), S = M('Staff'), shop = await Shop.findOne({ key: 'main' }).select('popup remind').lean(), out = ['admin-1'];
+  const one = require('./reminderSender').singleIds(S ? await S.find({ active: { $ne: false } }).select('staffId name position active').lean() : [], shop); if (one.length) return one;
   for (const s of S ? await S.find({ active: { $ne: false } }).select('staffId').lean() : []) { const id = String(s.staffId ?? s._id), role = await sop.roleOfStaff(id).catch(() => ''); if (PU.listFor(shop?.popup, role, false).includes('bday')) out.push(id); }
   return out;
 }
