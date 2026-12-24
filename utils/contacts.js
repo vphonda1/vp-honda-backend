@@ -1,7 +1,7 @@
 // ════════════════════════════════════════════════════════════════════════════
 // utils/contacts.js — 📇 पूरे ऐप में जहाँ-जहाँ मोबाइल या ईमेल है, सबकी एक सूची 🆕
 // ════════════════════════════════════════════════════════════════════════════
-// कहाँ से: गाड़ी बिक्री (customers), सर्विस (Excel की Record sheet, bill, सर्विस फ़ॉर्म), Quotation, Showroom (visitors),
+// कहाँ से: गाड़ी बिक्री (customers), सर्विस (Excel की Record sheet, bill, सर्विस फ़ॉर्म), Quotation, Showroom (visitors), Parts की डिमांड,
 //          नॉमिनी (customers.nomineePhone), उधारी, बुकिंग, Pickup/Drop, पुरानी गाड़ी.
 // एक नंबर = एक आदमी; वह जिस-जिस जगह है उसकी तारीख़ g में. दुकान और स्टाफ़ के अपने नंबर इसमें नहीं आते.
 // इस्तेमाल: routes/msg.js (📇 सूची, 📣 सबको भेजना), utils/msgEngine.js
@@ -59,6 +59,7 @@ const all = () => keep('contacts', async () => {
   }
   for (const t of trk) { const left = Math.max(0, (Number(t.pendingAmount) || 0) - (t.entries || []).reduce((s, e) => s + (Number(e.amount) || 0), 0)); if (left > 0) put(t.customerPhone || t.altPhone, t.customerName, 'due', day(t.createdAt), { veh: t.vehicleModel, reg: t.regNo, to: /^[0-9a-f]{24}$/i.test(t.customerId || '') ? `/customer-profile/${t.customerId}` : '/payments' }); }
   for (const a of appt) put(a.customerPhone, a.customerName, 'etc', day(a.date), { e: a.email, to: '/calendar' });
+  for (const d of await get('PartDemand', 'name p model reg createdAt', { who: 'cust' })) put(d.p, d.name, 'etc', day(d.createdAt), { veh: d.model, reg: d.reg, to: '/parts?tab=demand' });      // 🆕 📝
   for (const a of pick) put(a.customerPhone, a.customerName, 'etc', day(a.scheduled), { veh: a.vehicleModel, to: '/pickup-drop' });
   for (const o of old) { put(o.exchangeCustMob, o.exchangeCustName, 'etc', day(o.exchangeDate), { veh: o.veh }); put(o.buyerMob, o.buyerName, 'etc', day(o.sellDate), { veh: o.veh }); }
   for (const i of info) { const x = by.get(i.p); if (!x) continue; if (mailOf(i.email)) x.e = mailOf(i.email); if (i.ok) x.ok = 1; if (i.who) Object.assign(x, { who: i.who, whoN: i.whoN || '', rel: i.rel || '', whoBy: i.whoBy || '' }); }

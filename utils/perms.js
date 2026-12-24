@@ -17,7 +17,7 @@ const KEYS = {
   customers: ['👥', 'ग्राहक', 'नाम, मोबाइल, गाड़ी, ग्राहक का पूरा पन्ना, जन्मदिन'],
   sale:      ['🏍️', 'गाड़ी की बिक्री और स्टॉक', 'बिक्री का फ़ॉर्म, कौन सी गाड़ी खड़ी है'],
   service:   ['🔧', 'सर्विस और जॉब कार्ड', 'सर्विस का फ़ॉर्म, जॉब कार्ड, Pickup-Drop'],
-  parts:     ['🔩', 'Parts और Accessories', 'stock, क्या मँगाना है, entry का फ़ॉर्म'],
+  parts:     ['🔩', 'Parts और Accessories', 'stock, डिमांड, क्या मँगाना है, गाड़ी की तस्वीर से part code, entry का फ़ॉर्म'],
   money:     ['💳', 'बाक़ी पैसा और रसीदें', 'किससे कितना लेना है, पैसा जमा करना, रसीद'],
   legal:     ['🚗', 'RTO, बीमा और EW', 'किसका RTO या बीमा बाक़ी है'],
   enquiry:   ['👁️', 'इंक्वायरी और Quotation', 'showroom में कौन आया, किसे दाम दिए'],
@@ -91,6 +91,7 @@ const GUARD = [
   [/^\/entry\/sale(\/|$)/, ['sale']],
   [/^\/entry\/stock\/options$/, ['parts', 'bills', 'sale', 'service']],                      // बिक्री / सर्विस के फ़ॉर्म में सूची
   [/^\/entry\/stock(\/|$)/, ['parts', 'bills']],
+  [/^\/demand(\/|$)/, ['parts', 'service', 'customers', 'sale', 'capp']],                       // 🆕 📝 ग्राहक से माँग कोई भी लिख ले
   [/^\/(parts|inventory)(\/|$)/, ['parts', 'service', 'sale', 'bills']],
   [/^\/vehicle-stock(\/|$)/, ['sale', 'enquiry', 'service']],
   [/^\/(payment-tracker|payment-receipts)(\/|$)/, ['money']],
@@ -109,6 +110,6 @@ const GUARD = [
 function block(path, keys) { const g = GUARD.find(([re]) => re.test(path)); return !g || g[1].some(k => keys.has(k)) ? '' : KEYS[g[1][0]][1]; }
 
 /** दिन की योजना और popup के हिस्से → कौन सा हक़ (इनमें से कोई एक) */
-const PART = { pay: ['money'], rto: ['legal'], ins: ['legal'], stock: ['sale', 'enquiry'], goal: ['sale'], lead: ['enquiry'], quote: ['enquiry'], aft: ['service', 'customers'], bday: ['customers', 'msg'], capp: ['capp'], svc: ['service', 'customers'], late: ['service', 'customers'], call: ['service', 'customers'], job: ['service'], book: ['service', 'customers'], pick: ['service', 'customers'], kit: ['parts', 'service'], order: ['parts'], team: ['team'] };
+const PART = { pay: ['money'], rto: ['legal'], ins: ['legal'], stock: ['sale', 'enquiry'], goal: ['sale'], lead: ['enquiry'], quote: ['enquiry'], aft: ['service', 'customers'], bday: ['customers', 'msg'], capp: ['capp'], svc: ['service', 'customers'], late: ['service', 'customers'], call: ['service', 'customers'], job: ['service'], book: ['service', 'customers'], pick: ['service', 'customers'], kit: ['parts', 'service'], order: ['parts'], dem: ['parts', 'service', 'customers', 'capp'], team: ['team'] };
 const partOk = (k, K) => !PART[k] || PART[k].some(x => K.has(x));
 module.exports = { partOk, KEYS, ALL, ROLES, DEFAULT, TYPES, BASE, typesOf, cardOf, tierFor, known, roleOf, listFor, table, of, clear, block, GUARD };

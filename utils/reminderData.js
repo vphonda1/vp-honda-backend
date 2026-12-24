@@ -24,7 +24,7 @@ function full() {
 // 🆕 ⚡ इनसे दुकान का कोई आँकड़ा नहीं बदलता (सहायक से सवाल, login, chat, notification) — पहले हर सवाल पर पूरा हिसाब दोबारा बनता था
 const QUIET = /^\/(assistant|push|messages|meetings|storage|msg|my|cust)(\/|$)|^\/birthdays\/(wish|msg)|^\/auth\/(captcha|login|forgot|otp|me|account$|owner-check|staff-check|staff-list)|^\/home\/crash/;
 /** server.js में सबसे ऊपर: कुछ भी बदला तो याद किया हुआ हिसाब हटाओ */
-const watch = (req, res, next) => { if (!/^(GET|HEAD|OPTIONS)$/.test(req.method) && !QUIET.test(req.path)) res.on('finish', clear); next(); };
+const watch = (req, res, next) => { if (!/^(GET|HEAD|OPTIONS)$/.test(req.method) && !QUIET.test(req.path)) res.on('finish', () => { clear(); if (/^\/(entry|invoices|jobs|inventory|parts)(\/|$)/.test(req.path)) require('./demand').soon(); }); next(); };      // 🆕 📝 माल चढ़ा या bill बना → किसी की डिमांड पूरी तो नहीं हुई
 
 /** 🆕 ⚡ कोई भी भारी जवाब: 3 मिनट तक वही, और कुछ सेव होते ही ताज़ा (Parts पेज, गाड़ी-वार सर्विस, pulse) */
 const kept = new Map();

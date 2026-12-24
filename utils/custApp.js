@@ -13,6 +13,7 @@ const M = n => mongoose.models[n], APP = 'https://vp-honda-frontend.vercel.app/m
 const KINDS = {
   service:   ['🔧', 'सर्विस बुक करें', 'सर्विस बुकिंग'],
   issue:     ['🛠️', 'गाड़ी में दिक्कत', 'गाड़ी में दिक्कत'],
+  part:      ['🔩', 'Part मँगवाएँ', 'Part की माँग'],                       // 🆕 सीधे Parts की डिमांड में लिखा जाता है (utils/demand.js)
   complaint: ['📣', 'शिकायत', 'शिकायत'],
   feedback:  ['⭐', 'राय दें', 'राय'],
   video:     ['📹', 'वीडियो कॉल', 'वीडियो कॉल माँगी'],
@@ -92,7 +93,7 @@ async function pushCust(ps, title, body, url = '/my/', tag = '', extra = {}) {
 async function pushShop(kind, title, body, url) {
   try {
     const T = await require('./perms').table(), shop = await Shop.findOne({ key: 'main' }).select('remind').lean().catch(() => null), all = [...new Map([...T.by.values()].map(x => [x.id, x])).values()], can = all.filter(x => x.keys.has('capp')), one = require('./reminderSender').singleIds(all.map(x => ({ staffId: x.id, name: x.name, position: x.position, active: true })), shop || {}), ids = can.filter(x => one.includes(x.id) || x.role === 'reception').map(x => x.id);
-    if (['complaint', 'video'].includes(kind) || !ids.length || one.includes('admin-1')) ids.push('admin-1'); if (['complaint', 'issue', 'service'].includes(kind)) can.filter(x => ['manager', 'service'].includes(x.role)).forEach(x => ids.push(x.id));
+    if (['complaint', 'video'].includes(kind) || !ids.length || one.includes('admin-1')) ids.push('admin-1'); if (['complaint', 'issue', 'service'].includes(kind)) can.filter(x => ['manager', 'service'].includes(x.role)).forEach(x => ids.push(x.id)); if (kind === 'part') all.filter(x => x.role === 'parts' && x.keys.has('parts')).forEach(x => ids.push(x.id));
     return await N.push(ids, title, body, url, `vph-cust-${Date.now()}`, kind === 'video' ? { requireInteraction: true } : {});
   } catch (e) { console.error('[my] दुकान को सूचना', e.message); return 0; }
 }

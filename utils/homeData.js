@@ -336,6 +336,7 @@ function alertsOf(B, me, S) {
   const a = [], add = (lv, icon, t, sub, to, sec) => a.push({ lv, icon, t, sub: sub || '', to, sec }), T = B.today, hr = new Date(Date.now() + 330 * 60000).toISOString().slice(11, 16), rupee = C.rs;
   const s = B.brief?.service, i = B.brief?.insurance, p = B.brief?.payment;
   for (const m of S.extra?.meet || []) if (m.live || m.day === T) add(1, '🎥', m.live ? `मीटिंग चल रही है: ${m.title}` : `आज ${m.t} मीटिंग`, m.live ? 'जुड़ने के लिए दबाएँ' : m.title, `/meeting?id=${m.id}`, 'work');      // 🆕
+  const de = S.extra?.dem; if (de?.call) add(1, '📦', `${de.call} ${de.call === 1 ? 'ग्राहक' : 'ग्राहकों'} का part आ गया, बताना है`, de.got.slice(0, 3).map(x => `${x.name} (${x.part})`).join(', '), '/parts?tab=demand', 'parts'); if (de?.ask) add(de.late ? 1 : 2, '📝', `${de.ask} ${de.ask === 1 ? 'ग्राहक' : 'ग्राहकों'} का part मँगाना है${de.late ? `, ${de.late} की तारीख़ निकल गई` : ''}`, de.top.filter(x => x.st === 'new').slice(0, 3).map(x => `${x.name} (${x.part})`).join(', '), '/parts?tab=demand&v=buy', 'parts');      // 🆕 📝
   const ca = S.extra?.capp; if (ca?.n) add(1, '📱', `ग्राहक ऐप: ${ca.n} का जवाब बाक़ी${ca.bad ? `, ${ca.bad} ज़रूरी` : ''}`, ca.top.slice(0, 3).map(x => `${x.name} (${x.what})`).join(', '), '/cust-app', 'cust'); if (ca?.codes) add(1, '📲', `${ca.codes} ग्राहक को ऐप का code भेजना है`, 'एक बटन में WhatsApp पर', '/cust-app?tab=code', 'cust');      // 🆕 📱
   const bd = (S.extra?.bday || []).filter(x => !x.done); if (bd.length) add(1, '🎂', `आज ${bd.length} जन्मदिन, बधाई भेजें`, bd.slice(0, 3).map(x => x.of ? `${x.name} (${x.rel || 'नॉमिनी'}, ${x.of})` : x.name).join(', '), '/birthdays', 'cust');      // 🆕
   if (me.owner && S.staff?.todo.length) add(1, '🌴', `छुट्टी के ${S.staff.todo.length} आवेदन पर फ़ैसला बाक़ी`, S.staff.todo.slice(0, 3).map(x => x.name).join(', '), '/leave', 'staff');
@@ -399,9 +400,10 @@ async function home(auth, range) {
     staff: me.can('staff'), me: !me.owner, legal: me.can('insurance') || me.can('rto') || me.can('docs'), work: me.tier !== 'viewer', app: me.owner };
   const miss = [...B.miss];
   for (const k of Object.keys(want)) if (want[k]) { try { S[k] = SEC[k](B, P, me); } catch (e) { console.error('[home] हिस्सा', k, e.message); miss.push(k); } }
-  const [capp, bday, meet] = await Promise.all([me.has('capp') ? require('./custApp').brief().catch(() => null) : null, me.can('customers') ? require('./birthday').todays().catch(() => []) : [], require('../routes/meetings').forMe(me.owner ? 'admin-1' : me.id, me.owner).catch(() => [])]);      // 🆕 🎂 🎥
+  const [dem, capp, bday, meet] = await Promise.all([['parts', 'service', 'customers', 'capp'].some(k => me.has(k)) ? require('./demand').brief().catch(() => null) : null, me.has('capp') ? require('./custApp').brief().catch(() => null) : null, me.can('customers') ? require('./birthday').todays().catch(() => []) : [], require('../routes/meetings').forMe(me.owner ? 'admin-1' : me.id, me.owner).catch(() => [])]);      // 🆕 🎂 🎥
+  if (S.parts && dem) S.parts.dem = { n: dem.n, call: dem.call, ask: dem.ask, wait: dem.wait, late: dem.late };      // 🆕 📝
   if (me.owner && S.cust) S.cust.msg = await require('./msgEngine').brief().catch(() => null);      // 🆕 📨 आज के संदेश
-  let alerts = []; try { alerts = alertsOf(B, me, { ...S, extra: { bday, meet, capp } }); } catch (e) { console.error('[home] alerts', e.message); }
+  let alerts = []; try { alerts = alertsOf(B, me, { ...S, extra: { bday, meet, capp, dem } }); } catch (e) { console.error('[home] alerts', e.message); }
   return { tier: me.tier, name: me.name, today: B.today, at: B.at, range: r, label: P.label, from: iso(P.from), to: P.to === null ? '' : iso(P.to - DAY), prev: P.prev ? P.prev.label : '', say: sayOf(B, me), alerts, s: S, ...(miss.length ? { miss: [...new Set(miss)] } : {}) };
 }
 
