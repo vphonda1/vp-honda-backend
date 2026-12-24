@@ -83,6 +83,7 @@ router.delete('/:id/payment/:entryId', async (req, res) => {
   try {
     const doc = await removePayment(req.params.id, req.params.entryId);
     if (!doc) return res.status(404).json({ error: 'यह खाता नहीं मिला।' });
+    await require('mongoose').models.PaymentReceipt?.deleteOne({ trackerId: String(req.params.id), entryId: String(req.params.entryId) });      // 🆕 जमा हटा तो उसकी रसीद भी, वरना वही पैसा "आया" में गिना जाता रहता
     res.json(doc);
   } catch (err) { res.status(500).json({ error: err.message }); }
 });

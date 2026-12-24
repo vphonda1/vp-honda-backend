@@ -5,9 +5,10 @@
 //   GET /list        ?type=sales&range=month&status=   उसी जगह खुलने वाली पूरी सूची (सहायक वाली ही रिपोर्ट)
 //   GET /sheet       ?what=sales|service|parts|money|pays|staff|profit&range=   Excel के लिए पंक्तियाँ
 //   GET /onepage     ?range=all|fy2025|2026|2026-11   📄 पूरे ऐप का सार, एक पन्ने की PDF के लिए — मालिक
+//   GET /day         ?for=staffId   📄 आज के काम: साझे + अपने (utils/dayPlan.js)
 //   PUT /goal        { sales, amount }   इस महीने का लक्ष्य — सिर्फ़ मालिक
 //   🩺 GET /health      ऐप में क्या ख़राबी है, क्यों, कैसे ठीक होगी (utils/health.js) — मालिक
-//   🔧 POST /fix        { what: 'dates'|'stock'|'errors' }   एक बटन से ठीक — मालिक
+//   🔧 POST /fix        { what: 'dates'|'stock'|'bills'|'errors' }   एक बटन से ठीक — मालिक
 //   💥 POST /crash      { page, msg }   फ़ोन पर पेज टूटा (हर login)
 //   ⚙️ GET/PUT /settings  सारी सेटिंग्स एक जगह — मालिक
 // हिसाब सब utils/homeData.js में.
@@ -49,6 +50,7 @@ router.get('/outside', wrap(async (req, res) => res.json(await PG.outside(authOf
 router.get('/calendar', wrap(async (req, res) => res.json(await PG.calendar(authOf(req), String(req.query.m || '')))));
 router.get('/payments', wrap(async (req, res) => res.json(await PG.payments(authOf(req)))));
 
+router.get('/day', wrap(async (req, res) => res.json(await require('../utils/dayPlan').plan(authOf(req), String(req.query.for || '').slice(0, 30)))));      // 🆕 📄
 router.put('/goal', wrap(async (req, res) => {
   if (authOf(req).role !== 'admin') return res.status(403).json({ error: '🔒 लक्ष्य सिर्फ़ मालिक बदल सकते हैं।' });
   const n = Math.round(Number(req.body?.sales)), amt = Math.round(Number(req.body?.amount) || 0);
@@ -67,7 +69,8 @@ router.get('/onepage', owner, wrap(async (req, res) => res.json(await require('.
 let sick = null;                                                              // 60 सेकंड याद (सारे bill पढ़ने पड़ते हैं)
 router.get('/health', owner, wrap(async (req, res) => {
   if (req.query.fresh) { sick = null; H.clear(); }
-  if (!sick || Date.now() - sick.t > 60000) { const mine = { t: Date.now(), p: require('../utils/health').report() }; sick = mine; mine.p.catch(() => { if (sick === mine) sick = null; }); }
+  const ver = String(req.query.ver || '').slice(0, 20);
+  if (!sick || sick.ver !== ver || Date.now() - sick.t > 60000) { const mine = { t: Date.now(), ver, p: require('../utils/health').report(ver) }; sick = mine; mine.p.catch(() => { if (sick === mine) sick = null; }); }
   res.json(await sick.p);
 }));
 require('../utils/reminderData').also.push(() => { sick = null; });
@@ -75,12 +78,17 @@ router.post('/fix', owner, wrap(async (req, res) => {
   const what = String(req.body?.what || ''), { serial } = require('../utils/partStock');
   if (what === 'dates') { const r = await serial(require('../utils/billDates').settleDates); return res.json({ ok: true, say: r.records ? `✅ ${r.changed} bill अपनी असली तारीख़ में आ गए` : 'पहले Excel की Record sheet import करें।' }); }
   if (what === 'stock') { const r = await serial(() => require('../utils/inventory').settle()); H.clear(); return res.json({ ok: true, say: `✅ stock मिलाया: ${r.filled} parts का हिसाब ताज़ा, ${r.merged} दोहरे जुड़े` }); }
+  if (what === 'bills') {                                                      // 🆕 🏍️ पुराने import वाले गाड़ी bill: नंबर और रक़म Excel की बिक्री से
+    const I = require('../utils/billImport'), r = await serial(async () => { I.cool(); const x = await I.healVehicles(I.importCtx()); I.cool(); return x; }); H.clear(); require('../utils/reminderData').clear(); sick = null;
+    const did = [r.renumbered && `${r.renumbered} को सही नंबर`, r.priced && `${r.priced} को रक़म`, r.removed && `${r.removed} दोहरे हटे (60 दिन तक इंपोर्ट केंद्र से वापस ला सकते हैं)`].filter(Boolean);
+    return res.json({ ok: true, ...r, say: `${did.length ? `✅ ${did.join(', ')}।` : 'इनमें से कोई bill Excel की बिक्री से पक्का नहीं मिला।'}${r.left ? ` ${r.left} bill की PDF फिर से डालनी होगी, उनमें नाम, फ़ोन और चेसिस में से कुछ नहीं मिला।` : ''}` });
+  }
   if (what === 'errors') { await require('../models/ErrorLog').deleteMany({}); sick = null; return res.json({ ok: true, say: '✅ पुरानी गड़बड़ियों की सूची साफ़' }); }
   res.status(400).json({ error: 'यह काम नहीं पहचाना।' });
 }));
 router.post('/crash', wrap(async (req, res) => {
   const a = authOf(req);
-  if (C.rateOk(`crash:${a.uid || a.staffId}`, 10, 10 * 60000)) await require('../utils/errorLog').note('page', String(req.body?.page || '').slice(0, 80), String(req.body?.msg || '').slice(0, 300), a.name);
+  if (C.rateOk(`crash:${a.uid || a.staffId}`, 10, 10 * 60000)) await require('../utils/errorLog').note('page', String(req.body?.page || '').slice(0, 80), String(req.body?.msg || '').slice(0, 300), a.name, String(req.body?.ver || ''));
   res.json({ ok: true });
 }));
 
@@ -98,6 +106,7 @@ async function settingsOut() {
     goal: { sales: Number(s.salesTarget) || '', amount: Number(s.salesTargetAmt) || '' },
     service: { firstDays: 30, firstKm: 1000, gapDays: 120, gapKm: 5000, ...(s.service || {}) },
     popup: { parts: Object.fromEntries(Object.entries(PU.PARTS).map(([k, [ic, t, d]]) => [k, { ic, t, d }])), roles: PU.ROLES, now: Object.fromEntries(Object.keys(PU.ROLES).map(r => [r, PU.listFor(s.popup, r, false)])), std: PU.DEFAULT, notice: s.popup?.notice || '', noticeTill: s.popup?.noticeTill || '' },
+    remind: { single: Array.isArray(s.remind?.single) ? s.remind.single : [], now: require('../utils/reminderSender').singleIds(staff, s), phones: [...await require('../utils/notify').phones()] },      // 🆕 🔔
     stamp: !!stamp?.stamp, staff: people, mail: require('../utils/accounts').senders().email,
   };
 }
@@ -120,6 +129,8 @@ router.put('/settings', owner, wrap(async (req, res) => {
     set.salesTarget = int(v.sales, 1, 2000, '1 से 2000 के बीच गाड़ियों की संख्या लिखें।', 'sales'); set.salesTargetAmt = v.amount ? int(v.amount, 0, 1e10, 'रक़म ठीक से लिखें।', 'amount') : 0;
   } else if (b.part === 'service') {
     set.service = { firstDays: int(v.firstDays, 7, 120, 'पहली सर्विस 7 से 120 दिन के बीच रखें।', 'firstDays'), firstKm: int(v.firstKm, 300, 5000, 'पहली सर्विस 300 से 5000 KM के बीच रखें।', 'firstKm'), gapDays: int(v.gapDays, 45, 365, 'सर्विस का अंतर 45 से 365 दिन के बीच रखें।', 'gapDays'), gapKm: int(v.gapKm, 1000, 15000, 'सर्विस का अंतर 1000 से 15000 KM के बीच रखें।', 'gapKm') };
+  } else if (b.part === 'remind') {                                             // 🆕 🔔 एक-एक रिमाइंडर किसके फ़ोन पर
+    const ids = (await require('mongoose').models.Staff.find({ active: { $ne: false } }).select('staffId').lean()).map(x => String(x.staffId ?? x._id)), l = [...new Set((Array.isArray(v.single) ? v.single : []).map(String))]; if (l.some(x => x !== 'admin-1' && !ids.includes(x))) throw bad('यह कर्मचारी चालू सूची में नहीं है।', 'single'); set.remind = { single: l };
   } else if (b.part === 'popup') {
     const old = (await Shop.findOne({ key: 'main' }).select('popup').lean())?.popup || {}, p = { ...old, roles: { ...(old.roles || {}) } };
     if (v.role !== undefined) { if (!PU.ROLES[v.role]) throw bad('यह पद नहीं पहचाना।'); if (v.list === null) delete p.roles[v.role]; else p.roles[v.role] = PU.known(v.list) || []; }

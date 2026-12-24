@@ -44,6 +44,8 @@ router.get('/list', wrap(async (_req, res) => {
   res.json({ ok: true, today: RD.istToday(), reminders: list, log: logs, need, names, records });
 }));
 router.get('/brief', wrap(async (_req, res) => res.json(await RD.brief())));       // 🆕 Dashboard: सिर्फ़ गिनती
+/** 👑 🆕 मालिक: आज के काम की PDF वाली सूचना अभी सबको */
+router.post('/day', wrap(async (req, res) => { if (req.auth && req.auth.role !== 'admin') return res.status(403).json({ error: '🔒 यह सिर्फ़ मालिक भेज सकते हैं।' }); res.json({ ok: true, ...(await S.sendDay(db(), webpush, RD.istToday())) }); }));
 router.get('/status', wrap(async (req, res) => res.json(await S.statusOf(db(), String(req.query.deviceId || '')))));
 router.post('/test', wrap(async (req, res) => {
   const deviceId = String(req.body?.deviceId || '');
