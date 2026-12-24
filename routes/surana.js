@@ -8,6 +8,8 @@
 //   POST   /sum         { led, stm, sum, probs }   नतीजा: Dashboard, सहायक और Reports यही दिखाते हैं
 //   POST   /mark        { key, st:'told'|'ok'|'', note }
 //   DELETE /file/:id
+//   POST   /links       🆕 { h, z, head, list, cars, buys }   मिलान की छोटी सूची, बाक़ी पेजों के लिए (utils/suranaLinks.js)
+//   GET    /open?dept=parts,acc   🆕 उस पेज की, जो नहीं मिलीं
 //   GET    /extra       🆕 पोर्टल के लिए: सुराना से ख़रीदे parts / accessories, बिकी गाड़ियाँ, स्टॉक (छोटी सूची, हिसाब फ़ोन पर)
 // ════════════════════════════════════════════════════════════════════════════
 const router = require('express').Router(), zlib = require('zlib'), crypto = require('crypto'), mongoose = require('mongoose');
@@ -19,8 +21,8 @@ const file = d => ({ id: String(d._id), kind: d.kind, name: d.name, a: d.a, z: d
 const bytes = z => (Buffer.isBuffer(z) ? z : z?._bsontype === 'Binary' ? Buffer.from(z.buffer.subarray(0, z.position)) : Buffer.from(z?.data || z || []));
 
 router.get('/', wrap(async (_q, res) => {
-  const [l, s, ewM] = await Promise.all([Book.find({ kind: { $in: ['stmt', 'led'] } }).select('-zip').sort({ at: -1 }).lean(), state(), require('../models/EwPolicy').findOne({ v: '_meta' }).lean().catch(() => null)]);
-  res.json({ files: l.map(file), state: s ? { sum: s.sum || null, probs: s.probs || [], prev: s.prev || null, marks: s.marks || {}, led: s.led || '', stm: s.stm || '', ewStm: ewM?.meta?.stm || '' } : { sum: null, probs: [], prev: null, marks: {}, led: '', stm: '', ewStm: ewM?.meta?.stm || '' } });
+  const [l, s, ewM, lk] = await Promise.all([Book.find({ kind: { $in: ['stmt', 'led'] } }).select('-zip').sort({ at: -1 }).lean(), state(), require('../models/EwPolicy').findOne({ v: '_meta' }).lean().catch(() => null), Book.findOne({ kind: 'links' }).select('hash').lean()]);
+  res.json({ files: l.map(file), state: s ? { sum: s.sum || null, probs: s.probs || [], prev: s.prev || null, marks: s.marks || {}, led: s.led || '', stm: s.stm || '', links: lk?.hash || '', ewStm: ewM?.meta?.stm || '' } : { sum: null, probs: [], prev: null, marks: {}, led: '', stm: '', links: lk?.hash || '', ewStm: ewM?.meta?.stm || '' } });
 }));
 router.get('/file/:id', wrap(async (req, res) => {
   const d = mongoose.isValidObjectId(req.params.id) ? await Book.findById(req.params.id).select('kind zip').lean() : null; if (!d?.zip) fail(404, 'यह file अब सर्वर पर नहीं है।');
@@ -57,6 +59,16 @@ router.post('/sum', wrap(async (_q, res, b) => {
   const s = await state(), probs = (Array.isArray(b.probs) ? b.probs : []).slice(0, 400).map(p => ({ k: str(p.k, 20), t: str(p.t, 160), v: Number(p.v) || 0 })), set = { sum: { ...b.sum, at: new Date().toISOString() }, probs, led: str(b.led, 30), stm: str(b.stm, 30) };
   if (s?.stm && (s.stm !== set.stm || s.led !== set.led)) set.prev = { at: s.sum?.at || null, z: s.sum?.z || '', probs: s.probs || [], diff: s.sum?.diff || 0 };                      // "पिछली बार से क्या ठीक हुआ"
   await Book.updateOne({ kind: 'state' }, { $set: set }, { upsert: true }); res.json({ ok: true, prev: set.prev || s?.prev || null });
+}));
+router.post('/links', wrap(async (_q, res, b) => {
+  if (!b.h || !Array.isArray(b.list)) fail(400, 'सूची नहीं मिली।'); const n = v => (Number.isFinite(Number(v)) ? Math.round(Number(v) * 100) / 100 : 0), t = str;
+  const list = b.list.slice(0, 300).map(r => ({ k: t(r.k, 20), lv: r.lv === 'ask' ? 'ask' : 'sure', dept: t(r.dept, 8), of: t(r.of, 8), who: r.who === 'sur' ? 'sur' : 'me', d: day(r.d), what: t(r.what, 12), nos: (Array.isArray(r.nos) ? r.nos : []).slice(0, 80).map(x => t(x, 30)), vno: t(r.vno, 80), at: t(r.at, 160), t: t(r.t, 160), l: t(r.l, 80), s: t(r.s, 80), v: n(r.v), why: t(r.why, 400), todo: t(r.todo, 400), cust: t(r.cust, 30) }));
+  const links = { z: day(b.z), head: { a: day(b.head?.a), z: day(b.head?.z), stmt: n(b.head?.stmt), ledger: n(b.head?.ledger), diff: n(b.head?.diff) }, list, cars: (Array.isArray(b.cars) ? b.cars : []).slice(0, 5000).map(c => [t(c[0], 30), t(c[1], 20), day(c[2]), n(c[3]), t(c[4], 80)]), buys: (Array.isArray(b.buys) ? b.buys : []).slice(0, 8000).map(x => [t(x[0], 30), t(x[1], 100), day(x[2]), t(x[3], 6)]) };
+  await Book.updateOne({ kind: 'links' }, { $set: { kind: 'links', hash: t(b.h, 40), at: new Date(), links } }, { upsert: true }); res.json({ ok: true, n: list.length });
+}));
+router.get('/open', wrap(async (req, res) => {
+  const L = await require('../utils/suranaLinks').load(), q = String(req.query.dept || '').split(',').filter(Boolean); if (!L) return res.json({ has: false, list: [] });
+  res.json({ has: true, z: L.z, head: L.head, at: L.at, list: L.list.filter(r => !q.length || q.includes(r.dept) || q.includes(r.of)) });
 }));
 router.post('/mark', wrap(async (_q, res, b) => {
   const k = str(b.key, 20).replace(/[^a-z0-9]/gi, ''); if (!k || !['told', 'ok', ''].includes(b.st || '')) fail(400, 'किस entry पर निशान लगाना है?');
