@@ -114,7 +114,7 @@ async function report() {
   });
 
   await part('पैसा', async () => {
-    if (B.sura) { const S = B.sura, go = { to: '/surana?tab=bad', btn: '🤝 सुराना मिलान खोलें' }, old = age(S.z);      // 🆕 🤝
+    if (B.sura) { const S = B.sura, go = { to: '/surana?tab=bad', btn: '🤝 सुराना पोर्टल खोलें' }, old = age(S.z);      // 🆕 🤝
       if (S.open) add('money', 1, 'suraopen', '📊', 'सुराना के Statement में Opening Balance ग़लत है', `पिछले साल के Closing से ${C.rs(S.openDiff)} का फ़र्क़ है।`, ['"सुराना को भेजें" से संदेश भेजकर नया Statement मँगाएँ।'], go);
       if (S.n - S.open > 0) add('money', 2, 'sura', '🤝', `सुराना के Statement और आपके Ledger में ${some(S.n - S.open, 'entry', 'entries')} अलग`, `कुल फ़र्क़ ${C.rs(Math.abs(S.diff))}।`, ['हर entry दबाकर देखें कि ग़लती किसकी है।', 'सुराना वाली उन्हें भेजें, अपनी Excel में ठीक करें।'], { ...go, who: S.top.map(x => x.t).slice(0, 5) }); else if (!S.open) ok('money', 'सुराना का Statement और आपका Ledger बराबर हैं');
       if (old > 40) add('money', 3, 'suraold', '📅', `सुराना का Statement ${old} दिन पुराना है`, `${C.fmtD(C.parseD(S.z))} तक का ही है।`, ['सुराना से नया Statement मँगाकर "file डालें" से चढ़ाएँ।'], { to: '/surana', btn: '🤝 खोलें' }); }
