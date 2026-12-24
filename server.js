@@ -286,6 +286,7 @@ app.use('/api/expenses',         require('./routes/expenses'));       // 🆕 �
 app.use('/api/messages',         require('./routes/messages'));
 app.use('/api/meetings',         require('./routes/meetings'));       // 🆕 🎥 वीडियो मीटिंग
 app.use('/api/birthdays',        require('./routes/birthdays'));      // 🆕 🎂 ग्राहक और नॉमिनी के जन्मदिन
+app.use('/api/msg',              require('./routes/msg'));            // 🆕 📨 ग्राहक को ईमेल, SMS: अपने-आप, एक साथ, एक-एक; 📇 नंबर-ईमेल की सूची
 app.use('/api/ew',               require('./routes/ew'));             // 🆕 🛡️ EW: कौन सी policy किस ग्राहक की
 app.use('/api/surana',           require('./routes/surana'));         // 🆕 🤝 सुराना का Statement ↔ अपना Ledger (सिर्फ़ मालिक)
 app.use('/api/payment-tracker',  paymentTracker);
