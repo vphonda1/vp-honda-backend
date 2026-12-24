@@ -1267,7 +1267,7 @@ async function runReminders(db, webpush, { slot = null, source = "vercel", note 
     }
   };
   const mine = [];
-  for (const s of due) if (await claim(runs, `${today}#${s.n}`, { day: today, slot: s.n, source, ...note ? { note } : {} })) mine.push(s);
+  for (const s of due) if (await claim(runs, `${today}#${s.n}`, { day: today, slot: s.n, source, v: 2, ...note ? { note } : {} })) mine.push(s);
   if (!mine.length) return { ok: true, mode: "already-done" };
   const ids = mine.map((s) => `${today}#${s.n}`);
   try {
@@ -1349,7 +1349,7 @@ async function statusOf(db, deviceId = "", now = Date.now()) {
     single: one.ids.map((id, i) => ({ id, name: one.names[i], on: subs.some((s) => String(s.userId || "") === id) })),
     slots: SLOTS.map((s) => {
       const r = list.find((x) => x.day === today && x.slot === s.n);
-      return { n: s.n, at: s.at, label: s.label, state: r ? "done" : hm > LAST_TIME ? s.at <= hm ? "missed" : "later" : s.at <= hm ? "pending" : "later", sent: r?.sent || 0, count: r?.count || 0, source: r?.source || "", fail: r?.fail || null };
+      return { n: s.n, at: s.at, label: s.label, state: r ? "done" : hm > LAST_TIME ? s.at <= hm ? "missed" : "later" : s.at <= hm ? "pending" : "later", sent: r?.sent || 0, count: r?.count || 0, source: r?.source || "", v: r?.v || 0, fail: r?.fail || null };
     }),
     lastSentAt: last?.at || null,
     vercelDbError: list.slice(0, 7).some((r) => r.note === "vercel-db") && !list.slice(0, 7).some((r) => r.source === "vercel")
