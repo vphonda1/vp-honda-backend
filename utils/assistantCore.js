@@ -457,7 +457,11 @@ function cleanAi(obj, guideKeys = []) {
   return { action, type, range, name, intents, guide };
 }
 
+/** 🆕 फ़ाइनेंस या नक़द: Excel के "Fin/ Cash" खाने में नक़द वालों पर CASH लिखा होता है, वह फ़ाइनेंस नहीं */
+const isFin = c => { const f = String(c?.financerName || c?.financeCompany || '').trim(); return !!f && !/^(0|-|na|n\/a|cash|नक़द|नकद|dd|upi)$/i.test(f); };
+
 module.exports = {
+  isFin,
   DAY, IST, secret, signToken, verifyToken, revoke, safeEqual,
   tierOf, ALL_TYPES, ALLOWED, CARD_PARTS, TIER_LABEL,
   istDay, istParts, istMonthStart, isoDay, rangeBounds, inRange, parseD, daysFrom, fmtD, dueText,

@@ -136,7 +136,7 @@ const perMonth = (l, months, f) => { const o = Object.fromEntries(months.map(k =
 
 // ── 3) हर विभाग ──────────────────────────────────────────────────────────────
 const who = c => c.customerName || c.name || '—';
-const isFin = c => !!(c.financerName || c.financeCompany);
+const isFin = C.isFin;      // 🆕 CASH लिखा हो तो फ़ाइनेंस नहीं
 const SEC = {};
 
 SEC.sales = (B, P, me) => {
