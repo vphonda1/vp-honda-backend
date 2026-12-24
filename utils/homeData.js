@@ -45,7 +45,7 @@ async function load() {
   const get = async (name, run, none) => { try { return await run(); } catch (e) { console.error('[home]', name, e.message); miss.push(name); return none; } };
   const list = (model, q, sel, more) => { const X = M(model); if (!X) return []; let c = X.find(q).select(sel); if (more) c = more(c); return c.lean(); };
   const today = SL.istToday();
-  const [cust, bills, parts, flow, receipts, trackers, visitors, staff, att, books, pays, exp, pnl, stock, old, docs, tasks, pick, book, inc, remind, rto, leaves, sop, shop, bank, push, jobs, sura] = await Promise.all([
+  const [cust, bills, parts, flow, receipts, trackers, visitors, staff, att, books, pays, exp, pnl, stock, old, docs, tasks, pick, book, inc, remind, rto, leaves, sop, shop, bank, push, jobs, sura, ew] = await Promise.all([
     get('ग्राहक', () => list('Customer', {}, 'customerName name phone mobileNo vehicleModel vehicleColor color invoiceDate financerName financeCompany price registrationNo chassisNo createdAt'), []),
     get('बिल', () => list('Invoice', {}, 'invoiceNumber invoiceType importedFrom isManualEntry customerName customerPhone vehicle regNo frameNo invoiceDate svcDate serviceType totals.totalAmount createdAt'), []),
     get('Parts', () => list('Part', {}, 'partNo partNumber description partName stock quantity minStock mrp unitPrice est stockSetAt'), []),
@@ -75,6 +75,7 @@ async function load() {
     get('फ़ोन', () => mongoose.connection.db.collection('pushsubscriptions').countDocuments({}), null),
     get('जॉब कार्ड', () => list('WorkshopJob', { status: { $in: ['open', 'working', 'ready'] } }, 'no name model status promise'), []),      // 🆕 🎫
     get('सुराना मिलान', async () => (await M('SuranaBook')?.findOne({ kind: 'state' }).select('sum').lean())?.sum || null, null),      // 🆕 🤝
+    get('EW', async () => { const K = await require('./ewBook').load(); return K.has ? { wait: K.wait.map(c => ({ id: c.id, n: c.n, d: c.d })), blank: K.real.filter(p => p.st === 'sug' || p.st === 'none').length, twins: K.twins.length, noEw: K.noEw.length, days: K.real.map(p => p.d), noX: K.list.filter(p => p.cmp === 'noX').length } : null; }, null),      // 🆕 🛡️
   ]);
   const states = await get('Parts की हालत', () => V.states(parts), new Map());
   const brief  = await get('रिमाइंडर', () => RD.brief(6), null);
@@ -93,7 +94,7 @@ async function load() {
   const visits = remind ? Object.values(remind.map).flatMap(r => (r.vd || []).map(([d, n, t]) => ({ _d: parseD(d), n, t }))).filter(v => v._d !== null && v._d <= Date.now()) : [];
   const ord = r => r.y * 12 + MON.indexOf(r.m);
   pnl.sort((a, b) => ord(a) - ord(b));
-  return { at: Date.now(), ms: Date.now() - t0, today, miss, sura, cust, bills, parts, states, flow, receipts, entries, visits, visitors, staff, att, books, pays, exp, pnl, stock, old, docs, tasks, pick, book, inc, remind, brief, rto, leaves, sop, shop, bank, push, jobs, due };
+  return { at: Date.now(), ms: Date.now() - t0, today, miss, sura, ew, cust, bills, parts, states, flow, receipts, entries, visits, visitors, staff, att, books, pays, exp, pnl, stock, old, docs, tasks, pick, book, inc, remind, brief, rto, leaves, sop, shop, bank, push, jobs, due };
 }
 function base() {
   const today = SL.istToday();
@@ -290,10 +291,13 @@ const NOBODY = ['', 'undefined', 'null'];
 const taskRow = t => ({ id: String(t._id), t: t.title || '📌', who: t.assignedToName || '', c: t.customerName || '', d: String(t.dueDate || '').slice(0, 10) });
 const myTasks = (B, me) => { const ids = [me.id, me.uid, `staff-${me.id}`]; return B.tasks.filter(t => t.type !== 'feedback' && ids.includes(String(t.assignedTo))).sort((a, b) => String(a.dueDate || '9').localeCompare(String(b.dueDate || '9'))).slice(0, 12).map(taskRow); };
 
+/** 🛡️ EW: कितनी policy आईं, किसकी आनी बाक़ी. 10 दिन से ज़्यादा हो गए तो याद */
+const ewOf = (B, P) => { if (!B.ew) return null; const T = parseD(B.today), late = B.ew.wait.filter(w => w.d && T - parseD(w.d) > 10 * DAY); return { n: B.ew.days.filter(d => C.inRange(parseD(d), P)).length, wait: B.ew.wait.length, late: late.length, blank: B.ew.blank, twins: B.ew.twins, top: late.slice(0, 5).map(w => w.n) }; };
 SEC.legal = (B, P, me) => {
   const i = B.brief?.insurance, r = B.rto.rows, folders = DF.folders(B.docs);
   const bad = folders.map(f => ({ ...f, miss: DOCS.filter(k => !f.has.has(k)) })).filter(f => f.miss.length), LB = { vp_tax_invoice: 'VP बिल', aadhar: 'आधार', pan: 'PAN', chassis_trace: 'Chassis Trace' };
   return {
+    ...(me.can('insurance') && B.ew ? { ew: ewOf(B, P) } : {}),
     ...(me.can('insurance') ? { ins: i ? { today: i.today, week: i.week, month: i.month, overdue: i.overdue, top: i.top } : null } : {}),
     ...(me.can('rto') ? { rto: { has: B.rto.has, n: r.length, penalty: r.filter(x => x.stage === 'penalty').length, last: r.filter(x => ['last', 'due'].includes(x.stage)).length, noins: r.filter(x => x.stage === 'noins').length, today: r.filter(x => x.stage === 'last').length, top: r.slice(0, 8).map(x => ({ name: x.name || '—', sub: [x.model, /^[A-Z]{2}\s*\d/i.test(x.regNo || '') ? x.regNo : '', x.stage === 'noins' && x.sold !== null ? `बिके ${x.sold} दिन` : ''].filter(Boolean).join(' · '), left: x.left ?? null, stage: x.stage, phone: phone10(x.phone) })) } } : {}),
     ...(me.can('docs') ? { docs: { folders: folders.length, files: B.docs.length, bad: bad.length, top: bad.slice(0, 6).map(f => ({ name: f.name, sub: `बाक़ी: ${f.miss.map(k => LB[k]).join(', ')}`, phone: f.phone })) } } : {}),
@@ -352,6 +356,8 @@ function alertsOf(B, me, S) {
   if (S.cust?.follow.n) add(2, '📞', `${S.cust.follow.n} इंक्वायरी पर फ़ोन करना है`, S.cust.follow.top.slice(0, 3).map(x => x.name).join(', '), '/visitors', 'cust');
   if (S.work?.tasks?.late) add(2, '📌', `${S.work.tasks.late} काम की तारीख़ निकल गई`, '', '/reminders', 'work');
   if (S.staff?.sop && hr >= '18:30' && S.staff.sop.submitted < S.staff.sop.total) add(2, '📘', `${S.staff.sop.total - S.staff.sop.submitted} की दैनिक रिपोर्ट बाक़ी`, '', '/sop', 'staff');
+  if (S.legal?.ew?.late) add(2, '🛡️', `${S.legal.ew.late} ${many(S.legal.ew.late, 'ग्राहक')} की EW policy अभी नहीं आई`, `पैसा लिया, 10 दिन से ज़्यादा हो गए: ${S.legal.ew.top.slice(0, 3).join(', ')}`, '/ew?tab=wait', 'legal');      // 🆕
+  if (me.owner && B.ew?.twins) add(2, '🛡️', `${B.ew.twins} ${many(B.ew.twins, 'ग्राहक')} पर दो-दो EW लगी हैं`, 'सुराना से एक का पैसा वापस लें', '/ew?tab=twin', 'legal');
   if (me.owner && B.sura?.n) add(2, '🤝', `सुराना के Statement में ${B.sura.n} गड़बड़ी`, `${rupee(Math.abs(B.sura.diff))} का फ़र्क़${B.sura.open ? ', Opening भी ग़लत' : ''}`, '/surana?tab=bad', 'money');      // 🆕
   if (me.owner && B.push === 0) add(2, '📲', 'रिमाइंडर किसी फ़ोन पर नहीं जा रहे', 'रिमाइंडर पेज पर 🔔 चालू करें', '/reminders', 'app');
   if (S.sales?.stock?.aged) add(3, '🏍️', `${S.sales.stock.aged} नई ${S.sales.stock.aged === 1 ? 'गाड़ी' : 'गाड़ियाँ'} 60 दिन से ज़्यादा पुरानी`, 'पहले इन्हें बेचें', '/vehicle-stock', 'sales');

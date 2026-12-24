@@ -34,6 +34,7 @@ const OPEN = [
 const W = 'POST|PUT|PATCH|DELETE';
 const OWNER = [
   ['*',              /^\/(storage|admin|expenses|surana)(\/|$)/],
+  ['POST',           /^\/ew\/(excel|stmt)$/],                              // 🆕 🛡️ नाम भरना (/ew/allot) स्टाफ़ भी; भरा हुआ बदलना routes/ew.js में मालिक
   ['PUT',            /^\/(leaves\/rules|invoices\/stamp)$/],
   ['*',              /^\/home\/(health|settings|fix|goal|errors)$/],      // 🆕 🩺 Reports पेज और ⚙️ सेटिंग्स
   [W,                /^\/(staff|salaries|salary-entities|staff-modules|pnl)(\/|$)/],

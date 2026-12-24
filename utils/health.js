@@ -123,6 +123,16 @@ async function report() {
     if (nod.length) add('money', 3, 'nodue', '📆', `${some(nod.length, 'बाक़ी पैसे में', 'बाक़ी पैसों में')} देने की तारीख़ नहीं`, 'तारीख़ के बिना ऐप याद नहीं दिला सकता।', ['Payments पेज पर नाम खोलकर तारीख़ भरें।'], { to: '/payments', btn: 'Payments खोलें', who: names(nod, t => t.customerName) });
   });
 
+  // 🆕 🛡️ EW: पैसा लिया पर policy नहीं, दोहरी policy, sheet में छूटी, नाम ख़ाली
+  await part('EW', async () => {
+    const K = await require('./ewBook').load(), go = (tab, btn) => ({ to: `/ew?tab=${tab}`, btn }), inr = v => C.rs(v); if (!K.has) { add('data', 3, 'ew', '🛡️', 'EW की sheet अभी नहीं आई', 'Excel की "EW 25" sheet से पता चलता है कि किस ग्राहक की policy आई और किसकी नहीं।', ['इंपोर्ट केंद्र में Veh Details Excel चुनें।', '"🛡️ EW (EW 25)" पर टिक रखकर import करें।'], { to: '/data-import', btn: '📥 इंपोर्ट केंद्र खोलें' }); return; }
+    const late = K.wait.filter(c => c.d && Date.parse(B.today) - Date.parse(c.d) > 10 * 864e5), noX = K.list.filter(p => p.cmp === 'noX'), noS = K.list.filter(p => p.cmp === 'noS'), dup = K.list.filter(p => p.err.length), blank = K.real.filter(p => p.st === 'sug' || p.st === 'none');
+    if (late.length) add('money', 2, 'ewwait', '🛡️', `${some(late.length, 'ग्राहक', 'ग्राहकों')} से EW का पैसा लिया, policy नहीं आई`, 'गाड़ी बिके 10 दिन से ज़्यादा हो गए।', ['सुराना से इनकी EW बनवाएँ।', 'आ चुकी हो तो EW पेज पर उस policy के आगे ग्राहक चुनें।'], { ...go('wait', '🛡️ सूची खोलें'), who: names(late, c => c.n) });
+    if (K.twins.length) add('money', 2, 'ewtwin', '👯', `${some(K.twins.length, 'ग्राहक', 'ग्राहकों')} पर दो-दो EW लगी हैं`, `सुराना ने दोनों के पैसे लिए, एक ज़्यादा है। क़रीब ${inr(K.twins.reduce((t, x) => t + x[1].amt, 0))}।`, ['EW पेज से सुराना को लिखें और एक का पैसा वापस लें।'], { ...go('twin', 'देखें'), who: names(K.twins, x => x[0].c?.n || '') });
+    if (noX.length || dup.length || noS.length) add('data', 2, 'ewsheet', '🧾', 'EW sheet और सुराना के Statement में फ़र्क़', [noX.length && `${noX.length} policy sheet में नहीं चढ़ीं`, noS.length && `${noS.length} policy Statement में नहीं`, dup.length && `${dup.length} जगह नंबर दोहरा लिखा है`].filter(Boolean).join(', '), ['EW पेज पर "⚖️ सुराना से मिलान" में हर एक के साथ लिखा है कि क्या सुधारना है।'], go('cmp', 'मिलान खोलें'));
+    if (blank.length) add('data', 3, 'ewname', '📝', `${blank.length} EW policy पर ग्राहक का नाम नहीं`, 'ऐप ने बिक्री की तारीख़ से सुझाव रखे हैं, देखकर पक्का करना है।', ['EW पेज पर "📝 नाम भरना है" खोलें।', 'दिन के हिसाब से देखकर "सब सही हैं" दबाएँ।'], go('fill', 'नाम भरें')); else ok('data', 'हर EW policy पर ग्राहक का नाम है');
+  });
+
   await part('स्टाफ़', async () => {
     const S = mongoose.models.Staff, list = S ? await S.find({ active: { $ne: false } }).select('staffId name position phone email monthlySalary joinDate').lean() : [], sid = s => String(s.staffId ?? s._id), go = { to: '/staff-management', btn: 'स्टाफ़ पेज खोलें' };
     const miss1 = (k, lv, ic, l, t, why, fix) => { if (l.length) add('staff', lv, k, ic, t, why, fix, { ...go, who: names(l, s => s.name) }); };
