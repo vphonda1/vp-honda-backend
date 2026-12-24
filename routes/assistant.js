@@ -581,7 +581,7 @@ router.get('/report', limit('report', 30, 60 * 1000), wrap(async (req, res) => {
     color: String(req.query.color || '').slice(0, 12),
     q: String(req.query.q || '').trim().slice(0, 40),          // पार्ट का नाम
     no: String(req.query.no || '').trim().slice(0, 25),        // पार्ट नंबर / bill नंबर
-    from: String(req.query.from || '').trim().toUpperCase().slice(0, 20),   // 🆕 किससे आया: RAJ, AKASH, SAHU, SURANA
+    from: String(req.query.from || '').trim().toUpperCase().slice(0, 20).replace(/^HONDA$/, 'SURANA'),   // 🆕 किससे आया: RAJ, AKASH, SAHU, SURANA
   };
   const isPrivate = PRIVATE_TYPES.has(type);
   const key = `r:${req.tier}:${isPrivate ? req.user.uid : '-'}:${type}:${p.range}:${p.status}:${p.model}:${p.color}:${p.q}:${p.no}:${p.from || ''}`;

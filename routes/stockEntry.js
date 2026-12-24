@@ -3,10 +3,11 @@
 // server.js में:  app.use('/api/entry/stock', require('./routes/stockEntry'));   (/api/entry से पहले)
 //   GET  /options?kind=   list, पिछली ख़रीद का दाम/छूट, supplier, remark
 //   GET  /recent?kind=    हाल की entries
-//   GET  /left?kind=      ऐप से डाली, Excel में अभी नहीं (मालिक)
+//   GET  /sheet?kind=&m=2026-12   🆕 उस महीने की सारी entries, Excel की sheet जैसी (Excel वाली + ऐप वाली)
+//   GET  /left?kind=      ऐप से डाली, Excel में अभी नहीं: हर sheet का एक ही copy (मालिक)
 //   POST /count           { kind, lines:[{ partId, code, name, qty }] }  दुकान की गिनती (ख़रीद नहीं)
 //   POST /                { formId, kind, dir:'in'|'out', date, supplier, billNo, lines[], reason, customerName, regNo }
-//   POST /undo            { group }        POST /in-excel  { group }  (हाथ से Excel में डाल दी)
+//   POST /undo            { group } या { id } (एक ही पंक्ति)        POST /in-excel  { group | groups }  (हाथ से Excel में डाल दी)
 //   POST /excel           { parts:[], acc:[] }  Excel की Parts / AcS_SUR sheet (मालिक)
 // नियम: utils/stockEntry.js · utils/partStock.js
 // ════════════════════════════════════════════════════════════════════════════
@@ -15,7 +16,7 @@ const Part       = require('../models/Part');
 const StockEntry = require('../models/StockEntry');
 const E          = require('../utils/stockEntry');
 const S          = require('../utils/saleSync');
-const { settle, sheetOf } = require('../utils/inventory');         // 🆕 import के बाद: list बने, एक जैसे जुड़ें, stock का हिसाब
+const { settle, sheetOf, supOf } = require('../utils/inventory');         // 🆕 import के बाद: list बने, एक जैसे जुड़ें, stock का हिसाब
 const { serial, partKey, stockOf, loadParts, applyBill, revertBills } = require('../utils/partStock');
 
 const fail = (http, message, extra) => Object.assign(new Error(message), { http, extra });
@@ -38,16 +39,17 @@ router.get('/options', wrap(async (req, res) => {
   const kind = kindOf(req.query.kind);
   const [parts, buys] = await Promise.all([
     Part.find({}).select('partNo partNumber description partName hsnCode category mrp unitPrice gstRate stock quantity').lean(),
-    StockEntry.find({ kind, dir: 'in', ...LIVE }).select('date code name hsn mrp unitPrice uom discPct gstRate supplier remark').sort({ date: -1 }).limit(1500).lean(),
+    StockEntry.find({ kind, dir: 'in', ...LIVE }).select('date code name hsn mrp unitPrice qty uom discPct gstRate supplier remark').sort({ date: -1 }).limit(1500).lean(),
   ]);
-  const last = new Map(), times = new Map(), often = f => { const m = new Map(); buys.forEach(b => b[f] && m.set(b[f], (m.get(b[f]) || 0) + 1)); return [...m].sort((a, b) => b[1] - a[1]).map(x => x[0]); };
-  for (const b of buys) for (const k of [partKey(b.code), partKey(b.name)]) if (k) { if (!last.has(k)) last.set(k, b); times.set(k, (times.get(k) || 0) + 1); }
-  const pick = b => (b ? { unit: b.unitPrice, disc: b.discPct, gst: b.gstRate, mrp: b.mrp, date: b.date, uom: b.uom, supplier: b.supplier, remark: b.remark } : null);
+  const last = new Map(), times = new Map(), each = new Map(), often = f => { const m = new Map(); buys.forEach(b => b[f] && m.set(b[f], (m.get(b[f]) || 0) + 1)); return [...m].sort((a, b) => b[1] - a[1]).map(x => x[0]); };
+  for (const b of buys) for (const k of [partKey(b.code), partKey(b.name)]) if (k) { if (!last.has(k)) last.set(k, b); times.set(k, (times.get(k) || 0) + 1); const w = each.get(k) || {}, who = supOf(b); if (!w[who]) { w[who] = b; each.set(k, w); } }
+  const pick = b => (b ? { unit: b.unitPrice, disc: b.discPct, gst: b.gstRate, mrp: b.mrp, date: b.date, uom: b.uom, supplier: supOf(b), remark: b.remark, qty: b.qty } : null);
+  const by = (code, name) => { const w = { ...(each.get(partKey(name)) || {}), ...(each.get(partKey(code)) || {}) }, l = Object.entries(w); return l.length > 1 ? { by: Object.fromEntries(l.map(([k, b]) => [k, pick(b)])) } : {}; };      // 🆕 सुराना, RAJ, AKASH: हर एक का अपना पिछला दाम
   const items = [], seen = new Set();
   for (const p of parts) {
     const code = p.partNo || p.partNumber || '', name = p.description || p.partName || '';
     [partKey(code), partKey(name)].forEach(k => k && seen.add(k));
-    items.push({ id: String(p._id), code, name, hsn: p.hsnCode || '', mrp: Number(p.mrp) || 0, gst: Number(p.gstRate ?? 18), stock: stockOf(p), acc: p.category === 'Accessory', n: Math.max(times.get(partKey(code)) || 0, times.get(partKey(name)) || 0), last: pick(last.get(partKey(code)) || last.get(partKey(name))) });
+    items.push({ id: String(p._id), code, name, hsn: p.hsnCode || '', mrp: Number(p.mrp) || 0, gst: Number(p.gstRate ?? 18), stock: stockOf(p), acc: p.category === 'Accessory', n: Math.max(times.get(partKey(code)) || 0, times.get(partKey(name)) || 0), last: pick(last.get(partKey(code)) || last.get(partKey(name))), ...by(code, name) });
   }
   for (const b of buys) {                                         // पहले ख़रीदी थी, पर list में नहीं
     const k = partKey(b.code) || partKey(b.name); if (!k || seen.has(k)) continue; seen.add(k);
@@ -82,9 +84,22 @@ const LINE = {                                            // 🆕 RAJ का RAJ
 };
 router.get('/left', wrap(async (req, res) => {
   mustOwner(req);
-  const kind = kindOf(req.query.kind), l = await StockEntry.find({ kind, dir: 'in', source: 'app', inExcel: { $ne: true }, ...LIVE }).sort({ date: 1, createdAt: 1 }).limit(300).lean();
-  const raw = new Map(); l.forEach(e => raw.set(e.group, [...(raw.get(e.group) || []), e]));
-  res.json(groups(req, l).map(g => ({ ...g, sheet: sheetOf(g), text: raw.get(g.group).map((e, i) => (LINE[sheetOf(g)] || LINE[kind])(e, i).map(v => String(v ?? '').replace(/[\t\n]/g, ' ')).join('\t')).join('\n') })));
+  // 🆕 फ़ॉर्म में हर part अपनी अलग entry है, इसलिए copy एक-एक नहीं: एक sheet में जितनी पंक्तियाँ डालनी हैं सब एक साथ
+  const kind = kindOf(req.query.kind), l = await StockEntry.find({ kind, dir: 'in', source: 'app', inExcel: { $ne: true }, ...LIVE }).sort({ date: 1, createdAt: 1 }).limit(500).lean(), m = new Map();
+  for (const e of l) { const sheet = sheetOf(e), g = m.get(sheet) || { group: e.group, groups: [], sheet, supplier: supOf(e), date: e.date, to: e.date, total: 0, lines: [], raw: [] }; if (!g.groups.includes(e.group)) g.groups.push(e.group); g.to = e.date; g.total = E.r2(g.total + e.total); g.lines.push({ code: e.code, name: e.name, qty: e.qty, total: e.total }); g.raw.push(e); m.set(sheet, g); }
+  const no = raw => { const n = {}; return raw.map(e => { n[e.date] = (n[e.date] || 0) + 1; return [e, n[e.date] - 1]; }); };                 // S No हर तारीख़ पर 1 से, जैसे Excel में
+  res.json([...m.values()].map(({ raw, ...g }) => ({ ...g, text: no(raw).map(([e, i]) => (LINE[g.sheet] || LINE[kind])(e, i).map(v => String(v ?? '').replace(/[\t\n]/g, ' ')).join('\t')).join('\n') })));
+}));
+
+/** 🆕 📋 Excel जैसी सूची: एक महीना एक बार में (पूरी सूची भारी है). स्टाफ़ को ख़रीद का दाम नहीं, जैसे Parts पेज पर */
+router.get('/sheet', wrap(async (req, res) => {
+  const kind = kindOf(req.query.kind), own = isOwner(req), all = await StockEntry.find({ kind, dir: 'in', ...LIVE }).select('date qty total').lean(), mon = new Map();
+  for (const x of all) { const k = String(x.date).slice(0, 7); if (!/^\d{4}-\d\d$/.test(k)) continue; const e = mon.get(k) || { m: k, n: 0, q: 0, amt: 0 }; e.n++; e.q += Number(x.qty) || 0; e.amt += Number(x.total) || 0; mon.set(k, e); }
+  const months = [...mon.values()].sort((a, b) => (a.m < b.m ? 1 : -1)).map(x => (own ? { ...x, amt: E.r2(x.amt) } : { m: x.m, n: x.n, q: x.q })), m = /^\d{4}-\d\d$/.test(req.query.m || '') ? req.query.m : months[0]?.m || S.istToday().slice(0, 7);
+  const l = await StockEntry.find({ kind, dir: 'in', date: { $gte: `${m}-01`, $lte: `${m}-31` }, ...LIVE }).select('-xKey -__v -updatedAt').lean(), size = new Map(); l.forEach(e => size.set(e.group, (size.get(e.group) || 0) + 1));
+  l.sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : new Date(a.createdAt || 0) - new Date(b.createdAt || 0)));
+  res.json({ owner: own, m, months, rows: l.map(e => ({ id: String(e._id), d: e.date, code: e.code || '', name: e.name || '', hsn: e.hsn || '', mrp: e.mrp || 0, qty: e.qty, uom: e.uom || 'Nos', sup: supOf(e), bill: e.billNo || '', remark: e.remark || '', partId: e.partId || '', app: e.source === 'app', by: e.source === 'app' ? e.by || '' : '', xl: e.source !== 'app' || !!e.inExcel,
+    ...(own ? { unit: e.unitPrice || 0, disc: e.discPct || 0, discAmt: e.discAmt || 0, taxable: e.taxable || 0, gstRate: e.gstRate || 0, gst: e.gst || 0, total: e.total || 0 } : {}) })) });
 }));
 
 const lineOf = (x, kind, i) => {
@@ -125,7 +140,7 @@ router.post('/', wrap(async (req, res, b) => {
       await StockEntry.insertMany(docs);
       return { lines: docs, items: r.deducted.map(d => ({ code: d.partNumber, name: d.partName, qty: d.qty, before: d.stockBefore, after: d.stockAfter })) };
     }
-    const lines = raw.map((x, i) => ({ ...lineOf(x, kind, i), supplier: txt(b.supplier, 50) }));
+    const lines = raw.map((x, i) => ({ ...lineOf(x, kind, i), supplier: txt(x.supplier || b.supplier, 50).toUpperCase() }));
     const items = await E.addLines(await loadParts(), lines);
     await StockEntry.insertMany(lines.map(({ setMrp, category, ...l }) => ({ ...l, group, dir, date: b.date, billNo: txt(b.billNo, 30), source: 'app', by: by(req) })));
     return { lines, items };
@@ -148,12 +163,12 @@ router.post('/count', wrap(async (req, res, b) => {
 
 router.post('/undo', wrap(async (req, res, b) => {
   const out = await serial(async () => {
-    const l = await StockEntry.find({ group: txt(b.group, 40), source: 'app', ...LIVE }).lean();
+    const one = /^[0-9a-f]{24}$/i.test(b.id || ''), l = await StockEntry.find({ ...(one ? { _id: b.id, dir: 'in' } : { group: txt(b.group, 40) }), source: 'app', ...LIVE }).lean();      // 🆕 id = Excel जैसी सूची की एक पंक्ति
     if (!l.length) throw fail(404, 'यह entry नहीं मिली।');
     if (!canUndo(req, l[0])) throw fail(403, '🔒 दूसरों की या पुरानी entry सिर्फ़ मालिक हटा सकते हैं।');
     if (l[0].dir === 'out') await revertBills([`USE-${l[0].group}`]);
     else { const M = await loadParts(); for (const e of l) await E.takeBack(M, e); }
-    await StockEntry.updateMany({ group: l[0].group }, { $set: { undone: true } });
+    await StockEntry.updateMany(one ? { _id: b.id } : { group: l[0].group }, { $set: { undone: true } });
     return l.length;
   });
   res.json({ ok: true, removed: out });
@@ -161,7 +176,7 @@ router.post('/undo', wrap(async (req, res, b) => {
 
 router.post('/in-excel', wrap(async (req, res, b) => {
   mustOwner(req);
-  await StockEntry.updateMany({ group: txt(b.group, 40), source: 'app' }, { $set: { inExcel: true } });
+  await StockEntry.updateMany({ group: { $in: (Array.isArray(b.groups) ? b.groups.slice(0, 500) : [b.group]).map(g => txt(g, 40)).filter(Boolean) }, source: 'app' }, { $set: { inExcel: true } });
   res.json({ ok: true });
 }));
 
