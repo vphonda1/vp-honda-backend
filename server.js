@@ -283,6 +283,7 @@ app.use('/api/attendance',       require('./routes/attendance'));
 app.use('/api/salaries',         require('./routes/salaries'));
 app.use('/api/salary-entities',  require('./routes/salaryEntities'));
 app.use('/api/inventory',        require('./routes/inventory'));      // 🆕 📦 पार्ट्स इन्वेंटरी: आया, लगा, बचा, गाड़ी-वार सर्विस
+app.use('/api/demand',           require('./routes/demand'));         // 🆕 📝 Parts की डिमांड: ग्राहक को क्या चाहिए, क्या मँगाना है
 app.use('/api/entry/stock',      require('./routes/stockEntry'));     // 🆕 🔩 Parts / 🎁 Accessories का फ़ॉर्म
 app.use('/api/jobs',             require('./routes/jobs'));           // 🆕 🎫 जॉब कार्ड: गाड़ी जमा → काम → तैयार → bill
 app.use('/api/entry',            require('./routes/entry'));          // 🆕 ✍️ नई बिक्री / सर्विस का फ़ॉर्म
