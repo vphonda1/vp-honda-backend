@@ -1295,7 +1295,7 @@ const EXP_LABEL = { electricity: '⚡ बिजली बिल', maintenance: '
 // 🆕 🤝 सुराना से हिसाब — /surana पेज का आख़िरी नतीजा
 REPORTS.surana = async () => {
   const S = (await mongoose.models.SuranaBook?.findOne({ kind: 'state' }).select('sum').lean())?.sum, link = '/surana', owe = v => (v > 0 ? 'आपको देना है' : 'सुराना को देना है');
-  if (!S) return { type: 'surana', title: '🤝 सुराना मिलान', say: 'अभी सुराना का Statement और Ledger नहीं डाला गया है। 🤝 सुराना मिलान पेज पर "file डालें" दबाएँ।', tiles: [], rows: [], total: 0, link };
+  if (!S) return { type: 'surana', title: '🤝 सुराना पोर्टल', say: 'अभी सुराना का Statement और Ledger नहीं डाला गया है। 🤝 सुराना पोर्टल पेज पर "file डालें" दबाएँ।', tiles: [], rows: [], total: 0, link };
   return {
     type: 'surana', title: '🤝 सुराना से हिसाब',
     say: `${C.fmtD(C.parseD(S.z))} तक सुराना के Statement से ${rs(Math.abs(S.stmt))} ${owe(S.stmt)}, आपके Ledger से ${rs(Math.abs(S.ledger))}। ${S.n ? `${S.n} गड़बड़ी हैं।` : 'कोई गड़बड़ी नहीं।'}`,

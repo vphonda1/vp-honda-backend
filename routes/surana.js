@@ -8,9 +8,10 @@
 //   POST   /sum         { led, stm, sum, probs }   नतीजा: Dashboard, सहायक और Reports यही दिखाते हैं
 //   POST   /mark        { key, st:'told'|'ok'|'', note }
 //   DELETE /file/:id
+//   GET    /extra       🆕 पोर्टल के लिए: सुराना से ख़रीदे parts / accessories, बिकी गाड़ियाँ, स्टॉक (छोटी सूची, हिसाब फ़ोन पर)
 // ════════════════════════════════════════════════════════════════════════════
 const router = require('express').Router(), zlib = require('zlib'), crypto = require('crypto'), mongoose = require('mongoose');
-const Book = require('../models/SuranaBook');
+const Book = require('../models/SuranaBook'), StockEntry = require('../models/StockEntry'), Customer = require('../models/Customer'), VehicleStock = require('../models/VehicleStock'), { supOf } = require('../utils/inventory');
 const KEEP = { stmt: 8, led: 2 }, fail = (http, m) => { throw Object.assign(new Error(m), { http }); };
 const wrap = fn => async (req, res) => { try { await fn(req, res, req.body || {}); } catch (e) { if (!e.http) console.error('[surana]', e.message); res.status(e.http || 500).json({ error: e.http ? e.message : 'सर्वर पर गड़बड़ी, थोड़ी देर बाद फिर करें।' }); } };
 const day = v => (/^\d{4}-\d\d-\d\d$/.test(v || '') ? v : ''), str = (v, n) => String(v ?? '').slice(0, n), state = () => Book.findOne({ kind: 'state' }).lean();
@@ -24,6 +25,20 @@ router.get('/', wrap(async (_q, res) => {
 router.get('/file/:id', wrap(async (req, res) => {
   const d = mongoose.isValidObjectId(req.params.id) ? await Book.findById(req.params.id).select('kind zip').lean() : null; if (!d?.zip) fail(404, 'यह file अब सर्वर पर नहीं है।');
   res.set('Content-Type', 'application/json; charset=utf-8'); res.set('Content-Encoding', 'gzip'); res.set('Cache-Control', 'no-store'); res.end(bytes(d.zip));
+}));
+/** 🆕 हर पंक्ति सिर्फ़ एक सूची (नाम नहीं भेजते), ताकि सब मिलाकर भी हल्का रहे. मिलान: frontend utils/suranaPortal.js */
+router.get('/extra', wrap(async (_q, res) => {
+  const [buys, cars, stock] = await Promise.all([
+    StockEntry.find({ dir: 'in', undone: { $ne: true } }).select('date kind code name qty total supplier source').lean(),
+    Customer.find({}).select('customerName name invoiceDate purchaseDate vehicleModel chassisNo ew').lean(),
+    VehicleStock.find({}).select('chassisNo model variant challanNo status soldTo challanDate').lean(),
+  ]);
+  const d = v => String(v || '').slice(0, 10), t = v => (v === undefined || v === null ? '' : String(v).trim());
+  res.json({
+    buys: buys.filter(x => supOf(x) === 'SURANA' && day(d(x.date))).map(x => [String(x._id), d(x.date), x.kind === 'acc' ? 'a' : 'p', t(x.code), t(x.name).slice(0, 60), Number(x.qty) || 0, Math.round((Number(x.total) || 0) * 100) / 100]),
+    cars: cars.filter(x => x.chassisNo).map(x => [String(x._id), t(x.customerName || x.name), day(d(x.invoiceDate || x.purchaseDate)), t(x.vehicleModel), t(x.chassisNo), Number(x.ew) || 0]),
+    stock: stock.map(x => [t(x.chassisNo), `${t(x.model)} ${t(x.variant)}`.trim(), t(x.challanNo), x.status === 'sold' ? 'sold' : 'in_stock', t(x.soldTo), day(d(x.challanDate))]),
+  });
 }));
 router.post('/file', wrap(async (_q, res, b) => {
   if (!KEEP[b.kind] || !Array.isArray(b.rows) || !b.rows.length) fail(400, 'file में पंक्तियाँ नहीं मिलीं।');
