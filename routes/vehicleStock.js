@@ -397,7 +397,7 @@ async function stockSummary() {
 
 // ════════════════════════════════════════════════════════════════════════════
 // POST /import — Challan sheet की पंक्तियाँ
-// body: { rows: [{ chassisNo, engineNo, model, variant, color, modelCode, keyNo, batteryNo, challanNo, challanDate, price }], fileName }
+// body: { rows: [{ chassisNo, engineNo, model, variant, color, modelCode, keyNo, batteryNo, challanNo, challanDate, price, margin }], fileName }
 // ════════════════════════════════════════════════════════════════════════════
 router.post('/import', async (req, res) => {
   try {
@@ -427,10 +427,11 @@ router.post('/import', async (req, res) => {
       put('challanDate', toIso(r.challanDate));
       const price = Number(String(r.price ?? '').replace(/[^\d.]/g, ''));
       if (price > 0) set.price = price;
+      const margin = Number(String(r.margin ?? '').replace(/[^\d.]/g, '')); if (margin > 0 && margin < 20000) set.margin = margin;      // 🆕 सुराना का दिया margin
       // COST NAME में Return / Refund / EXCG → गाड़ी कंपनी को वापस गई
       const remark = str(r.remark, 60);
       if (remark) set.notes = remark;
-      const isReturn = /return|refund|excg|exchange|वापस/i.test(remark);
+      const isReturn = /return|rtrn|retrn|refund|excg|exchange|repl?a?ce|वापस/i.test(remark);
       if (isReturn) { returned++; Object.assign(set, { status: 'returned', soldBy: '', soldTo: '', customerId: '' }); }
       ops.push({ updateOne: {
         filter: { chassisNo: ch },

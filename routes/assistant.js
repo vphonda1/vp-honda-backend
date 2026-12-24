@@ -1294,12 +1294,13 @@ REPORTS.birthday = async (req, p) => {
 const EXP_LABEL = { electricity: '⚡ बिजली बिल', maintenance: '🔧 मेंटेनेंस', water: '💧 पानी', internet: '📶 इंटरनेट / फ़ोन', repair: '🛠️ मरम्मत', cleaning: '🧹 सफ़ाई', security: '🛡️ चौकीदार / सुरक्षा', tea: '☕ चाय-पानी', stationery: '🖨️ स्टेशनरी / प्रिंट', tax: '🏛️ टैक्स / लाइसेंस', other: '📦 अन्य' };
 // 🆕 🤝 सुराना से हिसाब — /surana पेज का आख़िरी नतीजा
 REPORTS.surana = async () => {
+  const LK = await require('../utils/suranaLinks').load(), PF = LK?.pft;      // 🆕 💰 margin में क्या बचा
   const S = (await mongoose.models.SuranaBook?.findOne({ kind: 'state' }).select('sum').lean())?.sum, link = '/surana', owe = v => (v > 0 ? 'आपको देना है' : 'सुराना को देना है');
   if (!S) return { type: 'surana', title: '🤝 सुराना पोर्टल', say: 'अभी सुराना का Statement और Ledger नहीं डाला गया है। 🤝 सुराना पोर्टल पेज पर "file डालें" दबाएँ।', tiles: [], rows: [], total: 0, link };
   return {
     type: 'surana', title: '🤝 सुराना से हिसाब',
-    say: `${C.fmtD(C.parseD(S.z))} तक सुराना के Statement से ${rs(Math.abs(S.stmt))} ${owe(S.stmt)}, आपके Ledger से ${rs(Math.abs(S.ledger))}। ${S.n ? `${S.n} गड़बड़ी हैं।` : 'कोई गड़बड़ी नहीं।'}`,
-    tiles: [{ label: 'Statement से', value: rs(Math.abs(S.stmt)), link }, { label: 'Ledger से', value: rs(Math.abs(S.ledger)), link }, { label: 'पैसा नहीं चढ़ा', value: rs(S.notpaid), link: '/surana?tab=bad' }, { label: 'ज़्यादा लगाया', value: rs(S.over), link: '/surana?tab=bad' }],
+    say: `${C.fmtD(C.parseD(S.z))} तक सुराना के Statement से ${rs(Math.abs(S.stmt))} ${owe(S.stmt)}, आपके Ledger से ${rs(Math.abs(S.ledger))}। ${S.n ? `${S.n} गड़बड़ी हैं।` : 'कोई गड़बड़ी नहीं।'}${PF ? ` ${PF.n} गाड़ियों के margin में से EW और accessories घटाकर ${rs(Math.abs(PF.tot))} ${PF.tot < 0 ? 'का घाटा' : 'बचे'}।` : ''}`,
+    tiles: [{ label: 'Statement से', value: rs(Math.abs(S.stmt)), link }, { label: 'Ledger से', value: rs(Math.abs(S.ledger)), link }, { label: 'पैसा नहीं चढ़ा', value: rs(S.notpaid), link: '/surana?tab=bad' }, { label: 'ज़्यादा लगाया', value: rs(S.over), link: '/surana?tab=bad' }, ...(PF ? [{ label: PF.tot < 0 ? 'margin में घाटा' : 'margin में बचा', value: rs(Math.abs(PF.tot)), link: '/surana?tab=pft' }] : [])],
     note: S.open ? `Statement में Opening ग़लत लिखा है, इसलिए उनके काग़ज़ पर ${rs(Math.abs(S.written))} ${S.written > 0 ? 'आपको देना' : 'सुराना को देना'} दिखता है।` : '',
     rows: (S.top || []).map(x => row({ name: x.t, sub: x.why, right: rs(x.v), link: '/surana?tab=bad' })), total: S.n, link: '/surana?tab=bad',
   };
