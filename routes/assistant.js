@@ -1305,6 +1305,19 @@ REPORTS.surana = async () => {
   };
 };
 
+// 🆕 🛡️ EW — /ew पेज वाली ही किताब. स्टाफ़ को रक़म नहीं
+REPORTS.ew = async (req, p) => {
+  const EB = require('../utils/ewBook'), K = await EB.load(), own = req.tier === 'owner', link = '/ew', T = SL.istToday(), HI = ['जनवरी', 'फ़रवरी', 'मार्च', 'अप्रैल', 'मई', 'जून', 'जुलाई', 'अगस्त', 'सितंबर', 'अक्टूबर', 'नवंबर', 'दिसंबर'], d = x => C.fmtD(C.parseD(x)), q = String(p.q || '').toLowerCase().trim();
+  if (!K.has) return { type: 'ew', title: '🛡️ EW', say: 'EW की sheet अभी ऐप में नहीं आई। इंपोर्ट केंद्र में Excel चुनकर "EW (EW 25)" import करें।', tiles: [], rows: [], total: 0, link };
+  const line = x => row({ name: x.c?.n || x.xName || 'नाम ख़ाली', sub: [d(x.d), x.no, x.plan === 3 ? '3+3 साल' : '3+1 साल', x.st === 'sug' ? 'नाम पक्का करना है' : ''].filter(Boolean).join(' · '), right: own ? rs(x.amt) : '', link: x.c ? `/customer-profile/${x.c.id}` : link });
+  if (q) { const sk = C.skel(q), like = n => { const w = C.skel(n); return sk.length > 0 && sk.every(k => w.some(z => z === k || z.startsWith(k))); }, c = K.cust.filter(x => x.n.toLowerCase().includes(q) || like(x.n)), hit = K.real.filter(x => x.c && c.some(y => y.id === x.c.id)), w = K.wait.filter(x => c.some(y => y.id === x.id));
+    return { type: 'ew', title: '🛡️ EW', say: hit.length ? `${hit[0].c.n} की EW ${d(hit[0].d)} को आई${EB.until(hit[0].c, hit[0].plan) ? `, ${d(EB.until(hit[0].c, hit[0].plan))} तक` : ''}${hit[0].st === 'sug' ? '। policy नंबर अभी पक्का करना है' : ''}।` : w.length ? `${w[0].n} से EW का पैसा लिया है, policy अभी नहीं आई।` : c.length ? `${c[0].n} ने EW नहीं ली।` : 'इस नाम का ग्राहक नहीं मिला।', tiles: [], rows: [...hit.map(line), ...w.map(x => row({ name: x.n, sub: `बिकी ${d(x.d)} · policy आनी बाक़ी`, link: `/customer-profile/${x.id}` }))].slice(0, 30), total: hit.length + w.length, link }; }
+  const b = C.rangeBounds(p.range || 'month', 'sales'), l = K.real.filter(x => C.inRange(C.parseD(x.d), b)).sort((x, y) => (x.d < y.d ? 1 : -1)), lab = b.label || 'अब तक', last = K.months.filter(m => m.x || m.s).at(-1);
+  return { type: 'ew', title: `🛡️ EW: ${lab}`, say: `${lab} ${l.length} EW policy आईं${own && l.length ? `, सुराना को ${rs(l.reduce((t, x) => t + x.amt, 0))}` : ''}।${!l.length && last ? ` आख़िरी बार ${HI[+last.m.slice(5) - 1]} ${last.m.slice(0, 4)} में ${Math.max(last.x, last.s)} आई थीं।` : ''}${K.wait.length ? ` ${K.wait.length} ग्राहकों की policy आनी बाक़ी है।` : ''}`,
+    tiles: [{ label: 'policy आईं', value: l.length, link }, { label: 'आनी बाक़ी', value: K.wait.length, link: '/ew?tab=wait' }, { label: 'नाम भरना है', value: K.real.filter(x => x.st === 'sug' || x.st === 'none').length, link: '/ew?tab=fill' }, ...(own ? [{ label: 'दोहरी', value: K.twins.length, link: '/ew?tab=twin' }] : [])],
+    rows: l.slice(0, 60).map(line), total: l.length, link };
+};
+
 REPORTS.expense = async (req, p) => {
   const all = p.range === 'all', mk = monthOf(p);
   const link = '/salary-management?tab=exp', label = all ? 'अब तक' : SL.fmtMonth(mk);
@@ -1651,7 +1664,7 @@ router.post('/feedback', limit('feedback', 30, 60 * 1000), wrap(async (req, res)
 // ════════════════════════════════════════════════════════════════════════════
 const GUIDE_KEYS = ['new-sale', 'service-entry', 'parts-entry', 'acc-entry', 'vehicle-stock', 'customers', 'jobcard', 'payment-tracker', 'receipt', 'documents', 'reminders', 'enquiry', 'quotation',
   'price-list', 'attendance', 'incentive-penalty', 'salary', 'pnl', 'chat', 'parts', 'pickup', 'login-pin', 'offline',
-  'sop', 'import-center', 'invoices', 'attendance-dashboard', 'rto', 'salary-slip', 'salary-structure', 'rent', 'notifications', 'my-salary', 'leave', 'expenses', 'birthday', 'meeting', 'surana'];
+  'sop', 'import-center', 'invoices', 'attendance-dashboard', 'rto', 'salary-slip', 'salary-structure', 'rent', 'notifications', 'my-salary', 'leave', 'expenses', 'birthday', 'meeting', 'surana', 'ew'];
 
 async function callClaude(system, user) {
   const key = process.env.ANTHROPIC_API_KEY;

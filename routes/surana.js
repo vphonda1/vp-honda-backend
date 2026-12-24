@@ -19,8 +19,8 @@ const file = d => ({ id: String(d._id), kind: d.kind, name: d.name, a: d.a, z: d
 const bytes = z => (Buffer.isBuffer(z) ? z : z?._bsontype === 'Binary' ? Buffer.from(z.buffer.subarray(0, z.position)) : Buffer.from(z?.data || z || []));
 
 router.get('/', wrap(async (_q, res) => {
-  const [l, s] = await Promise.all([Book.find({ kind: { $in: ['stmt', 'led'] } }).select('-zip').sort({ at: -1 }).lean(), state()]);
-  res.json({ files: l.map(file), state: s ? { sum: s.sum || null, probs: s.probs || [], prev: s.prev || null, marks: s.marks || {}, led: s.led || '', stm: s.stm || '' } : { sum: null, probs: [], prev: null, marks: {}, led: '', stm: '' } });
+  const [l, s, ewM] = await Promise.all([Book.find({ kind: { $in: ['stmt', 'led'] } }).select('-zip').sort({ at: -1 }).lean(), state(), require('../models/EwPolicy').findOne({ v: '_meta' }).lean().catch(() => null)]);
+  res.json({ files: l.map(file), state: s ? { sum: s.sum || null, probs: s.probs || [], prev: s.prev || null, marks: s.marks || {}, led: s.led || '', stm: s.stm || '', ewStm: ewM?.meta?.stm || '' } : { sum: null, probs: [], prev: null, marks: {}, led: '', stm: '', ewStm: ewM?.meta?.stm || '' } });
 }));
 router.get('/file/:id', wrap(async (req, res) => {
   const d = mongoose.isValidObjectId(req.params.id) ? await Book.findById(req.params.id).select('kind zip').lean() : null; if (!d?.zip) fail(404, 'यह file अब सर्वर पर नहीं है।');
@@ -34,7 +34,9 @@ router.get('/extra', wrap(async (_q, res) => {
     VehicleStock.find({}).select('chassisNo model variant challanNo status soldTo challanDate').lean(),
   ]);
   const d = v => String(v || '').slice(0, 10), t = v => (v === undefined || v === null ? '' : String(v).trim());
+  const EB = require('../utils/ewBook'), ew = await EB.load().catch(() => null);
   res.json({
+    ew: ew?.has ? (tw => ew.real.map(p => [p.v.replace(/#.*/, ''), p.c?.id || '', tw.has(p) ? 'twin' : p.st === 'twin' ? 'name' : p.st, tw.get(p)?.v || '']))(new Map(ew.twins.map(([g, b]) => [b, g]))) : null,      // 🆕 EW पेज पर जिस ग्राहक की है वही यहाँ भी
     buys: buys.filter(x => supOf(x) === 'SURANA' && day(d(x.date))).map(x => [String(x._id), d(x.date), x.kind === 'acc' ? 'a' : 'p', t(x.code), t(x.name).slice(0, 60), Number(x.qty) || 0, Math.round((Number(x.total) || 0) * 100) / 100]),
     cars: cars.filter(x => x.chassisNo).map(x => [String(x._id), t(x.customerName || x.name), day(d(x.invoiceDate || x.purchaseDate)), t(x.vehicleModel), t(x.chassisNo), Number(x.ew) || 0]),
     stock: stock.map(x => [t(x.chassisNo), `${t(x.model)} ${t(x.variant)}`.trim(), t(x.challanNo), x.status === 'sold' ? 'sold' : 'in_stock', t(x.soldTo), day(d(x.challanDate))]),
