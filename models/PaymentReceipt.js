@@ -22,6 +22,7 @@ const PaymentReceiptSchema = new mongoose.Schema({
   financer:           { type: String, default: '' },
   loanAccountNo:      { type: String, default: '' },
   // 🆕 खाते में जुड़ी entry (रसीद हटे तो वह भी हटे), किसने काटी, दो बार दबने से बचाव
+  balance:            { type: Number },       // 🆕 यह पैसा मिलने के बाद कितना बाक़ी रहा (रसीद पर छपता है)
   entryId: String, sdKey: String, by: String, formId: { type: String, index: true },
 }, { timestamps: true });
 

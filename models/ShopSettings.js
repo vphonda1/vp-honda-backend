@@ -27,6 +27,7 @@ const shopSettingsSchema = new mongoose.Schema({
   salesTargetAmt: { type: Number, default: 0 },              // 🎯 और कितनी रक़म की बिक्री
   service:        { type: mongoose.Schema.Types.Mixed, default: undefined },   // 🔧 { firstDays, firstKm, gapDays, gapKm } — ख़ाली = utils/serviceBook.js वाले
   popup:          { type: mongoose.Schema.Types.Mixed, default: undefined },   // 👋 { roles: { sales: ['month', …] }, notice, noticeTill } — utils/popup.js
+  remind:         { type: mongoose.Schema.Types.Mixed, default: undefined },   // 🔔 { single: ['3'] } — एक-एक रिमाइंडर किसके फ़ोन पर; ख़ाली = प्रिया / रिसेप्शन (utils/reminderSender.js singleIds)
   birthday:       { type: mongoose.Schema.Types.Mixed, default: undefined },   // 🎂 { cust, nom, jan1, offer } — जन्मदिन के संदेश, ख़ाली = utils/birthday.js वाले
   birthdaySent:   { type: String, default: undefined },      // 🎂 सुबह की सूचना आख़िरी बार किस दिन गई
   msg:            { type: mongoose.Schema.Types.Mixed, default: undefined },      // 📨 सिर्फ़ key:'msg' वाले record में — ग्राहक संदेश: { on, autos, tpl, own, fest, festOwn, cap, entity, stop } — utils/msgEngine.js
