@@ -155,4 +155,22 @@ router.post('/merge', wrap(async (req, res) => {
   res.json({ ok: true, stock: out });
 }));
 
+// ── 🏍️ गाड़ी की तस्वीर से part code 🆕 (नियम: utils/partFit.js) ─────────────────────────────
+//   GET /fit?f=&t=      मॉडल, और चुनी गाड़ी के parts हिस्से-वार          POST /fit { f, z, partId, code, name, ok }   "इसमें यही लगता है" / "यह इसका नहीं"
+//   GET /photos?f=      अपनी फ़ोटो · POST /photo { f, title, url, w, h } · POST /photo/:id/pins { pins } · DELETE /photo/:id (मालिक)
+const F = require('../utils/partFit'), { Photo, Fit } = require('../models/PartDemand'), short = (v, n) => String(v ?? '').replace(/\s+/g, ' ').trim().slice(0, n), bad = m => { throw Object.assign(new Error(m), { http: 400 }); };
+const mayTeach = req => { if (!isOwner(req) && !['parts', 'service'].some(k => req.auth.keys?.has(k))) throw Object.assign(new Error('🔒 यह Parts या सर्विस वाले ही कर सकते हैं।'), { http: 403 }); return isOwner(req) ? 'मालिक' : req.auth.name || 'स्टाफ़'; };
+router.get('/fit', wrap(async (req, res) => res.json(await F.fit(short(req.query.f, 12), short(req.query.t, 6)))));
+router.post('/fit', wrap(async (req, res) => {
+  const b = req.body || {}, by = mayTeach(req), f = F.FAM[b.f] ? b.f : bad('पहले गाड़ी चुनें।'), partId = /^[0-9a-f]{24}$/i.test(b.partId || '') ? String(b.partId) : '', code = short(b.code, 40).toUpperCase(), name = short(b.name, 90); if (!partId && !code) bad('Part No भरें।'); const key = `${f}|${partId || partKey(code) || code}`;
+  if (b.ok === null) await Fit.deleteOne({ key }); else await Fit.updateOne({ key }, { $set: { f, z: F.ZONES[b.z] ? b.z : F.zoneOf(code, name), partId, code, name, ok: b.ok !== false, note: short(b.note, 80), by } }, { upsert: true }); clear(); res.json({ ok: true });
+}));
+const pinsOf = l => (Array.isArray(l) ? l : []).slice(0, 120).map(p => ({ x: Number(p.x), y: Number(p.y), partId: /^[0-9a-f]{24}$/i.test(p.partId || '') ? String(p.partId) : '', code: short(p.code, 40).toUpperCase(), name: short(p.name, 90) })).filter(p => p.x >= 0 && p.x <= 1 && p.y >= 0 && p.y <= 1 && (p.code || p.name));
+const photoOut = p => ({ id: String(p._id), f: p.f, title: p.title, url: p.url, w: p.w, h: p.h, pins: p.pins || [], by: p.by });
+router.get('/photos', wrap(async (req, res) => res.json((await Photo.find({ f: short(req.query.f, 12) }).sort({ createdAt: 1 }).limit(60).lean()).map(photoOut))));
+router.post('/photo', wrap(async (req, res) => { const b = req.body || {}, by = mayTeach(req); if (!F.FAM[b.f]) bad('पहले गाड़ी चुनें।'); if (!/^https:\/\/res\.cloudinary\.com\/[\w./%-]+$/.test(String(b.url || ''))) bad('फ़ोटो नहीं पहुँची, दोबारा चुनें।'); const p = await Photo.create({ f: b.f, title: short(b.title, 60), url: String(b.url).slice(0, 400), w: Number(b.w) || 0, h: Number(b.h) || 0, by, pins: [] }); res.status(201).json(photoOut(p.toObject ? p.toObject() : p)); }));
+router.post('/photo/:id/pins', wrap(async (req, res) => { mayTeach(req); const id = /^[0-9a-f]{24}$/i.test(req.params.id) ? req.params.id : bad('फ़ोटो नहीं मिली।'), p = await Photo.findById(id).lean(); if (!p) throw Object.assign(new Error('यह फ़ोटो नहीं मिली, शायद हट गई।'), { http: 404 }); const pins = pinsOf(req.body?.pins); if (!isOwner(req) && pins.length < (p.pins || []).length) throw Object.assign(new Error('🔒 निशान सिर्फ़ मालिक हटा सकते हैं।'), { http: 403 }); await Photo.updateOne({ _id: id }, { $set: { pins, ...(req.body?.title !== undefined ? { title: short(req.body.title, 60) } : {}) } }); res.json(photoOut({ ...p, pins, title: req.body?.title !== undefined ? short(req.body.title, 60) : p.title })); }));
+router.delete('/photo/:id', wrap(async (req, res) => { mustOwner(req); if (/^[0-9a-f]{24}$/i.test(req.params.id)) await Photo.deleteOne({ _id: req.params.id }); res.json({ ok: true }); }));
+
+router.board = owner => keep(`inv:${owner}`, () => board(owner));      // 🆕 routes/demand.js: मँगाने की सूची भी इसी हिसाब से
 module.exports = router;

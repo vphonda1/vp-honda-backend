@@ -60,7 +60,7 @@ router.post('/thread', limit('new', 15, 60 * MIN), wrap(async (req, res, b) => {
   const text = txt(b.text, 800), H = await X.home(req.cust), car = H.cars[Number(b.car) || 0] || null, name = H.name || txt(b.name, 40) || 'ग्राहक', now = new Date(), d = {}, today = RD.istToday();
   if (['service', 'ride'].includes(kind)) { if (!isDay(b.day) || b.day < today || b.day > new Date(Date.parse(today) + 60 * 864e5).toISOString().slice(0, 10)) fail(400, 'आने का दिन चुनें।'); d.day = b.day; d.slot = ['सुबह', 'दोपहर', 'शाम'].includes(b.slot) ? b.slot : 'सुबह'; d.pick = !!b.pick; }
   if (kind === 'feedback') { d.stars = Math.round(Number(b.stars)); if (!(d.stars >= 1 && d.stars <= 5)) fail(400, 'कितने तारे देंगे, चुनें।'); }
-  if (['issue', 'complaint', 'chat', 'paper'].includes(kind) && text.length < 2) fail(400, 'थोड़ा लिखकर बताएँ।'); if (b.topic) d.topic = txt(b.topic, 60); if (car) d.car = [car.model, car.regHid ? '' : car.reg].filter(Boolean).join(' · ');
+  if (['issue', 'complaint', 'chat', 'paper', 'part'].includes(kind) && text.length < 2) fail(400, 'थोड़ा लिखकर बताएँ।'); if (b.topic) d.topic = txt(b.topic, 60); if (car) d.car = [car.model, car.regHid ? '' : car.reg].filter(Boolean).join(' · ');
   const say = [d.topic, d.day && `${d.day.split('-').reverse().join('-')}, ${d.slot}${d.pick ? ', गाड़ी घर से ले जाएँ' : ''}`, d.stars && '⭐'.repeat(d.stars), text].filter(Boolean).join('\n') || X.KINDS[kind][1];
   // चैट एक ही रहती है; बाक़ी हर बात अलग. वही बात 20 सेकंड में दोबारा = एक ही
   const same = await Thread.findOne(kind === 'chat' ? { p, kind: 'chat' } : { p, kind, createdAt: { $gte: new Date(+now - 20000) } }).lean(); let id;
@@ -68,9 +68,13 @@ router.post('/thread', limit('new', 15, 60 * MIN), wrap(async (req, res, b) => {
   if (same) { await Thread.updateOne({ _id: same._id }, { $push: { msgs: { $each: [{ w: 'c', n: name, t: say, at: now }], $slice: -400 } }, $inc: { newS: 1 }, $set: { last: now, st: 'new', name } }); id = String(same._id); }
   else {
     const title = kind === 'chat' ? 'बातचीत' : [X.KINDS[kind][2], d.topic].filter(Boolean).join(': '); const t = await Thread.create({ p, name, kind, title, st: 'new', data: d, msgs: [{ w: 'c', n: name, t: say, at: now }], newS: 1, newC: 0, last: now }); id = String(t._id);
+    if (kind === 'part') {      // 🔩 दुकान की डिमांड सूची में. Part No दुकान वाले चुनेंगे
+      const { Demand } = require('../models/PartDemand'), mine = car ? (await X.carsOf(p))[Number(b.car) || 0] : null, cid = mine && mongoose.isValidObjectId(mine.id) ? mine.id : '', reg = cid ? (await mongoose.models.Customer.findById(cid).select('registrationNo').lean())?.registrationNo || '' : car?.reg || '';
+      await Demand.create({ group: `app-${id}`, who: 'cust', name: CT.nice(name), p, cid, model: car?.model || '', reg: /^[A-Z]{2}\d/i.test(reg) ? reg.toUpperCase().replace(/[^A-Z0-9]/g, '') : '', ch: car?.chassis || '', part: text.replace(/\s+/g, ' ').slice(0, 90), qty: 1, note: text.length > 90 ? text.slice(0, 200) : '', src: 'app', thread: id, by: 'ग्राहक ने ऐप से', st: 'new' });
+    }
     if (d.day) { const Ap = mongoose.models.Appointment; if (Ap) { const a = await Ap.create({ localId: `cust-${id}`, title: `📱 ${X.KINDS[kind][2]}`, customerName: name, customerPhone: p, type: kind === 'service' ? 'Service' : 'Test Drive', date: d.day, time: { 'सुबह': '10:30', 'दोपहर': '13:00', 'शाम': '16:30' }[d.slot], notes: [d.car, text, d.pick && 'गाड़ी घर से लानी है'].filter(Boolean).join(' · ').slice(0, 300), status: 'scheduled', source: 'cust-app' }).catch(() => null); if (a) await Thread.updateOne({ _id: id }, { $set: { 'data.appt': String(a._id) } }); } }
   }
-  RD.clear(); const [ic, , t2] = X.KINDS[kind]; X.pushShop(kind, `${ic} ${name}: ${t2}`, say.replace(/\n/g, ' · ').slice(0, 140), `/cust-app?id=${id}`); res.status(201).json({ id });
+  RD.clear(); const [ic, , t2] = X.KINDS[kind]; X.pushShop(kind, `${ic} ${name}: ${t2}`, say.replace(/\n/g, ' · ').slice(0, 140), kind === 'part' ? '/parts?tab=demand' : `/cust-app?id=${id}`); res.status(201).json({ id });
 }));
 router.post('/thread/:id', limit('say', 60, 60 * MIN), wrap(async (req, res, b) => {
   const t = await mineT(req), text = txt(b.text, 800); if (!text) fail(400, 'कुछ लिखें।'); const now = new Date();

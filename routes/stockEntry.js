@@ -17,6 +17,7 @@ const StockEntry = require('../models/StockEntry');
 const E          = require('../utils/stockEntry');
 const S          = require('../utils/saleSync');
 const { settle, sheetOf, supOf } = require('../utils/inventory');         // 🆕 import के बाद: list बने, एक जैसे जुड़ें, stock का हिसाब
+const { hiOf } = require('../utils/partFit');        // 🆕 "ELEMENTAI R/C" → Air filter
 const { serial, partKey, stockOf, loadParts, applyBill, revertBills } = require('../utils/partStock');
 
 const fail = (http, message, extra) => Object.assign(new Error(message), { http, extra });
@@ -49,7 +50,7 @@ router.get('/options', wrap(async (req, res) => {
   for (const p of parts) {
     const code = p.partNo || p.partNumber || '', name = p.description || p.partName || '';
     [partKey(code), partKey(name)].forEach(k => k && seen.add(k));
-    items.push({ id: String(p._id), code, name, hsn: p.hsnCode || '', mrp: Number(p.mrp) || 0, gst: Number(p.gstRate ?? 18), stock: stockOf(p), acc: p.category === 'Accessory', n: Math.max(times.get(partKey(code)) || 0, times.get(partKey(name)) || 0), last: pick(last.get(partKey(code)) || last.get(partKey(name))), ...by(code, name) });
+    items.push({ id: String(p._id), code, name, ...(hiOf(code, name) ? { hi: hiOf(code, name) } : {}), hsn: p.hsnCode || '', mrp: Number(p.mrp) || 0, gst: Number(p.gstRate ?? 18), stock: stockOf(p), acc: p.category === 'Accessory', n: Math.max(times.get(partKey(code)) || 0, times.get(partKey(name)) || 0), last: pick(last.get(partKey(code)) || last.get(partKey(name))), ...by(code, name) });
   }
   for (const b of buys) {                                         // पहले ख़रीदी थी, पर list में नहीं
     const k = partKey(b.code) || partKey(b.name); if (!k || seen.has(k)) continue; seen.add(k);
