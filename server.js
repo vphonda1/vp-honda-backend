@@ -46,6 +46,7 @@ const PushSubSchema = new mongoose.Schema({
   userName:  { type: String, default: '' },
   userAgent: { type: String },
   savedAt:   { type: Date, default: Date.now },
+  old:       { type: Boolean },            // 🆕 पुराने deployment link पर खुला ऐप (हमेशा उसी दिन का रूप दिखाता है)
 });
 const PushSub = mongoose.models.PushSubscription || mongoose.model('PushSubscription', PushSubSchema);
 
@@ -53,9 +54,11 @@ const PushSub = mongoose.models.PushSubscription || mongoose.model('PushSubscrip
 async function sendToUser(userId, title, body, url, extra = {}) {
   const q = userId ? { userId } : {};
   let subs = await PushSub.find(q).lean();
-  // उस user का कोई device registered नहीं? तो सबको भेज दो — reminder छूटने
-  // से बेहतर है कि सबको पता चले.
-  if (!subs.length && userId) subs = await PushSub.find().lean();
+  // उस user का कोई device registered नहीं? 🆕 सबको नहीं, सिर्फ़ मालिक और जिनके फ़ोन पर एक-एक रिमाइंडर जाते हैं (प्रिया)
+  if (!subs.length && userId) {
+    const St = mongoose.models.Staff, one = require('./utils/reminderSender').singleIds(St ? await St.find({ active: { $ne: false } }).select('staffId name position active').lean() : [], await ShopSettingsModel.findOne({ key: 'main' }).select('remind').lean());
+    subs = await PushSub.find({ userId: { $in: ['admin-1', ...one] } }).lean();
+  }
   const payload = JSON.stringify({
     title, body, url: url || '/reminders',
     icon:'/icons/icon-192x192.png', badge:'/icons/icon-96x96.png', ...extra,
@@ -131,7 +134,7 @@ app.post('/api/push/save-push-subscription', async (req, res) => {
         ...(sub.userId    ? { userId:    sub.userId }    : {}),
         ...(sub.userName  ? { userName:  sub.userName }  : {}),
         ...(sub.userAgent ? { userAgent: sub.userAgent } : {}),
-        savedAt: new Date(),
+        savedAt: new Date(), old: /^https:\/\/vp-honda-frontend-[a-z0-9-]+\.vercel\.app$/i.test(String(req.headers.origin || '')),
       },
       { upsert: true, new: true }
     );
