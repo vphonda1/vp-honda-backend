@@ -1668,9 +1668,9 @@ router.post('/feedback', limit('feedback', 30, 60 * 1000), wrap(async (req, res)
 // ════════════════════════════════════════════════════════════════════════════
 const GUIDE_KEYS = ['new-sale', 'service-entry', 'parts-entry', 'acc-entry', 'vehicle-stock', 'customers', 'jobcard', 'payment-tracker', 'receipt', 'documents', 'reminders', 'enquiry', 'quotation',
   'price-list', 'attendance', 'incentive-penalty', 'salary', 'pnl', 'chat', 'parts', 'pickup', 'login-pin', 'offline',
-  'sop', 'import-center', 'invoices', 'attendance-dashboard', 'rto', 'salary-slip', 'salary-structure', 'rent', 'notifications', 'my-salary', 'leave', 'expenses', 'birthday', 'meeting', 'surana', 'ew'];
+  'sop', 'import-center', 'invoices', 'attendance-dashboard', 'rto', 'salary-slip', 'salary-structure', 'rent', 'notifications', 'my-salary', 'leave', 'expenses', 'birthday', 'meeting', 'surana', 'ew', 'messages', 'followup'];
 
-async function callClaude(system, user) {
+async function callClaude(system, user, max = 200) {
   const key = process.env.ANTHROPIC_API_KEY;
   if (!key) return null;
   const ctrl = new AbortController();
@@ -1681,7 +1681,7 @@ async function callClaude(system, user) {
       headers: { 'content-type': 'application/json', 'x-api-key': key, 'anthropic-version': '2023-06-01' },
       body: JSON.stringify({
         model: process.env.ASSISTANT_MODEL || 'claude-haiku-5-5',
-        max_tokens: 200, temperature: 0, system,
+        max_tokens: max, temperature: max > 200 ? 0.8 : 0, system,
         messages: [{ role: 'user', content: user }],
       }),
     });
@@ -1721,6 +1721,7 @@ router.post('/ask', limit('ai', 40, 60 * 60 * 1000), wrap(async (req, res) => {
 }));
 
 module.exports = router;
+router.callClaude = callClaude;      // 🆕 📨 संदेश लिखवाना (routes/msg.js) — सिर्फ़ विषय जाता है, ग्राहक का data नहीं
 // 🆕 Dashboard (utils/homeData.js) इन्हीं से गिनता है — ताकि सहायक और Dashboard में कभी अलग आँकड़ा न आए
 RD.also.push(() => { C.cacheDrop('r:'); C.cacheDrop('live-rem'); });      // कुछ भी सेव हुआ → सहायक भी उसी पल ताज़ा
 Object.assign(module.exports, { REPORTS, pendingOf, billDay, pnlNums, attLine, isMe });

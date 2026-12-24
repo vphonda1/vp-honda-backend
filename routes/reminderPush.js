@@ -23,7 +23,7 @@ function run(opts) {                                // एक साथ दो �
   return busy;
 }
 const leaves = () => require('./leaves').nudge();       // 🆕 🌴 छुट्टी पर फ़ैसला बाक़ी → जिसके पास रुकी है उसे याद
-const more = () => { require('../utils/birthday').morning(); require('./meetings').nudge(); };      // 🆕 🎂 सुबह: आज किसका जन्मदिन · 🎥 मीटिंग से 15 मिनट पहले याद
+const more = () => { require('../utils/birthday').morning(); require('./meetings').nudge(); require('../utils/msgEngine').tick(); };      // 🆕 🎂 सुबह: आज किसका जन्मदिन · 🎥 मीटिंग से 15 मिनट पहले याद
 const wrap = fn => async (req, res) => { try { await fn(req, res); } catch (e) { console.error('[reminder-push]', e.message); res.status(503).json({ ok: false, error: 'सर्वर अभी तैयार नहीं — 1 मिनट बाद देखें' }); } };
 
 router.post('/run', wrap(async (req, res) => {

@@ -27,6 +27,7 @@ const ServiceCustomer = require('../models/ServiceCustomer');
 const PaymentTracker = require('../models/PaymentTracker');
 const K              = require('../utils/billKey');
 const S              = require('../utils/saleSync');
+const CT             = require('../utils/contacts');         // 🆕 📇 ईमेल और मोबाइल की जाँच
 const { serial, applyBill, revertBills } = require('../utils/partStock');
 const stockRoute     = require('./vehicleStock');
 
@@ -177,6 +178,8 @@ function cleanSale(b, old, owner) {
   if (b.pan !== undefined) o.pan = up(txt(b.pan, 20));
   if (b.phone !== undefined) { const p = [...new Set(S.phones(b.phone))].slice(0, 2); o.phone = p.join('/ '); }        // Excel में भी दो नंबर ऐसे ही लिखे हैं
   for (const f of ['price', 'insurance', 'rto', 'downPay', 'oldVehAmt', 'disburse', ...(owner ? S.OWNER_ONLY : [])]) if (b[f] !== undefined) o[f] = num(b[f]);
+  if (b.email !== undefined) { o.email = CT.mailOf(b.email); if (String(b.email).trim() && !o.email) throw fail(400, 'ईमेल पता सही लिखें, जैसे ram@gmail.com', { field: 'email' }); }      // 🆕 📨
+  if (b.nomineePhone !== undefined) { o.nomineePhone = CT.mobs(b.nomineePhone)[0] || ''; if (String(b.nomineePhone).trim() && !o.nomineePhone) throw fail(400, 'नॉमिनी का मोबाइल 10 अंकों का भरें।', { field: 'nomineePhone' }); }
   if (b.insDate !== undefined) o.insDate = S.isDay(b.insDate) ? b.insDate : '';
   if (b.dueAmount !== undefined) { o.dueAmount = Math.max(0, num(b.dueAmount)); o.dueDate = S.isDay(b.dueDate) ? b.dueDate : ''; }
   const x = { ...(old || {}), ...o }, today = S.istToday();
@@ -220,6 +223,7 @@ router.post('/sale', wrap(async (req, res, b) => {
       const made = await Customer.create(doc);
       c = await Customer.findById(made._id).lean();
     }
+    if (x.email) await CT.setMail(c.phone, x.email, by(req)).catch(() => {});      // 📇 नंबर-ईमेल की सूची में भी
     const done = await S.linkSale({ ...c, dueAmount: x.dueAmount, dueDate: x.dueDate });
     // 🎁 साथ में दी एक्सेसरीज → stock से − (सुधारने पर सिर्फ़ फ़र्क़; हटाने पर वापस)
     if (Array.isArray(b.acc) && (b.acc.length || (old?.acc || []).length)) {
@@ -282,7 +286,8 @@ router.get('/service/find', wrap(async (req, res) => {
   const state = M && (keys.length || ids.length) ? await M.find({ $or: [{ regNo: { $in: keys } }, { customerId: { $in: ids } }] }).lean() : [];
   const of = o => state.find(s => o.regNo && S.regKey(s.regNo) === o.regNo) || state.find(s => o.customerId && s.customerId === o.customerId) || state.find(s => S.tail(o.chassisNo) && s.regNo === `TEMP-${S.tail(o.chassisNo)}`);
   const { carOf } = require('../utils/reminderData'), cars = await Promise.all(list.map(o => carOf({ customerId: o.customerId, regNo: o.regNo, chassis: o.chassisNo, phone: o.customerId || o.regNo || o.chassisNo ? '' : o.phone })));
-  res.json(list.map((o, i) => svcRow(o, of(o), cars[i])));
+  const mails = new Map((await require('../models/ContactInfo').find({ p: { $in: list.map(o => o.phone).filter(Boolean) } }).select('p email').lean().catch(() => [])).map(x => [x.p, x.email]));      // 🆕 📨
+  res.json(list.map((o, i) => ({ ...svcRow(o, of(o), cars[i]), ...(mails.get(o.phone) ? { email: mails.get(o.phone) } : {}) })));
 }));
 
 const svcOut = (r, x) => ({ key: r.regNo, id: x.id, name: r.customerName || '', model: r.vehicle || '', regNo: S.realReg(r.regNo) ? r.regNo : '', n: x.n, date: x.date, km: x.km, type: x.type, total: x.total || 0, billNo: x.billNo || '', by: x.by || '', at: x.at });
@@ -309,6 +314,7 @@ router.post('/service', wrap(async (req, res, b) => {
   const name = txt(b.name, 80), phone = S.phone1(b.phone), model = txt(b.model, 60), reg = S.realReg(b.regNo) ? S.regKey(b.regNo) : '', chassis = up(txt(b.chassisNo, 30)).replace(/[^A-Z0-9]/g, '');
   if (S.nameKey(name).length < 2) throw fail(400, 'ग्राहक का नाम भरें।', { field: 'name' });
   if (!phone) throw fail(400, 'मोबाइल नंबर 10 अंकों का भरें।', { field: 'phone' });
+  if (txt(b.email, 100)) { if (!CT.mailOf(b.email)) throw fail(400, 'ईमेल पता सही लिखें, या ख़ाली छोड़ें।', { field: 'email' }); await CT.setMail(phone, b.email, by(req)).catch(() => {}); }      // 🆕 📨
   if (!model) throw fail(400, 'गाड़ी का मॉडल भरें।', { field: 'model' });
   if (txt(b.regNo, 20) && !reg) throw fail(400, 'गाड़ी नंबर ऐसे लिखें: MP04AB1234', { field: 'regNo' });
   if (!reg && !S.tail(chassis)) throw fail(400, 'गाड़ी नंबर भरें (नंबर न आया हो तो चेसिस के आख़िरी 6 अंक)।', { field: 'regNo' });
