@@ -315,7 +315,7 @@ async function buildCard(kind, id, intents, tier) {
       ['चेसिस', last(c.chassisNo) || '—'],
       ['इंजन', last(c.engineNo) || '—'],
       ['ख़रीद', fmtD(parseD(c.invoiceDate || sd?.purchaseDate))],
-      ['तरीका', (c.financerName || c.financeCompany) ? `फ़ाइनेंस (${c.financerName || c.financeCompany})` : (cust ? 'कैश' : '—')],
+      ['तरीका', C.isFin(c || {}) ? `फ़ाइनेंस (${c.financerName || c.financeCompany})` : (cust ? 'कैश' : '—')],
     ];
     // 🧾 गाड़ी का Tax Invoice (पार्ट्स वाले bill नहीं)
     const fr = String(c.chassisNo || '').trim();
@@ -623,7 +623,7 @@ REPORTS.sales = async (req, p) => {
     if (!modelMatch(c.vehicleModel, p.model) || !colorMatch(c.vehicleColor || c.color, p.color)) continue;
     const m = (c.vehicleModel || 'अन्य').trim();
     byModel[m] = (byModel[m] || 0) + 1;
-    const isFin = !!(c.financerName || c.financeCompany);
+    const isFin = C.isFin(c);
     isFin ? fin++ : cash++;
     rows.push(row({ name: custName(c), sub: `${m}${c.vehicleColor || c.color ? ' · ' + (c.vehicleColor || c.color) : ''} · ${fmtD(d)} · ${isFin ? 'फ़ाइनेंस' : 'कैश'}`,
       phone: phone10(c.phone), phoneMasked: maskPhone(c.phone), pick: pickOf('cust', c), _d: d }));
@@ -631,9 +631,12 @@ REPORTS.sales = async (req, p) => {
   rows.sort((a, z) => z._d - a._d); rows.forEach(r => delete r._d);
   const n = rows.length;
   const models = Object.entries(byModel).sort((a, z) => z[1] - a[1]).slice(0, 6);
+  // 🆕 "Activa -DLX" और "ACTIVA DLX-OBD2B" एक ही गाड़ी है: सबसे ज़्यादा कौन सी, नाम मिलाकर
+  const { fam } = require('../utils/onePage'), fams = {}; for (const [m, k] of Object.entries(byModel)) { const f = fam(m)[0]; fams[f] = (fams[f] || 0) + k; }
+  const best = Object.entries(fams).sort((a, z) => z[1] - a[1])[0], topFam = best && n > 4 && !p.model ? ` सबसे ज़्यादा ${best[0]} (${best[1]})।` : '';
   return {
     type: 'sales', title: `🏍️ ${b.label} गाड़ी बिक्री${p.model ? ` — ${p.model}` : ''}`,
-    say: `${b.label} ${n} गाड़ियाँ बिकीं${n ? ` — ${cash} कैश, ${fin} फ़ाइनेंस` : ''}।`,
+    say: `${b.label} ${n} गाड़ियाँ बिकीं${n ? ` — ${cash} कैश, ${fin} फ़ाइनेंस` : ''}।${topFam}`,
     tiles: [{ label: 'कुल', value: n, link: '/veh-dashboard' }, { label: 'कैश', value: cash }, { label: 'फ़ाइनेंस', value: fin },
       ...models.map(([m, k]) => ({ label: m, value: k }))],
     ...listOut(rows), link: '/customers',

@@ -9,6 +9,7 @@
 //   POST   /mark        { key, st:'told'|'ok'|'', note }
 //   DELETE /file/:id
 //   POST   /links       🆕 { h, z, head, list, cars, buys }   मिलान की छोटी सूची, बाक़ी पेजों के लिए (utils/suranaLinks.js)
+//   POST   /cfg         🆕 { bike, activa, small, acc }   margin का नियम (utils/suranaMargin.js)
 //   GET    /open?dept=parts,acc   🆕 उस पेज की, जो नहीं मिलीं
 //   GET    /extra       🆕 पोर्टल के लिए: सुराना से ख़रीदे parts / accessories, बिकी गाड़ियाँ, स्टॉक (छोटी सूची, हिसाब फ़ोन पर)
 // ════════════════════════════════════════════════════════════════════════════
@@ -22,7 +23,7 @@ const bytes = z => (Buffer.isBuffer(z) ? z : z?._bsontype === 'Binary' ? Buffer.
 
 router.get('/', wrap(async (_q, res) => {
   const [l, s, ewM, lk] = await Promise.all([Book.find({ kind: { $in: ['stmt', 'led'] } }).select('-zip').sort({ at: -1 }).lean(), state(), require('../models/EwPolicy').findOne({ v: '_meta' }).lean().catch(() => null), Book.findOne({ kind: 'links' }).select('hash').lean()]);
-  res.json({ files: l.map(file), state: s ? { sum: s.sum || null, probs: s.probs || [], prev: s.prev || null, marks: s.marks || {}, led: s.led || '', stm: s.stm || '', links: lk?.hash || '', ewStm: ewM?.meta?.stm || '' } : { sum: null, probs: [], prev: null, marks: {}, led: '', stm: '', links: lk?.hash || '', ewStm: ewM?.meta?.stm || '' } });
+  res.json({ files: l.map(file), state: s ? { sum: s.sum || null, probs: s.probs || [], prev: s.prev || null, marks: s.marks || {}, led: s.led || '', stm: s.stm || '', links: lk?.hash || '', cfg: s.cfg || null, ewStm: ewM?.meta?.stm || '' } : { sum: null, probs: [], prev: null, marks: {}, led: '', stm: '', links: lk?.hash || '', ewStm: ewM?.meta?.stm || '' } });
 }));
 router.get('/file/:id', wrap(async (req, res) => {
   const d = mongoose.isValidObjectId(req.params.id) ? await Book.findById(req.params.id).select('kind zip').lean() : null; if (!d?.zip) fail(404, 'यह file अब सर्वर पर नहीं है।');
@@ -33,15 +34,15 @@ router.get('/extra', wrap(async (_q, res) => {
   const [buys, cars, stock] = await Promise.all([
     StockEntry.find({ dir: 'in', undone: { $ne: true } }).select('date kind code name qty total supplier source').lean(),
     Customer.find({}).select('customerName name invoiceDate purchaseDate vehicleModel chassisNo ew').lean(),
-    VehicleStock.find({}).select('chassisNo model variant challanNo status soldTo challanDate').lean(),
+    VehicleStock.find({}).select('chassisNo model variant challanNo status soldTo challanDate price margin').lean(),
   ]);
   const d = v => String(v || '').slice(0, 10), t = v => (v === undefined || v === null ? '' : String(v).trim());
   const EB = require('../utils/ewBook'), ew = await EB.load().catch(() => null);
   res.json({
-    ew: ew?.has ? (tw => ew.real.map(p => [p.v.replace(/#.*/, ''), p.c?.id || '', tw.has(p) ? 'twin' : p.st === 'twin' ? 'name' : p.st, tw.get(p)?.v || '']))(new Map(ew.twins.map(([g, b]) => [b, g]))) : null,      // 🆕 EW पेज पर जिस ग्राहक की है वही यहाँ भी
+    ew: ew?.has ? (tw => ew.real.map(p => [p.v.replace(/#.*/, ''), p.c?.id || '', tw.has(p) ? 'twin' : p.st === 'twin' ? 'name' : p.st, tw.get(p)?.v || '', p.amt, p.no, p.d]))(new Map(ew.twins.map(([g, b]) => [b, g]))) : null,      // 🆕 EW पेज पर जिस ग्राहक की है वही यहाँ भी
     buys: buys.filter(x => supOf(x) === 'SURANA' && day(d(x.date))).map(x => [String(x._id), d(x.date), x.kind === 'acc' ? 'a' : 'p', t(x.code), t(x.name).slice(0, 60), Number(x.qty) || 0, Math.round((Number(x.total) || 0) * 100) / 100]),
     cars: cars.filter(x => x.chassisNo).map(x => [String(x._id), t(x.customerName || x.name), day(d(x.invoiceDate || x.purchaseDate)), t(x.vehicleModel), t(x.chassisNo), Number(x.ew) || 0]),
-    stock: stock.map(x => [t(x.chassisNo), `${t(x.model)} ${t(x.variant)}`.trim(), t(x.challanNo), x.status === 'sold' ? 'sold' : 'in_stock', t(x.soldTo), day(d(x.challanDate))]),
+    stock: stock.map(x => [t(x.chassisNo), `${t(x.model)} ${t(x.variant)}`.trim(), t(x.challanNo), x.status === 'sold' ? 'sold' : x.status === 'returned' ? 'back' : 'in_stock', t(x.soldTo), day(d(x.challanDate)), Number(x.price) || 0, Number(x.margin) || 0]),
   });
 }));
 router.post('/file', wrap(async (_q, res, b) => {
@@ -63,8 +64,13 @@ router.post('/sum', wrap(async (_q, res, b) => {
 router.post('/links', wrap(async (_q, res, b) => {
   if (!b.h || !Array.isArray(b.list)) fail(400, 'सूची नहीं मिली।'); const n = v => (Number.isFinite(Number(v)) ? Math.round(Number(v) * 100) / 100 : 0), t = str;
   const list = b.list.slice(0, 300).map(r => ({ k: t(r.k, 20), lv: r.lv === 'ask' ? 'ask' : 'sure', dept: t(r.dept, 8), of: t(r.of, 8), who: r.who === 'sur' ? 'sur' : 'me', d: day(r.d), what: t(r.what, 12), nos: (Array.isArray(r.nos) ? r.nos : []).slice(0, 80).map(x => t(x, 30)), vno: t(r.vno, 80), at: t(r.at, 160), t: t(r.t, 160), l: t(r.l, 80), s: t(r.s, 80), v: n(r.v), why: t(r.why, 400), todo: t(r.todo, 400), cust: t(r.cust, 30) }));
-  const links = { z: day(b.z), head: { a: day(b.head?.a), z: day(b.head?.z), stmt: n(b.head?.stmt), ledger: n(b.head?.ledger), diff: n(b.head?.diff) }, list, cars: (Array.isArray(b.cars) ? b.cars : []).slice(0, 5000).map(c => [t(c[0], 30), t(c[1], 20), day(c[2]), n(c[3]), t(c[4], 80)]), buys: (Array.isArray(b.buys) ? b.buys : []).slice(0, 8000).map(x => [t(x[0], 30), t(x[1], 100), day(x[2]), t(x[3], 6)]) };
+  const links = { z: day(b.z), head: { a: day(b.head?.a), z: day(b.head?.z), stmt: n(b.head?.stmt), ledger: n(b.head?.ledger), diff: n(b.head?.diff) }, pft: b.pft ? { n: n(b.pft.n), sold: n(b.pft.sold), mg: n(b.pft.mg), diff: n(b.pft.diff), ew: n(b.pft.ew), acc: n(b.pft.acc), pft: n(b.pft.pft), disc: n(b.pft.disc), tot: n(b.pft.tot), loss: n(b.pft.loss), mon: (Array.isArray(b.pft.mon) ? b.pft.mon : []).slice(-36).map(x => [t(x[0], 7), n(x[1]), n(x[2])]) } : null, mod: (Array.isArray(b.mod) ? b.mod : []).slice(0, 2000).map(x => [t(x[0], 7), t(x[1], 40), n(x[2])]), list, cars: (Array.isArray(b.cars) ? b.cars : []).slice(0, 5000).map(c => [t(c[0], 30), t(c[1], 20), day(c[2]), n(c[3]), t(c[4], 80), n(c[5]), n(c[6]), n(c[7]), n(c[8])]), buys: (Array.isArray(b.buys) ? b.buys : []).slice(0, 8000).map(x => [t(x[0], 30), t(x[1], 100), day(x[2]), t(x[3], 6)]) };
   await Book.updateOne({ kind: 'links' }, { $set: { kind: 'links', hash: t(b.h, 40), at: new Date(), links } }, { upsert: true }); res.json({ ok: true, n: list.length });
+}));
+/** 🆕 💰 हर तरह की गाड़ी पर margin और accessories की तय रक़म */
+router.post('/cfg', wrap(async (_q, res, b) => {
+  const cfg = {}; for (const k of ['bike', 'activa', 'small', 'acc']) { const v = Number(b[k]); if (!Number.isFinite(v) || v < 0 || v > 20000) fail(400, 'रक़म 0 से 20,000 के बीच लिखें।'); cfg[k] = Math.round(v); }
+  await Book.updateOne({ kind: 'state' }, { $set: { kind: 'state', cfg } }, { upsert: true }); res.json({ cfg });
 }));
 router.get('/open', wrap(async (req, res) => {
   const L = await require('../utils/suranaLinks').load(), q = String(req.query.dept || '').split(',').filter(Boolean); if (!L) return res.json({ has: false, list: [] });

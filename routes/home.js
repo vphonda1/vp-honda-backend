@@ -4,6 +4,7 @@
 //   GET /            ?range=today|yesterday|week|month|lastmonth|year|all|2026-11|2025|2026-12-05   पूरा हाल (भूमिका के हिसाब से)
 //   GET /list        ?type=sales&range=month&status=   उसी जगह खुलने वाली पूरी सूची (सहायक वाली ही रिपोर्ट)
 //   GET /sheet       ?what=sales|service|parts|money|pays|staff|profit&range=   Excel के लिए पंक्तियाँ
+//   GET /onepage     ?range=all|fy2025|2026|2026-11   📄 पूरे ऐप का सार, एक पन्ने की PDF के लिए — मालिक
 //   PUT /goal        { sales, amount }   इस महीने का लक्ष्य — सिर्फ़ मालिक
 //   🩺 GET /health      ऐप में क्या ख़राबी है, क्यों, कैसे ठीक होगी (utils/health.js) — मालिक
 //   🔧 POST /fix        { what: 'dates'|'stock'|'errors' }   एक बटन से ठीक — मालिक
@@ -61,6 +62,8 @@ router.put('/goal', wrap(async (req, res) => {
 
 // ── 🩺 दिक़्क़तें और उनका इलाज ─────────────────────────────────────────────────────
 const owner = (req, res, next) => (authOf(req).role === 'admin' ? next() : res.status(403).json({ error: '🔒 यह सिर्फ़ मालिक देख सकते हैं।' }));
+// 📄 🆕 पूरे ऐप का सार, एक पन्ने पर (utils/onePage.js)
+router.get('/onepage', owner, wrap(async (req, res) => res.json(await require('../utils/onePage').onePage(req.query.range))));
 let sick = null;                                                              // 60 सेकंड याद (सारे bill पढ़ने पड़ते हैं)
 router.get('/health', owner, wrap(async (req, res) => {
   if (req.query.fresh) { sick = null; H.clear(); }
