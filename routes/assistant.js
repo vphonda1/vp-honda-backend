@@ -156,9 +156,9 @@ router.get('/access', (req, res) => {
 // ════════════════════════════════════════════════════════════════════════════
 // एक ग्राहक — उम्मीदवार ढूँढना
 // ════════════════════════════════════════════════════════════════════════════
-const CUST_FIELDS = 'customerName name fatherName phone mobileNo vehicleModel variant vehicleColor color chassisNo engineNo registrationNo invoiceDate financeCompany financerName pendingAmount aadhar pan';
+const CUST_FIELDS = 'customerName name fatherName phone mobileNo vehicleModel variant vehicleColor color chassisNo engineNo registrationNo invoiceDate financeCompany financerName pendingAmount aadhar pan address district pinCode nomineeName nomineePhone dob sNo';
 const SD_FIELDS = 'regNo customerName phone vehicle purchaseDate firstServiceDate secondServiceDate thirdServiceDate fourthServiceDate fifthServiceDate sixthServiceDate seventhServiceDate pendingAmount paymentDueDate paymentReceivedDate insuranceDate insuranceStartDate insuranceRenewed rtoDoneDate reminderState';
-const PT_FIELDS = 'customerName customerPhone vehicleModel regNo chassisNo type status emiAmount totalEmis pendingAmount startDate entries.amount entries.date financer';
+const PT_FIELDS = 'customerName customerPhone vehicleModel regNo chassisNo type status emiAmount totalEmis pendingAmount startDate dueDate customerId notes entries.amount entries.date entries.mode financer';
 
 /** bill का दिन (IST, ms) — जिस दिन सर्विस हुई / invoice कटा; चढ़ाने का दिन नहीं (utils/billDates.js) */
 const billDay = (i) => parseD(i.svcDate) ?? parseD(i.invoiceDate) ?? C.istDay(new Date(i.createdAt || Date.now()).getTime());
@@ -169,107 +169,22 @@ const regKey = (r) => String(r || '').toUpperCase().replace(/[\s-]/g, '');
 /** गाड़ी नंबर से regex — "MP04AB1234" ↔ "MP 04 AB 1234" दोनों मिलें */
 const regRegex = (reg) => new RegExp('^' + regKey(reg).split('').map(escRe).join('[\\s-]*') + '$', 'i');
 
-async function findCandidates({ q, digits, regNo, intents }) {
-  const SD = ServiceData();
-  const wantDue = intents.some(i => i === 'due' || i === 'payment');
-  const out = [];
-
-  if (regNo) {
-    const rx = regRegex(regNo);
-    const [cs, ss] = await Promise.all([
-      Customer.find({ registrationNo: rx }).select(CUST_FIELDS).limit(20).lean(),
-      SD ? SD.find({ regNo: rx }).select(SD_FIELDS).limit(20).lean() : [],
-    ]);
-    cs.forEach(c => out.push({ kind: 'cust', doc: c, score: 1 }));
-    ss.forEach(s => out.push({ kind: 'sd', doc: s, score: 1 }));
-  } else if (digits && digits.length >= 4) {
-    const d = digits.slice(-10);
-    const tail = new RegExp(escRe(d) + '$');
-    const exact = d.length === 10;
-    const custQ = exact
-      ? { $or: [{ phone: { $in: [d, '+91' + d, '91' + d] } }, { mobileNo: d }, { phone: tail }] }
-      : { $or: [{ phone: tail }, { mobileNo: tail }, { registrationNo: tail }, { chassisNo: tail }, { engineNo: tail }] };
-    const [cs, ss, ps] = await Promise.all([
-      Customer.find(custQ).select(CUST_FIELDS).limit(40).lean(),
-      SD ? SD.find({ $or: [{ phone: tail }, { regNo: tail }] }).select(SD_FIELDS).limit(40).lean() : [],
-      wantDue ? PaymentTracker.find({ $or: [{ customerPhone: tail }, { regNo: tail }, { chassisNo: tail }] }).select(PT_FIELDS).limit(20).lean() : [],
-    ]);
-    cs.forEach(c => out.push({ kind: 'cust', doc: c, score: 1 }));
-    ss.forEach(s => out.push({ kind: 'sd', doc: s, score: 1 }));
-    ps.forEach(p => out.push({ kind: 'pt', doc: p, score: 1 }));
-  }
-
-  if (q && q.trim()) {
-    const rx = C.firstLetterRegex(q);
-    if (rx) {
-      const [cs, ss, ps] = await Promise.all([
-        Customer.find({ $or: [{ customerName: rx }, { name: rx }] }).select(CUST_FIELDS).limit(400).lean(),
-        SD ? SD.find({ customerName: rx }).select(SD_FIELDS).limit(400).lean() : [],
-        wantDue ? PaymentTracker.find({ customerName: rx }).select(PT_FIELDS).limit(200).lean() : [],
-      ]);
-      const add = (kind, doc, nm) => {
-        const sc = C.nameScore(q, nm);
-        if (sc > 0) out.push({ kind, doc, score: sc });
-      };
-      cs.forEach(c => add('cust', c, custName(c)));
-      ss.forEach(s => add('sd', s, s.customerName));
-      ps.forEach(p => add('pt', p, p.customerName));
-    }
-    // अंक भी दिए थे तो नाम से छाँटो
-  }
-
-  // एक ही गाड़ी/ग्राहक के कई record → एक (Customer > ServiceData > Tracker)
-  const rank = { cust: 0, sd: 1, pt: 2 };
-  out.sort((a, b) => (b.score - a.score) || (rank[a.kind] - rank[b.kind]));
-  const seen = new Map();
-  for (const c of out) {
-    const d = c.doc;
-    const reg = regKey(d.registrationNo || d.regNo);
-    const ph = phone10(custPhone(d) || d.customerPhone);
-    const veh = String(d.vehicleModel || d.vehicle || '').toLowerCase().replace(/\s+/g, '');
-    const key = reg && reg.length >= 6 ? `R:${reg}` : `P:${ph}|${veh}|${C.skel(custName(d)).join('')}`;
-    if (!seen.has(key)) seen.set(key, c);
-  }
-  let list = [...seen.values()];
-  // उसी मोबाइल का बिक्री-ग्राहक मिल चुका हो तो उसका सर्विस/भुगतान record अलग न दिखाओ
-  // (कार्ड में वे अपने-आप जुड़ते हैं). एक ही मोबाइल की दो गाड़ियाँ — दोनों रहें.
-  const custPhones = new Set(list.filter(c => c.kind === 'cust').map(c => phone10(custPhone(c.doc))).filter(Boolean));
-  const sdPhones = new Set(list.filter(c => c.kind === 'sd').map(c => phone10(c.doc.phone)).filter(Boolean));
-  list = list.filter(c => {
-    if (c.kind === 'sd') return !custPhones.has(phone10(c.doc.phone));
-    if (c.kind === 'pt') { const ph = phone10(c.doc.customerPhone); return !custPhones.has(ph) && !sdPhones.has(ph); }
-    return true;
-  });
-  // अंक + नाम दोनों दिए हों तो दोनों मिलें
-  if (q && digits) list = list.filter(c => C.nameScore(q, custName(c.doc)) > 0);
-  // सबसे अच्छे score से बहुत नीचे वाले हटाओ
-  const top = list[0]?.score || 0;
-  list = list.filter(c => c.score >= top * 0.75);
-  return list.slice(0, 15);
-}
-
-function optionOf(c) {
-  const d = c.doc;
-  const veh = [d.vehicleModel || d.vehicle, d.vehicleColor || d.color].filter(Boolean).join(' · ');
-  const reg = d.registrationNo || d.regNo || '';
-  return {
-    pick: `${c.kind}:${d._id}`,
-    name: custName(d) || '—',
-    sub: [d.fatherName ? `पिता: ${d.fatherName}` : '', veh, reg].filter(Boolean).join(' · '),
-    phoneMasked: maskPhone(custPhone(d) || d.customerPhone),
-  };
-}
+// 🆕 🔎 ढूँढना अब utils/finder.js में: नाम + पिता + गाँव, अलग spelling, और फ़ालतू शब्द खोज नहीं बिगाड़ते
+const F = require('../utils/finder'), MORE = require('../utils/askMore');
 
 // ════════════════════════════════════════════════════════════════════════════
 // एक ग्राहक का कार्ड — सिर्फ़ पूछा हुआ हिस्सा
 // ════════════════════════════════════════════════════════════════════════════
-async function buildCard(kind, id, intents, tier) {
-  if (!mongoose.isValidObjectId(id)) return null;
+async function buildCard(kind, id, intents, tier, req = null) {
+  if (['staff', 'quote', 'visit', 'old'].includes(kind)) return MORE.smallCard(kind, id, req || { tier });      // 🆕
+  if (kind !== 'car' && !mongoose.isValidObjectId(id)) return null;
   const SD = ServiceData();
   let cust = null, sd = null, pt = null;
   if (kind === 'cust') cust = await Customer.findById(id).select(CUST_FIELDS).lean();
   else if (kind === 'sd' && SD) sd = await SD.findById(id).select(SD_FIELDS).lean();
   else if (kind === 'pt') pt = await PaymentTracker.findById(id).select(PT_FIELDS).lean();
+  else if (kind === 'car') sd = (await RD.full().then(x => Object.values(x.map).find(r => String(r.regNo) === String(id))).catch(() => null)) || (SD ? await SD.findOne({ regNo: id }).select(SD_FIELDS).lean() : null);      // 🆕 जिसकी सिर्फ़ सर्विस दर्ज है
+  else if (kind === 'sc' && mongoose.models.ServiceCustomer) cust = await mongoose.models.ServiceCustomer.findById(id).lean();
   const base = cust || sd || pt;
   if (!base) return null;
 
@@ -299,11 +214,12 @@ async function buildCard(kind, id, intents, tier) {
   let want = intents.filter(i => parts.includes(i));
   const asked = intents.length > 0;
   if (asked && !want.length) return { locked: true, name };
-  if (!asked) want = ['vehicle', 'due', 'service', 'insurance'].filter(i => parts.includes(i));  // छोटा सार
+  if (!asked) want = ['vehicle', 'due', 'service', 'insurance', 'rto'].filter(i => parts.includes(i));  // छोटा सार
 
   const sections = [];
   const buttons = [];
-  if (cust) buttons.push({ label: '👤 ग्राहक का पन्ना', link: `/customer-profile/${cust._id}` });
+  const page = cust ? `/customer-profile/${cust._id}` : kind === 'car' ? `/customer-profile/car-${encodeURIComponent(String(id))}` : '';
+  if (page) buttons.push({ label: '👤 ग्राहक का पन्ना', link: page });
 
   // 🏍️ गाड़ी
   if (want.includes('vehicle')) {
@@ -324,6 +240,11 @@ async function buildCard(kind, id, intents, tier) {
     sections.push({ key: 'vehicle', icon: '🏍️', title: 'गाड़ी', lines });
   }
 
+  // 🆕 🏠 पता, पिता, नॉमिनी (आधार / PAN कभी नहीं)
+  if (want.includes('info')) {
+    const c = cust || {}; sections.push({ key: 'info', icon: '🏠', title: 'पता और परिवार', lines: [['पिता', c.fatherName], ['पता', [c.address, c.district, c.pinCode].filter(x => String(x || '').trim()).join(', ')], ['नॉमिनी', [c.nomineeName, maskPhone(c.nomineePhone)].filter(Boolean).join(' · ')], ['जन्मतिथि', c.dob && parseD(c.dob) !== null ? fmtD(parseD(c.dob)) : ''], ['बिक्री नंबर', c.sNo]].map(([k, v]) => [k, String(v || '').trim() || 'दर्ज नहीं']) });
+  }
+
   // 📞 मोबाइल
   if (want.includes('phone')) {
     sections.push({ key: 'phone', icon: '📞', title: 'मोबाइल', lines: [['मोबाइल', maskPhone(phone) || '—']] });
@@ -333,30 +254,35 @@ async function buildCard(kind, id, intents, tier) {
   if (want.includes('due') || want.includes('payment')) {
     let trackers = pt ? [pt] : [];
     if (!pt && (ph10 || name)) {
-      const or = [];
+      const or = cust ? [{ customerId: String(cust._id) }] : [];
       if (ph10) or.push({ customerPhone: new RegExp(ph10 + '$') });
       if (regKey(reg).length >= 6) or.push({ regNo: regRegex(reg) });
       if (or.length) trackers = await PaymentTracker.find({ $or: or }).select(PT_FIELDS).limit(5).lean();
     }
-    const lines = [];
+    const lines = [], pay = [], MODE = { cash: 'नक़द', upi: 'UPI', neft: 'बैंक', cheque: 'चेक' };
     let total = 0;
     trackers.forEach(t => {
       const d = C.trackerDue(t);
       total += d.remaining;
+      if (t.customerName && !F.like(t.customerName.split(/\s+/)[0], name)) lines.push(['खाते में नाम', t.customerName]);      // घर के किसी और के नाम से लिखा हो
       lines.push([t.type === 'emi' ? `EMI (${t.financer || 'हिसाब'})` : 'बाक़ी', `${rs(d.remaining)} बाक़ी · ${rs(d.paid)} मिला`]);
       if (t.type === 'emi' && d.nextDue !== null && d.remaining > 0) lines.push(['अगली किस्त', `${rs(t.emiAmount)} · ${fmtD(d.nextDue)} (${dueText(d.nextDr)})`]);
-      if (d.lastPay) lines.push(['आख़िरी भुगतान', fmtD(C.istDay(d.lastPay))]);
+      if (t.type !== 'emi' && d.remaining > 0) { const due = parseD(t.dueDate); if (due !== null) lines.push(['कब देना है', `${fmtD(due)} (${dueText(daysFrom(due))})`]); if (t.notes) lines.push(['किसका', String(t.notes).slice(0, 60)]); }
+      // 🆕 किस-किस दिन कितना दिया
+      [...(t.entries || [])].sort((a, z) => +new Date(z.date) - +new Date(a.date)).slice(0, 3).forEach((e, k) => lines.push([k ? 'उससे पहले' : 'आख़िरी भुगतान', `${rs(e.amount)} · ${fmtD(C.istDay(+new Date(e.date)))}${MODE[e.mode] ? ` · ${MODE[e.mode]}` : ''}`]));
+      if (d.remaining > 0) pay.push({ id: String(t._id), left: d.remaining });
     });
     const sdPend = Number(sd?.pendingAmount || 0);
     if (sdPend > 0 && !sd.paymentReceivedDate && !trackers.length) {
       total += sdPend;
-      lines.push(['बाक़ी (सर्विस डेटा)', `${rs(sdPend)}${sd.paymentDueDate ? ` · देय ${fmtD(parseD(sd.paymentDueDate))}` : ''}`]);
+      lines.push(['बाक़ी (सर्विस डेटा)', `${rs(sdPend)}${sd.paymentDueDate ? ` · देय ${fmtD(parseD(sd.paymentDueDate))}` : ''}`]); pay.push({ id: String(sd.regNo), left: sdPend });
     }
     const cPend = Number(cust?.pendingAmount || 0);
     if (cPend > 0 && !trackers.length && !(sdPend > 0)) { total += cPend; lines.push(['बाक़ी (बिक्री)', rs(cPend)]); }
     if (!lines.length) lines.push(['बाक़ी', 'कुछ बाक़ी नहीं ✅']);
-    sections.push({ key: 'due', icon: '⏳', title: total > 0 ? `बाक़ी ${rs(total)}` : 'भुगतान', lines });
-    buttons.push({ label: '💰 Payments', link: '/payments' }, { label: '🧾 रसीद', link: '/received-payments' });
+    sections.push({ key: 'due', icon: '⏳', title: total > 0 ? `बाक़ी ${rs(total)}` : 'भुगतान', lines, left: total });
+    pay.forEach(x => buttons.unshift({ label: `💵 पैसा जमा करें (${rs(x.left)} बाक़ी)`, link: `/payments?pay=${encodeURIComponent(x.id)}`, main: 1 }));      // 🆕 सीधे जमा करने की खिड़की
+    buttons.push({ label: '🧾 रसीदें', link: `/received-payments?q=${encodeURIComponent(ph10 || name)}` }, ...(pay.length ? [] : [{ label: '➕ नया बाक़ी लिखें', link: '/payments?new=1' }]));
   }
 
   // 🔧 सर्विस
@@ -450,23 +376,25 @@ async function buildCard(kind, id, intents, tier) {
     }
   }
 
+  if (!asked) { const i = sections.findIndex(x => x.key === 'due' && x.left > 0); if (i > 0) sections.unshift(...sections.splice(i, 1)); }      // 🆕 पैसा बाक़ी हो तो सबसे पहले वही
   const say = sayForCard(name, sections);
   return {
-    title: name,
+    pick: `${kind}:${id}`, title: name,
     sub: [vehicle, reg].filter(Boolean).join(' · '),
     father: cust?.fatherName || '',
     phone: ph10,                         // सिर्फ़ 📞 tel: link के लिए
-    phoneMasked: maskPhone(phone),
+    phoneMasked: maskPhone(phone), page, vehicle: vehicle || '',
     sections, buttons: dedupeButtons(buttons), say,
   };
 }
-const dedupeButtons = (b) => b.filter((x, i) => b.findIndex(y => y.link === x.link) === i).slice(0, 5);
+const dedupeButtons = (b) => b.filter((x, i) => b.findIndex(y => y.link === x.link) === i).slice(0, 6);
 
 function sayForCard(name, sections) {
   const s = sections[0];
   if (!s) return name;
+  const due = sections.find(x => x.key === 'due'); if (due?.left > 0) return `${name} से ${rs(due.left)} लेने हैं।`;      // 🆕 पैसा बाक़ी हो तो पहले वही
   if (s.key === 'vehicle') return `${name} की गाड़ी ${s.lines[0][1]}, नंबर ${s.lines[2][1]}।`;
-  if (s.key === 'due') return `${name} — ${s.title}।`;
+  if (s.key === 'due') return `${name} का कुछ बाक़ी नहीं है।`;
   if (s.key === 'service') return `${name} — ${s.lines[0][0]}: ${s.lines[0][1]}।`;
   if (s.lines[0]) return `${name} — ${s.lines[0][0]}: ${s.lines[0][1]}।`;
   return name;
@@ -475,10 +403,10 @@ function sayForCard(name, sections) {
 // ════════════════════════════════════════════════════════════════════════════
 // GET /lookup
 // ════════════════════════════════════════════════════════════════════════════
-router.get('/lookup', limit('lookup', 30, 60 * 1000), wrap(async (req, res) => {
+router.get('/lookup', limit('lookup', 60, 60 * 1000), wrap(async (req, res) => {
   const parts = C.CARD_PARTS[req.tier] || [];
   if (!parts.length) return sendErr(res, 403, '🔒 यह जानकारी आपकी भूमिका में नहीं है।');
-  const intents = String(req.query.intents || '').split(',').filter(i => C.AI_INTENTS.includes(i));
+  const intents = String(req.query.intents || '').split(',').filter(i => C.AI_INTENTS.includes(i) || i === 'info');
   // पूछा हुआ एक भी हिस्सा भूमिका में नहीं → नाम की सूची भी नहीं
   const custIntents = intents.filter(i => i !== 'salary' && i !== 'attendance');
   if (custIntents.length && !custIntents.some(i => parts.includes(i))) return sendErr(res, 403, '🔒 यह जानकारी आपकी भूमिका में नहीं है।');
@@ -489,8 +417,8 @@ router.get('/lookup', limit('lookup', 30, 60 * 1000), wrap(async (req, res) => {
 
   if (req.query.pick) {
     const [kind, id] = String(req.query.pick).split(':');
-    if (!['cust', 'sd', 'pt'].includes(kind)) return sendErr(res, 400, 'ग़लत चुनाव');
-    const card = await buildCard(kind, id, intents, req.tier);
+    if (!['cust', 'sd', 'pt', 'car', 'sc', 'staff', 'quote', 'visit', 'old'].includes(kind)) return sendErr(res, 400, 'ग़लत चुनाव');
+    const card = await buildCard(kind, String(req.query.pick).slice(kind.length + 1), intents, req.tier, req);
     if (!card) return res.json({ status: 'none', say: 'यह रिकॉर्ड अब नहीं मिला।' });
     if (card.locked) return sendErr(res, 403, '🔒 यह जानकारी आपकी भूमिका में नहीं है।');
     return res.json({ status: 'one', card, say: card.say });
@@ -499,27 +427,56 @@ router.get('/lookup', limit('lookup', 30, 60 * 1000), wrap(async (req, res) => {
   const q = String(req.query.q || '').slice(0, 60);
   const digits = String(req.query.digits || '').replace(/\D/g, '').slice(-10);
   const regNo = String(req.query.reg || '').slice(0, 15);
-  if (!q.trim() && digits.length < 4 && !regNo) return res.json({ status: 'none', say: 'नाम या मोबाइल के आख़िरी 4 अंक बोलें।' });
+  const sno = String(req.query.sno || '').replace(/\D/g, '').slice(0, 4);
+  if (!q.trim() && digits.length < 4 && !regNo && !sno) return res.json({ status: 'none', say: 'नाम या मोबाइल के आख़िरी 4 अंक बोलें।' });
 
-  const list = await findCandidates({ q, digits, regNo, intents });
+  const seeDue = req.allowed.includes('pending'), money = seeDue && intents.some(i => i === 'due' || i === 'payment');
+  let hits = [], extra = [];
+  if (regNo) hits = await F.byReg(regNo);
+  if (!hits.length && sno) hits = await F.bySno(sno);
+  if (!hits.length && digits.length >= 4) hits = await F.byDigits(digits);
+  if (q.trim() && hits.length > 1) { const ok = new Set((await F.byName(q)).hits.filter(h => h.s >= 0.42).map(h => h.p)); const both = hits.filter(h => ok.has(h.p)); if (both.length) hits = both; }      // अंक और नाम दोनों
+  else if (q.trim() && !hits.length) ({ hits, extra } = await F.byName(q));
+  // "notification नहीं आ रहा" जैसे सवाल में कोई शब्द भूले-भटके किसी नाम जैसा लगे तो ग्राहक न खोलो
+  if (req.query.soft && !hits.some(h => h.s >= 0.42 && h.how.some(x => x.f === 'n' && x.s >= 0.88 && x.w.length > 2))) return res.json({ status: 'none', soft: true, say: '' });
+  if (q.trim() && !regNo && !digits) hits = hits.filter(h => h.how.some(x => x.s >= 0.7 && ['n', 'f'].includes(x.f)));      // सिर्फ़ धुँधला मेल हो तो किसी को न खोलो
+  let { one, list } = F.choose(hits, money);
+  if (req.query.staff && !money) { const st = list.filter(h => h.p.k === 'staff'); if (st.length === 1) { one = st[0]; list = [one, ...list.filter(h => h !== one)]; } }      // "सागर कहाँ है", "राजू आज आया क्या"
+  if (q.trim() && !regNo && !digits && !(list[0]?.s >= 0.85) && req.allowed.includes('area')) { const place = await F.byPlace(q); if (place.length) return res.json({ status: 'report', report: await REPORTS.area(req, { q }) }); }      // 🆕 "परवलिया" = गाँव, किसी का नाम नहीं
   // "गजेंद्र को कितना देना है" — ग्राहक नहीं, स्टाफ़ / मकान-मालिक का नाम हो सकता है
-  if (!list.length && req.tier === 'owner' && q.trim() && intents.every(i => i === 'due' || i === 'payment')) {
+  if ((!list.length || list[0].s < 0.7 || (req.query.give && !list.some(h => h.p.due > 0))) && req.tier === 'owner' && q.trim() && intents.length && intents.every(i => i === 'due' || i === 'payment')) {
     const r = await salaryLookup(req, q, '');
     if (r.status === 'report' && !r.fallback) return res.json(r);
   }
-  if (!list.length) return res.json({ status: 'none', say: 'नहीं मिला — मोबाइल या गाड़ी नंबर के आख़िरी 4 अंक बोलकर देखें।' });
-  if (list.length > 1) {
-    return res.json({ status: 'many', say: `${list.length} मिले — कौन से?`, options: list.map(optionOf) });
+  if (!list.length) {
+    return res.json({ status: 'none', say: `${q.trim() ? `"${q.trim()}" नाम का कोई नहीं मिला` : 'नहीं मिला'} — मोबाइल या गाड़ी नंबर के आख़िरी 4 अंक से देखें।` });
   }
-  const card = await buildCard(list[0].kind, String(list[0].doc._id), intents, req.tier);
+  if (!one) return res.json({ status: 'many', say: `${list.length}${list.length >= 54 ? '+' : ''} मिले — कौन से?${list.length > 15 ? ' पिता का नाम या मोबाइल के आख़िरी 4 अंक भी लिखें।' : ''}`, options: list.slice(0, 15).map(h => F.show(h, seeDue)) });
+  const card = await buildCard(one.p.k, one.p.id, intents, req.tier, req);
   if (!card) return res.json({ status: 'none', say: 'नहीं मिला।' });
   if (card.locked) return sendErr(res, 403, '🔒 यह जानकारी आपकी भूमिका में नहीं है।');
-  res.json({ status: 'one', card, say: card.say });
+  // 🆕 ठीक वही शब्द नहीं मिले (mic ने कुछ और सुना) → साफ़ बताओ, और मिलते-जुलते नाम साथ में
+  if (!one.sure) { const f = one.how.find(x => x.f === 'f' && x.s < 0.85), n = one.how.find(x => x.f === 'n' && x.s < 0.85); card.guess = f ? `आपने "${f.w}" कहा, यहाँ पिता का नाम ${one.p.f} है। यही सही है?` : n ? `आपने "${n.w}" कहा, सबसे मिलता नाम ${one.p.n} है। यही सही है?` : ''; }
+  const others = list.filter(h => h !== one).slice(0, 6).map(h => F.show(h, seeDue)); if (others.length) { card.others = others; if (money && one.p.due > 0 && list.every(h => h === one || !(h.p.due > 0))) card.why = 'इस नाम के बाक़ी लोगों का कुछ बाक़ी नहीं है, इसलिए सीधे यही खोला।'; }
+  res.json({ status: 'one', card, exact: !!one.sure, say: card.say });
+}));
+
+// 🆕 ── लिखते-लिखते सुझाव: ग्राहक, पार्ट, bill (हर अक्षर पर नहीं, रुकते ही) ─────────────
+const partNames = () => RD.keep('askParts', () => Part.find({}).select(PART_FIELDS).lean());
+router.get('/suggest', limit('suggest', 200, 60 * 1000), wrap(async (req, res) => {
+  const q = String(req.query.q || '').trim().slice(0, 50), full = !!req.query.more, seeDue = req.allowed.includes('pending'), can = (C.CARD_PARTS[req.tier] || []).length > 0; if (q.length < 2) return res.json({ people: [], parts: [], bills: [] });
+  const reg = F.regOf(q), digits = q.replace(/\D/g, ''), num = /^[\d\s/+-]+$/.test(q) && digits.length >= 3, isReg = /^[A-Z]{2}\d{1,2}[A-Z]{0,3}\d{0,4}$/.test(reg) && /^mp|^MP/.test(q), isCh = /^ME4[A-Z0-9]{2,}$/.test(reg);
+  const [hits, parts, bills] = await Promise.all([
+    !can ? [] : isCh ? F.all().then(D => D.P.filter(x => x.ch.startsWith(reg)).map(x => ({ p: x, s: 1, how: [] }))) : isReg ? F.byReg(reg) : num ? F.byDigits(digits, true) : F.byName(q, { prefix: !full }).then(r => r.hits.filter(h => h.s >= Math.max(0.5, (r.hits[0]?.s || 0) - 0.2))),
+    !req.allowed.includes('parts') || (num && digits.length < 5) ? [] : partNames().then(l => { const m = C.partMatcher(q), k = partKey(q); return l.filter(x => (/[a-z\u0900-\u097F]{2}/i.test(q) && m(pName(x))) || (k.length >= 4 && partKey(pNo(x)).includes(k))); }),
+    !req.allowed.includes('bills') || !num || digits.length > 6 ? [] : Invoice.find({ invoiceNumber: new RegExp(`(^|\\D)${digits}$`) }).select('invoiceNumber invoiceType customerName totals.totalAmount').limit(6).lean(),
+  ]);
+  res.json({ people: hits.slice(0, full ? 10 : 6).map(h => F.show(h, seeDue)), parts: parts.slice(0, full ? 8 : 3).map(x => ({ name: pName(x), sub: pNo(x), right: `${stockOf(x)} बचे`, link: `/parts?tab=list&q=${encodeURIComponent(pNo(x) || pName(x))}` })), bills: bills.map(b => ({ name: `bill ${b.invoiceNumber}`, sub: b.customerName || '', right: rs(b.totals?.totalAmount), link: `/invoice/${b._id}` })) });
 }));
 
 // ── "राजू की सैलरी", "गजेंद्र का किराया", "राजू की हाज़िरी" ────────────────────────
 async function salaryLookup(req, q, range, att = false) {
-  const p = { range: range === 'lastmonth' ? 'lastmonth' : 'month' };
+  const p = { range: range === 'lastmonth' || /^\d{4}-\d\d$/.test(range) ? range : 'month' };      // 🆕 "नवंबर की सैलरी"
   const full = att ? attendanceReport : salaryReport;
   if (req.tier !== 'owner') {
     // अपना हिसाब ख़ुद देख सकता है; दूसरे का नहीं
@@ -527,7 +484,7 @@ async function salaryLookup(req, q, range, att = false) {
     return { status: 'report', report: await full(req, p) };
   }
   const all = (await books()).filter(L => !L.e.hidden && (!att || L.e.type !== 'rent'));
-  let hit = all.map(L => ({ L, s: C.nameScore(q, L.e.name) })).filter(x => x.s > 0).sort((a, z) => z.s - a.s || (z.L.active - a.L.active));
+  let hit = all.map(L => ({ L, s: C.nameScore(q, L.e.name) })).filter(x => x.s > 0 && F.like(q, x.L.e.name)).sort((a, z) => z.s - a.s || (z.L.active - a.L.active));
   if (hit.length > 1 && hit[0].s > hit[1].s * 1.2) hit = hit.slice(0, 1);
   if (hit.length > 1 && hit.filter(x => x.L.active).length === 1) hit = hit.filter(x => x.L.active);
   if (hit.length > 1) return { status: 'none', say: `${hit.slice(0, 6).map(x => x.L.e.name).join(', ')} — पूरा नाम बोलें।` };
@@ -569,7 +526,7 @@ router.get('/media/:id', limit('media', 30, 60 * 1000), wrap(async (req, res) =>
 // ════════════════════════════════════════════════════════════════════════════
 const PRIVATE_TYPES = new Set(['profit', 'salary', 'reminders', 'summary', 'sop', 'staff']);
 
-router.get('/report', limit('report', 30, 60 * 1000), wrap(async (req, res) => {
+router.get('/report', limit('report', 60, 60 * 1000), wrap(async (req, res) => {
   const type = String(req.query.type || '');
   if (!C.ALL_TYPES.includes(type)) return sendErr(res, 400, 'यह रिपोर्ट नहीं पहचानी।');
   if (!req.allowed.includes(type)) return sendErr(res, 403, '🔒 यह जानकारी आपकी भूमिका में नहीं है।');
@@ -597,7 +554,7 @@ router.get('/report', limit('report', 30, 60 * 1000), wrap(async (req, res) => {
 const row = (o) => o;                                  // { name, sub, right, phone, phoneMasked, pick, link }
 const listOut = (rows) => ({ rows: rows.slice(0, LIST_MAX), total: rows.length });
 const pickOf = (kind, d) => (d && d._id ? `${kind}:${d._id}` : null);
-const modelMatch = (v, model) => !model || String(v || '').toLowerCase().replace(/\s+/g, '').includes(model.toLowerCase().replace(/\s+/g, ''));
+const modelMatch = (v, model) => !model || String(v || '').toLowerCase().replace(/[^a-z0-9\u0900-\u097f]+/g, '').includes(model.toLowerCase().replace(/[^a-z0-9\u0900-\u097f]+/g, ''));      // 🆕 "Shine- 100" = "Shine 100"
 const colorMatch = (v, color) => {
   if (!color) return true;
   const s = String(v || '').toLowerCase();
@@ -608,34 +565,40 @@ const colorMatch = (v, color) => {
 // ════════════════════════════════════════════════════════════════════════════
 // हर रिपोर्ट
 // ════════════════════════════════════════════════════════════════════════════
-const REPORTS = {};
+const REPORTS = { ...MORE.R };      // 🆕 दाम, Quotation, Pickup, पुरानी गाड़ी, गाँव, संदेश, जगह (utils/askMore.js)
 
 // 🏍️ गाड़ी बिक्री — Customer.invoiceDate
 REPORTS.sales = async (req, p) => {
   const b = C.rangeBounds(p.range || 'month', 'sales');
   const docs = await Customer.find({}).select('customerName name phone vehicleModel variant vehicleColor color invoiceDate financerName financeCompany createdAt').lean();
   const rows = [];
-  const byModel = {};
+  const byModel = {}, byColor = {};
   let fin = 0, cash = 0;
   for (const c of docs) {
     const d = parseD(c.invoiceDate);
     if (d === null || !C.inRange(d, b)) continue;
     if (!modelMatch(c.vehicleModel, p.model) || !colorMatch(c.vehicleColor || c.color, p.color)) continue;
-    const m = (c.vehicleModel || 'अन्य').trim();
+    const isF = C.isFin(c); if ((p.status === 'fin' && !isF) || (p.status === 'cash' && isF) || (p.q && !String(c.financerName || c.financeCompany || '').toLowerCase().includes(p.q.toLowerCase()))) continue;      // 🆕 "bajaj से कितनी", "कैश वाले कितने"
+    const m = (c.vehicleModel || 'अन्य').trim(), col = String(c.vehicleColor || c.color || '').trim().toUpperCase(); if (col) byColor[col] = (byColor[col] || 0) + 1;
     byModel[m] = (byModel[m] || 0) + 1;
     const isFin = C.isFin(c);
     isFin ? fin++ : cash++;
-    rows.push(row({ name: custName(c), sub: `${m}${c.vehicleColor || c.color ? ' · ' + (c.vehicleColor || c.color) : ''} · ${fmtD(d)} · ${isFin ? 'फ़ाइनेंस' : 'कैश'}`,
+    rows.push(row({ name: custName(c), sub: `${m}${c.vehicleColor || c.color ? ' · ' + (c.vehicleColor || c.color) : ''} · ${fmtD(d)} · ${isFin ? (c.financerName || c.financeCompany || 'फ़ाइनेंस') : 'कैश'}`,
       phone: phone10(c.phone), phoneMasked: maskPhone(c.phone), pick: pickOf('cust', c), _d: d }));
   }
   rows.sort((a, z) => z._d - a._d); rows.forEach(r => delete r._d);
   const n = rows.length;
+  if (['first', 'last'].includes(p.status) && n) { const x = p.status === 'last' ? rows[0] : rows[n - 1]; return { type: 'sales', title: p.status === 'last' ? '🏍️ सबसे आख़िर में बिकी गाड़ियाँ' : '🏍️ सबसे पहले बिकी गाड़ियाँ', say: `${p.status === 'last' ? 'आख़िरी' : 'पहली'} गाड़ी ${x.name} ने ली: ${x.sub}।`, tiles: [], ...listOut(p.status === 'last' ? rows.slice(0, 20) : rows.slice(-20).reverse()), link: '/veh-dashboard' }; }
+  if (p.status === 'goal') {      // 🆕 🎯 लक्ष्य
+    const g = req.tier === 'owner' ? (await require('../utils/homeData').home({ role: 'admin' }, 'month').catch(() => null))?.s?.sales?.goal : null, at = '/reports?tab=set&open=goal'; if (g) return { type: 'sales', title: '🎯 इस महीने का लक्ष्य', say: g.n ? (g.done >= g.n ? `लक्ष्य पूरा हो गया: ${g.done}/${g.n} गाड़ियाँ 🎉` : `${g.n} में से ${g.done} गाड़ियाँ बिकीं, ${g.n - g.done} और बेचनी हैं, ${g.days - g.day + 1} दिन बचे।`) : `इस महीने ${g.done} गाड़ियाँ बिकीं। लक्ष्य अभी नहीं लिखा, पिछले महीनों का औसत ${g.avg} है।`, tiles: [{ label: 'बिकीं', value: g.done, link: '/veh-dashboard' }, { label: 'लक्ष्य', value: g.n || 'नहीं लिखा', link: at }], rows: [], total: 0, link: at };
+  }
+  if (p.status === 'color') { const l = Object.entries(byColor).sort((a, z) => z[1] - a[1]); return { type: 'sales', title: `🎨 ${b.label} कौन सा रंग कितना बिका`, say: l.length ? `${b.label} सबसे ज़्यादा ${l[0][0]} बिका, ${l[0][1]} गाड़ियाँ।` : `${b.label} बिकी गाड़ियों में रंग दर्ज नहीं।`, tiles: [], ...listOut(l.map(([k, v]) => row({ name: `🎨 ${k}`, right: `${v} गाड़ियाँ` }))), link: '/veh-dashboard' }; }
   const models = Object.entries(byModel).sort((a, z) => z[1] - a[1]).slice(0, 6);
   // 🆕 "Activa -DLX" और "ACTIVA DLX-OBD2B" एक ही गाड़ी है: सबसे ज़्यादा कौन सी, नाम मिलाकर
   const { fam } = require('../utils/onePage'), fams = {}; for (const [m, k] of Object.entries(byModel)) { const f = fam(m)[0]; fams[f] = (fams[f] || 0) + k; }
-  const best = Object.entries(fams).sort((a, z) => z[1] - a[1])[0], topFam = best && n > 4 && !p.model ? ` सबसे ज़्यादा ${best[0]} (${best[1]})।` : '';
+  const fl = Object.entries(fams).sort((a, z) => z[1] - a[1]), best = p.status === 'least' ? fl[fl.length - 1] : fl[0], topFam = best && (n > 4 || p.status === 'least') && !p.model ? ` सबसे ${p.status === 'least' ? 'कम' : 'ज़्यादा'} ${best[0]} (${best[1]})।` : '';
   return {
-    type: 'sales', title: `🏍️ ${b.label} गाड़ी बिक्री${p.model ? ` — ${p.model}` : ''}`,
+    type: 'sales', title: `🏍️ ${b.label} गाड़ी बिक्री${p.model ? ` — ${p.model}` : ''}${p.color ? ` (${p.color})` : ''}${p.status === 'fin' ? ` — ${p.q ? p.q.toUpperCase() : 'फ़ाइनेंस वाली'}` : p.status === 'cash' ? ' — कैश वाली' : ''}`,
     say: `${b.label} ${n} गाड़ियाँ बिकीं${n ? ` — ${cash} कैश, ${fin} फ़ाइनेंस` : ''}।${topFam}`,
     tiles: [{ label: 'कुल', value: n, link: '/veh-dashboard' }, { label: 'कैश', value: cash }, { label: 'फ़ाइनेंस', value: fin },
       ...models.map(([m, k]) => ({ label: m, value: k }))],
@@ -678,6 +641,9 @@ REPORTS.stock = async (req, p) => {
   const oldRows = old.filter(o => modelMatch(`${o.veh} ${o.mdl}`, p.model) && colorMatch(o.color, p.color)).map(o =>
     row({ name: `♻️ ${[o.veh, o.mdl].filter(Boolean).join(' ') || 'पुरानी गाड़ी'} (पुरानी)`, sub: [o.regNo, o.color, o.year].filter(Boolean).join(' · '), link: '/customers' }));
   const ST = await partStates(parts), low = parts.filter(x => ['out', 'low'].includes(ST.get(String(x._id))));
+  if (p.status === 'old') {      // 🆕 कौन सी गाड़ी सबसे पुरानी खड़ी है
+    const l = models.filter(m => m.inStock > 0 && m.ageDays > 0).sort((a, z) => z.ageDays - a.ageDays); return { type: 'stock', title: '📦 कौन सी गाड़ी कितने दिन से खड़ी है', say: l.length ? `सबसे पुरानी ${l[0].model}, ${l[0].ageDays} दिन से खड़ी है। 60 दिन से ज़्यादा वाली ${l.filter(m => m.ageDays > 60).length} तरह की हैं।` : 'स्टॉक की गाड़ियों की तारीख़ अभी दर्ज नहीं।', tiles: [], ...listOut(l.map(m => row({ name: `🏍️ ${m.model}`, sub: `${m.inStock} स्टॉक में`, right: `${m.ageDays} दिन${m.ageDays > 60 ? ' ⚠️' : ''}`, link: '/vehicle-stock' }))), link: '/vehicle-stock' };
+  }
   rows = [...rows, ...oldRows, ...low.slice(0, 100).map(x => row({ name: `🔩 ${pName(x)}`, sub: pNo(x), right: `${stockOf(x)} बचे`, link: '/parts' }))];
   const what = [p.model, colorName].filter(Boolean).join(' ');
   const noColorData = p.color && !models.some(m => m.colors.length);
@@ -832,13 +798,13 @@ REPORTS.rto = async (req, p) => {
   if (R.has) {
     const n = (st) => R.rows.filter(r => st.includes(r.stage)).length;
     const pen = n(['penalty']), due = n(['due', 'last']), noi = n(['noins']);
-    const list = p.status === 'overdue' ? R.rows.filter(r => r.stage === 'penalty') : R.rows;
+    const list = p.status === 'overdue' ? R.rows.filter(r => r.stage === 'penalty') : p.status === 'noins' ? R.rows.filter(r => r.stage === 'noins') : R.rows;
     const rows = list.map(r => row({ name: r.name || '—', sub: [r.model, r.color, r.deadline ? `आख़िरी दिन ${fmtD(parseD(r.deadline))}` : 'बीमा अभी नहीं हुआ'].filter(Boolean).join(' · '),
       right: r.stage === 'penalty' ? `⚠️ ${-r.left} दिन ऊपर` : r.stage === 'last' ? 'आज आख़िरी' : r.stage === 'due' ? `${r.left} दिन बाक़ी` : r.stage === 'wait' ? 'अभी समय है' : r.stage === 'noins' ? 'बीमा बाक़ी' : '',
       phone: phone10(r.phone), phoneMasked: maskPhone(r.phone), link: '/rto' }));
     return {
-      type: 'rto', title: '🚗 RTO बाक़ी',
-      say: `${R.rows.length} गाड़ियों का RTO बाक़ी है — ${pen} पर पेनल्टी लग रही, ${due} के कुछ ही दिन बचे${noi ? `, ${noi} का बीमा ही नहीं हुआ` : ''}।`,
+      type: 'rto', title: p.status === 'noins' ? '🛡️ बीमा नहीं हुआ' : '🚗 RTO बाक़ी',
+      say: p.status === 'noins' ? (noi ? `${noi} गाड़ियों का बीमा अभी नहीं हुआ, इसलिए उनका RTO भी शुरू नहीं हुआ।` : 'सब गाड़ियों का बीमा हो चुका है।') : `${R.rows.length} गाड़ियों का RTO बाक़ी है — ${pen} पर पेनल्टी लग रही, ${due} के कुछ ही दिन बचे${noi ? `, ${noi} का बीमा ही नहीं हुआ` : ''}।`,
       tiles: [{ label: 'कुल बाक़ी', value: R.rows.length, link: '/rto' }, { label: '⚠️ पेनल्टी', value: pen, link: '/rto' }, { label: 'दिन बचे', value: due, link: '/rto' }],
       note: 'बीमा की तारीख़ + 7 दिन = आख़िरी दिन। RTO हो जाए तो RTO पेज पर "✅ RTO हो गया" दबाएँ।',
       ...listOut(rows), link: '/rto',
@@ -908,12 +874,18 @@ async function pendingOf(p) {
   return { rows, total, defaulted, ranged, label: b.label };
 }
 REPORTS.pending = async (req, p) => {
+  // 🆕 "डाउन पेमेंट किसका बाक़ी", "30 दिन से ज़्यादा उधार" — Payments पेज वाली ही सूची
+  if (['dp', 'old'].includes(p.status)) {
+    const live = (await require('../utils/pageData').payments({ role: 'admin' })).rows.filter(r => r.left > 0), d = Math.max(1, Number(p.no) || 30), dp = r => /down|डाउन|बिक्री|\bdp\b/i.test(r.note || '');
+    let l = live.filter(r => (p.status === 'old' ? r.late !== null && r.late > d : dp(r))), note = ''; if (p.status === 'dp' && !l.length && live.length) { l = live; note = 'किसी खाते में अलग से "डाउन पेमेंट" नहीं लिखा, इसलिए सबका बाक़ी दिखा रहे हैं।'; }
+    const sum = l.reduce((t, r) => t + r.left, 0); return { type: 'pending', title: p.status === 'old' ? `⏳ ${d} दिन से ज़्यादा पुराना बाक़ी` : '⏳ डाउन पेमेंट का बाक़ी', say: l.length ? `${l.length} ग्राहकों का ${rs(sum)} बाक़ी है।` : p.status === 'old' ? `${d} दिन से ज़्यादा पुराना कुछ बाक़ी नहीं।` : 'डाउन पेमेंट का कुछ बाक़ी नहीं।', tiles: [{ label: 'ग्राहक', value: l.length, link: '/payments' }, { label: 'कुल बाक़ी', value: rs(sum), link: '/payments' }], ...(note ? { note } : {}), ...listOut(l.sort((a, z) => z.left - a.left).map(r => row({ name: r.name, sub: [r.veh, r.late > 0 ? `${r.late} दिन निकले` : r.due ? fmtD(parseD(r.due)) : 'तारीख़ तय नहीं'].filter(Boolean).join(' · '), right: rs(r.left), phone: r.ph, phoneMasked: maskPhone(r.ph), pick: r.cid ? `cust:${r.cid}` : r.src === 'pt' ? `pt:${r.id}` : `car:${r.id}` }))), link: '/payments' };
+  }
   const { rows, total, defaulted, ranged, label } = await pendingOf(p);
   rows.forEach(r => delete r._v);
   const lbl = p.status === 'defaulted' ? 'डिफ़ॉल्टर' : ranged ? `${label} देय` : 'बाक़ी पैसा';
   return {
     type: 'pending', title: `⏳ ${lbl}`,
-    say: `${rows.length} ग्राहकों का कुल ${rs(total)} बाक़ी है${defaulted ? `, ${defaulted} डिफ़ॉल्टर` : ''}।`,
+    say: !rows.length ? (ranged ? `${label} किसी से कुछ नहीं लेना।` : 'किसी का कुछ बाक़ी नहीं।') : `${rows.length} ग्राहकों का कुल ${rs(total)} बाक़ी है${defaulted ? `, ${defaulted} डिफ़ॉल्टर` : ''}।`,
     tiles: [{ label: 'ग्राहक', value: rows.length, link: '/payments' }, { label: 'कुल बाक़ी', value: rs(total) }, { label: 'डिफ़ॉल्टर', value: defaulted }],
     ...listOut(rows), link: '/payments',
   };
@@ -921,34 +893,15 @@ REPORTS.pending = async (req, p) => {
 
 // 💰 आया पैसा — PaymentReceipt (रसीदें) + PaymentTracker की entries — अलग-अलग
 REPORTS.payments = async (req, p) => {
-  const b = C.rangeBounds(p.range || 'today', 'payments');
-  const dq = b.from === null ? {} : { $gte: new Date(b.from), $lt: new Date(b.to) };
-  const [rc, tr] = await Promise.all([
-    PaymentReceipt.aggregate([
-      ...(b.from === null ? [] : [{ $match: { receiptDate: dq } }]),
-      { $group: { _id: { $toLower: { $ifNull: ['$paymentMethod', 'cash'] } }, sum: { $sum: '$amount' }, n: { $sum: 1 } } },
-    ]),
-    PaymentTracker.aggregate([
-      { $unwind: '$entries' },
-      ...(b.from === null ? [] : [{ $match: { 'entries.date': dq } }]),
-      { $group: { _id: { $toLower: { $ifNull: ['$entries.mode', 'cash'] } }, sum: { $sum: '$entries.amount' }, n: { $sum: 1 } } },
-    ]),
-  ]);
-  const rcSum = rc.reduce((s, x) => s + x.sum, 0), trSum = tr.reduce((s, x) => s + x.sum, 0);
-  const byMode = {};
-  [...rc, ...tr].forEach(x => { const k = /upi|gpay|phonepe|paytm/.test(x._id) ? 'UPI' : /cash/.test(x._id) ? 'कैश' : 'बैंक/चेक'; byMode[k] = (byMode[k] || 0) + x.sum; });
-  const list = await PaymentReceipt.find(b.from === null ? {} : { receiptDate: dq }).sort({ receiptDate: -1 }).limit(LIST_MAX)
-    .select('receiptNumber customerName customerPhone amount paymentMethod receiptDate').lean();
-  const rows = list.map(r => row({ name: r.customerName || '—', sub: `रसीद ${r.receiptNumber || ''} · ${r.paymentMethod || ''} · ${fmtD(C.istDay(new Date(r.receiptDate).getTime()))}`,
-    right: rs(r.amount), phone: phone10(r.customerPhone), phoneMasked: maskPhone(r.customerPhone), link: '/received-payments' }));
-  return {
-    type: 'payments', title: `💰 ${b.label} आया पैसा`,
-    say: `${b.label} रसीदों से ${rs(rcSum)} और Payment Tracker में ${rs(trSum)} दर्ज हुआ।`,
-    tiles: [{ label: 'रसीदें', value: rs(rcSum), link: '/received-payments' }, { label: 'Tracker में', value: rs(trSum), link: '/payments' },
-      ...Object.entries(byMode).map(([k, v]) => ({ label: k, value: rs(v) }))],
-    note: 'रसीद और Payment Tracker की entry एक ही पैसे की भी हो सकती है — इसलिए दोनों अलग दिखाए हैं, जोड़े नहीं।',
-    rows, total: rows.length, link: '/received-payments',
-  };
+  // 🆕 Dashboard वाला ही हिसाब: रसीद और खाते में जमा, पर एक ही पैसा एक ही बार (homeData में ऐसी entry "dup" है)
+  const b = C.rangeBounds(p.range || 'today', 'payments'), B = await require('../utils/homeData').base(), inB = x => x._d !== null && C.inRange(x._d, b), MODE = m => { const t = String(m || 'cash').toLowerCase(); return /upi|gpay|phonepe|paytm/.test(t) ? 'UPI' : /cash/.test(t) ? 'नक़द' : 'बैंक / चेक'; };
+  const who = new Map(); if (B.entries.some(e => !e.dup && inB(e))) for (const t of await PaymentTracker.find({}).select('customerName customerPhone').lean()) who.set(String(t._id), t);
+  const all = [...B.receipts.filter(inB).map(r => ({ d: r._d, a: Number(r.amount) || 0, m: MODE(r.paymentMethod), n: r.customerName, ph: r.customerPhone, t: r.receiptNumber ? `रसीद ${r.receiptNumber}` : 'रसीद' })), ...B.entries.filter(e => !e.dup && inB(e)).map(e => ({ d: e._d, a: e.amount, m: MODE(e.mode), n: who.get(e.t)?.customerName, ph: who.get(e.t)?.customerPhone, t: 'खाते में जमा' }))].sort((x, y) => y.d - x.d);
+  const l = p.status === 'cash' ? all.filter(x => x.m === 'नक़द') : p.status === 'upi' ? all.filter(x => x.m === 'UPI') : all, sum = l.reduce((t, x) => t + x.a, 0), by = {}; for (const x of l) by[x.m] = (by[x.m] || 0) + x.a;
+  const what = p.status === 'cash' ? 'नक़द ' : p.status === 'upi' ? 'UPI से ' : '', modes = Object.entries(by).sort((x, y) => y[1] - x[1]);
+  return { type: 'payments', title: `💰 ${b.label} आया पैसा`, say: l.length ? `${b.label} ${what}${rs(sum)} आए, ${l.length} बार में।${modes.length > 1 ? ` ${modes.map(([k, v]) => `${k} ${rs(v)}`).join(', ')}।` : ''}` : `${b.label} ${what}कोई पैसा दर्ज नहीं हुआ।`,
+    tiles: [{ label: 'कुल आया', value: rs(sum), link: '/received-payments' }, ...modes.map(([label, v]) => ({ label, value: rs(v) }))],
+    ...listOut(l.map(x => row({ name: x.n || '—', sub: [x.t, x.m, fmtD(x.d)].join(' · '), right: rs(x.a), phone: phone10(x.ph), phoneMasked: maskPhone(x.ph), link: '/received-payments' }))), link: '/received-payments' };
 };
 
 // 👁️ इंक्वायरी — Visitor
@@ -1176,6 +1129,7 @@ REPORTS.parts = async (req, p) => {
       ...listOut(list.map(line)), link,
     };
   }
+  if (p.status === 'dear') { const l = all.filter(x => price(x) > 0).sort((a, z) => price(z) - price(a)); return { type: 'parts', title: '🔩 सबसे महँगे पार्ट्स', say: l.length ? `सबसे महँगा ${pName(l[0])}, ${rs(price(l[0]))}।` : 'किसी पार्ट का दाम दर्ज नहीं।', tiles: [], ...listOut(l.slice(0, 60).map(line)), link }; }      // 🆕
   if (p.status === 'used') {
     const top = [...used.values()].sort((a, z) => z.n - a.n);
     return {
@@ -1386,6 +1340,13 @@ REPORTS.profit = async (req, p) => {
   const ord = (r) => r.y * 12 + MON.indexOf(r.m);
   rows.sort((a, z) => ord(a) - ord(z));
   const { y, m } = C.istParts();
+  const yr = p.range === 'year' ? y : /^\d{4}$/.test(p.range || '') ? +p.range : 0;      // 🆕 "इस साल का मुनाफ़ा"
+  if (yr) {
+    const l = rows.filter(r => r.y === yr), t = l.map(pnlNums), sum = k => t.reduce((s, x) => s + x[k], 0), best = [...t].sort((a, z) => z.pft - a.pft)[0], at = '/dashboard?open=profit';
+    if (!l.length) return { type: 'profit', title: `💹 मुनाफ़ा — ${yr}`, say: `${yr} का कोई महीना P&L में दर्ज नहीं।`, tiles: [], rows: [], total: 0, link: at };
+    return { type: 'profit', title: `💹 मुनाफ़ा — ${yr}`, say: `${yr} में ${l.length} महीनों का शुद्ध मुनाफ़ा ${rs(sum('pft'))}। सबसे अच्छा महीना ${best.label}, ${rs(best.pft)}।`, tiles: [{ label: 'कुल कमाई', value: rs(sum('inc')), link: at }, { label: 'ख़र्च', value: rs(sum('exp')) }, { label: 'शुद्ध मुनाफ़ा', value: rs(sum('pft')) }, { label: 'गाड़ियाँ', value: sum('veh') }],
+      note: 'अनुमानित, पक्का हिसाब CA से मिलाएँ।', ...listOut([...t].reverse().map(x => row({ name: x.label, sub: `${x.veh} गाड़ियाँ`, right: rs(x.pft), link: at }))), link: at };
+  }
   const pm = /^(\d{4})-(\d\d)$/.exec(p.range || '');
   const want = pm ? +pm[1] * 12 + +pm[2] - 1 : p.range === 'lastmonth' ? (y * 12 + m - 2) : (y * 12 + m - 1);
   let cur = rows.find(r => ord(r) === want);
@@ -1494,7 +1455,7 @@ REPORTS.customers = async () => {
 REPORTS.summary = async (req, p0 = {}) => {
   const plan = [
     ['sales', { range: 'today' }, (r) => ({ label: 'आज बिक्री', value: r.tiles[0].value, link: '/veh-dashboard' })],
-    ['payments', { range: 'today' }, (r) => ({ label: 'आज रसीदें', value: r.tiles[0].value, link: '/received-payments' })],
+    ['payments', { range: 'today' }, (r) => ({ label: 'आज आया पैसा', value: r.tiles[0].value, link: '/received-payments' })],
     ['jobcard', { range: 'today' }, (r) => ({ label: 'आज सर्विस बिल', value: r.tiles[0].value, link: '/job-cards' })],
     ['servicedue', { range: 'week' }, (r) => ({ label: '7 दिन में सर्विस', value: r.tiles[0].value, link: '/reminders' })],
     ['pending', { range: 'all' }, (r) => ({ label: 'कुल बाक़ी', value: r.tiles[1].value, link: '/payments' })],
