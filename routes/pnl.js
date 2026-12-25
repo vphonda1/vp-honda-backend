@@ -7,6 +7,8 @@ const Pnl    = require('../models/PnlMonth');
 const { withPurchases, stripPurchases } = require('../utils/stockEntry');     // 🆕 फ़ॉर्म से डाली ख़रीद जो अभी Excel में नहीं
 
 const MONTH_ORDER = { Jan:1,Feb:2,Mar:3,Apr:4,May:5,Jun:6,Jul:7,Aug:8,Sep:9,Oct:10,Nov:11,Dec:12 };
+const costs  = require('../utils/costBook');      // 🆕 🧾 Gift, ख़र्च, वेतन, किराया का ब्योरा
+const fresh = () => { try { require('../utils/homeData').clear(); } catch { /* */ } };      // Dashboard तुरंत नया आँकड़ा दिखाए
 const META_KEY = '_meta';   // 🆕 मॉडल-वार तालिका + नोट — इसी collection में एक अलग record (नया collection नहीं)
 
 // ── सारे महीने (पुराने से नए क्रम में) ───────────────────────────────────────
@@ -40,7 +42,7 @@ router.post('/import', async (req, res) => {
       const str = v => String(v ?? '').slice(0, 400);
 
       const doc = {
-        key, m: r.m, y: num(r.y),
+        key, m: r.m, y: num(r.y), man: {},      // Excel दोबारा आया → हाथ के बदलाव हटे
         veh: num(r.veh), fin: num(r.fin), cash: num(r.cash),
         access: num(r.access), rto: num(r.rto), ins: num(r.ins),
         service: num(r.service), ew: num(r.ew),
@@ -65,7 +67,7 @@ router.post('/import', async (req, res) => {
       existing ? updated++ : added++;
     }
 
-    res.json({ ok: true, added, updated, skipped, कुल: rows.length });
+    fresh(); res.json({ ok: true, added, updated, skipped, कुल: rows.length });
   } catch (err) { res.status(400).json({ error: err.message }); }
 });
 
@@ -94,10 +96,17 @@ router.post('/meta', async (req, res) => {
   } catch (err) { res.status(400).json({ error: err.message }); }
 });
 
+// ── 🆕 🧾 Gift_other + Expense + Sallery: एक-एक ख़र्च (सिर्फ़ मालिक: utils/apiLock.js) ──────────────
+router.get('/costs', async (_req, res) => { try { res.json(await costs.get()); } catch (err) { res.status(500).json({ error: err.message }); } });
+router.post('/costs', async (req, res) => { try { const o = await costs.save(req.body || {}, req.auth?.name || 'मालिक'); fresh(); res.json({ ok: true, ...o }); } catch (err) { res.status(err.http || 500).json({ error: err.message }); } });
+
 // ── एक महीना बदलो (Dashboard के expense boxes से) ────────────────────────────
 router.put('/:key', async (req, res) => {
   try {
-    const doc = await Pnl.findOneAndUpdate({ key: req.params.key }, stripPurchases(req.body), { new: true, upsert: true });
+    // 🆕 gift / rent / other में से जो सच में बदला गया, वही "हाथ का" माना जाए (वरना ब्योरे वाला जोड़ चलता रहे)
+    const { man: _m, ...body } = req.body || {}, old = await Pnl.findOne({ key: req.params.key }).lean(), eff = old ? (await withPurchases([old]))[0] : null, man = { ...(old?.man || {}) };
+    if (eff) for (const f of costs.FIELDS) if (body[f] !== undefined && Math.abs((Number(body[f]) || 0) - (Number(eff[f]) || 0)) > 0.5) { man[f] = true; if (f === 'other') delete body.appOther; }
+    const doc = await Pnl.findOneAndUpdate({ key: req.params.key }, { $set: { ...stripPurchases(body), man } }, { new: true, upsert: true }); fresh();
     res.json(doc);
   } catch (err) { res.status(400).json({ error: err.message }); }
 });

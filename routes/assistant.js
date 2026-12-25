@@ -1337,7 +1337,7 @@ REPORTS.profit = async (req, p) => {
       tiles: [{ label: 'bill (GST समेत)', value: rs(x.amt), link: '/veh-dashboard' }, { label: 'GST हटाकर', value: rs(x.tax) }, { label: 'parts की लागत', value: rs(x.cost) }, { label: 'मुनाफ़ा', value: rs(x.pft) }],
       ...listOut([...x.months].reverse().map(m => row({ name: `${MON[+m.k.slice(5) - 1]} ${m.k.slice(0, 4)}`, sub: `${m.n} bill · ${rs(m.amt)}`, right: rs(m.pft) }))), note: 'मैकेनिक का वेतन, किराया और बिजली इसमें नहीं घटे हैं।', link: '/veh-dashboard' };
   }
-  const rows = (await withPurchases(await PnlMonth.find({ key: { $ne: '_meta' } }).select('m y veh fin cash access rto ins service ew gift accesory rent other parts pft').lean())).filter(r => r.source !== 'app');      // जिस महीने का Excel नहीं आया, सिर्फ़ ऐप की ख़रीद है — उसे घाटा न कहो
+  const rows = (await withPurchases(await PnlMonth.find({ key: { $ne: '_meta' } }).select('m y veh fin cash access rto ins service ew gift accesory rent other parts pft man source').lean())).filter(r => r.source !== 'app');      // जिस महीने का Excel नहीं आया, सिर्फ़ ऐप की ख़रीद है — उसे घाटा न कहो
       // Dashboard वाला ही हिसाब
   const ord = (r) => r.y * 12 + MON.indexOf(r.m);
   rows.sort((a, z) => ord(a) - ord(z));
