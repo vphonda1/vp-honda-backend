@@ -28,6 +28,13 @@ const TEXT = ['sNo', 'customerName', 'fatherName', 'phone', 'aadhar', 'pan', 'ad
   'vehicleModel', 'variant', 'vehicleColor', 'engineNo', 'chassisNo', 'registrationNo', 'keyNo', 'batteryNo', 'invoiceDate', 'financeCompany', 'mfgDate', 'gift'];
 const NUM = ['price', 'insurance', 'rto', 'downPay', 'oldVehAmt', 'disburse', 'swAccsr', 'helmet', 'fincrPay', 'loseBaki', 'ew'];
 const FIELDS = [...TEXT, ...NUM];
+/** 🆕 cost_detl के नए कॉलम (Email, Insu Company… और Intimation के खाने intim में). Excel में भरा हो तभी बदलते हैं, ख़ाली से कुछ नहीं मिटता */
+const MORE = ['email', 'nomineePhone', 'insCo', 'insNo', 'insDate'];
+function moreOf(r, e = {}) {
+  const set = {}; for (const f of MORE) { const v = String(r[f] ?? '').trim(); if (v && v !== String(e[f] ?? '')) set[f] = v; }
+  if (r.intim && typeof r.intim === 'object') { const was = e.intim || {}, add = Object.fromEntries(Object.entries(r.intim).filter(([k, v]) => (Array.isArray(v) ? v.length : String(v ?? '').trim()) && JSON.stringify(was[k]) !== JSON.stringify(v))); if (Object.keys(add).length) set.intim = { ...was, ...add }; }
+  return set;
+}
 /** दुकान का अपना ख़र्च/मुनाफ़ा वाला हिस्सा — स्टाफ़ को नहीं */
 const OWNER_ONLY = ['swAccsr', 'helmet', 'fincrPay', 'loseBaki', 'ew'];
 /** ग्राहक सूची (GET /api/customers) में नहीं भेजते — सूची हल्की रहे; पूरा ब्योरा फ़ॉर्म में */
@@ -120,6 +127,7 @@ async function mergeExcel(rows, { beforeWrite } = {}) {
         if (val(f, e[f]) !== x[f]) set[f] = x[f];
       }
     }
+    Object.assign(set, moreOf(r, e));      // 🆕
     const changed = Object.keys(set).length > 0;
     if (changed) updated++; else same++;
     if (e.inExcel !== true) { set.inExcel = true; if (!e.source) set.source = 'excel'; if (e.source === 'app') set.excelAt = now; }

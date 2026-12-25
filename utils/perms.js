@@ -89,6 +89,7 @@ const GUARD = [
   [/^\/jobs(\/|$)/, ['service']],
   [/^\/entry\/service(\/|$)/, ['service']],
   [/^\/entry\/sale(\/|$)/, ['sale']],
+  [/^\/gate-pass(\/|$)/, ['sale']],                                                         // 🆕 🚪
   [/^\/entry\/stock\/options$/, ['parts', 'bills', 'sale', 'service']],                      // बिक्री / सर्विस के फ़ॉर्म में सूची
   [/^\/entry\/stock(\/|$)/, ['parts', 'bills']],
   [/^\/demand(\/|$)/, ['parts', 'service', 'customers', 'sale', 'capp']],                       // 🆕 📝 ग्राहक से माँग कोई भी लिख ले
