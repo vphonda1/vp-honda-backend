@@ -462,7 +462,7 @@ router.get('/xl', wrap(async (req, res) => {
   ]);
   const no = {}, buys = buy.map(e => { const sheet = sheetOf(e), k = `${sheet}|${e.date}`; no[k] = (no[k] || 0) + 1; return { sheet, date: e.date, name: e.name || e.code || '', v: lineFor(e)(e, no[k] - 1) }; });
   res.json({ cust, rto, buys, exp: exp.map(e => ({ n: String(e.label || EXP[e.category] || e.category || 'OTHER').toUpperCase(), amount: Number(e.amount) || 0, date: e.date, month: e.month })),
-    left: { sale: cust.filter(c => c.source === 'app' && !c.inExcel).length, fix: cust.filter(c => (c.appFields || []).length && !(c.source === 'app' && !c.inExcel)).length, buy: buys.length, exp: exp.length } });
+    left: { sale: cust.filter(c => c.source === 'app' && !c.inExcel && S.isDay(c.invoiceDate)).length, buy: buys.length } });
 }));
 
 module.exports = router;
