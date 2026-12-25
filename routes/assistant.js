@@ -1339,6 +1339,9 @@ REPORTS.profit = async (req, p) => {
   }
   const rows = (await withPurchases(await PnlMonth.find({ key: { $ne: '_meta' } }).select('m y veh fin cash access rto ins service ew gift accesory rent other parts pft man source').lean())).filter(r => r.source !== 'app');      // जिस महीने का Excel नहीं आया, सिर्फ़ ऐप की ख़रीद है — उसे घाटा न कहो
       // Dashboard वाला ही हिसाब
+  // 🆕 💹 "असली मुनाफ़ा" पेज वाला आँकड़ा भी साथ (utils/trueProfit.js), ताकि हर जगह एक ही बात दिखे
+  const TP = await require('../utils/trueProfit').build().catch(() => null), real = f => { const l = TP?.months?.filter(x => f(x.k)) || []; return l.length ? l.reduce((s, x) => s + x.real, 0) : null; };
+  const realTile = v => (v === null ? [] : [{ label: v < 0 ? 'असली घाटा' : 'असली मुनाफ़ा', value: rs(Math.abs(v)), link: '/profit' }]), realSay = v => (v === null ? '' : ` बचा सामान गिनकर असली ${v < 0 ? 'घाटा' : 'मुनाफ़ा'} ${rs(Math.abs(v))} है।`);
   const ord = (r) => r.y * 12 + MON.indexOf(r.m);
   rows.sort((a, z) => ord(a) - ord(z));
   const { y, m } = C.istParts();
@@ -1346,7 +1349,7 @@ REPORTS.profit = async (req, p) => {
   if (yr) {
     const l = rows.filter(r => r.y === yr), t = l.map(pnlNums), sum = k => t.reduce((s, x) => s + x[k], 0), best = [...t].sort((a, z) => z.pft - a.pft)[0], at = '/dashboard?open=profit';
     if (!l.length) return { type: 'profit', title: `💹 मुनाफ़ा — ${yr}`, say: `${yr} का कोई महीना P&L में दर्ज नहीं।`, tiles: [], rows: [], total: 0, link: at };
-    return { type: 'profit', title: `💹 मुनाफ़ा — ${yr}`, say: `${yr} में ${l.length} महीनों का शुद्ध मुनाफ़ा ${rs(sum('pft'))}। सबसे अच्छा महीना ${best.label}, ${rs(best.pft)}।`, tiles: [{ label: 'कुल कमाई', value: rs(sum('inc')), link: at }, { label: 'ख़र्च', value: rs(sum('exp')) }, { label: 'शुद्ध मुनाफ़ा', value: rs(sum('pft')) }, { label: 'गाड़ियाँ', value: sum('veh') }],
+    return { type: 'profit', title: `💹 मुनाफ़ा — ${yr}`, say: `${yr} में ${l.length} महीनों का Excel वाला शुद्ध मुनाफ़ा ${rs(sum('pft'))}। सबसे अच्छा महीना ${best.label}, ${rs(best.pft)}।${realSay(real(k => k.startsWith(`${yr}-`)))}`, tiles: [...realTile(real(k => k.startsWith(`${yr}-`))), { label: 'कुल कमाई', value: rs(sum('inc')), link: at }, { label: 'ख़र्च', value: rs(sum('exp')) }, { label: 'शुद्ध मुनाफ़ा', value: rs(sum('pft')) }, { label: 'गाड़ियाँ', value: sum('veh') }],
       note: 'अनुमानित, पक्का हिसाब CA से मिलाएँ।', ...listOut([...t].reverse().map(x => row({ name: x.label, sub: `${x.veh} गाड़ियाँ`, right: rs(x.pft), link: at }))), link: at };
   }
   const pm = /^(\d{4})-(\d\d)$/.exec(p.range || '');
@@ -1358,11 +1361,13 @@ REPORTS.profit = async (req, p) => {
   const prev = rows.find(r => ord(r) === ord(cur) - 1);
   const a = pnlNums(cur), b = pnlNums(prev);
   const diff = b ? a.pft - b.pft : null;
+  const ck = `${cur.y}-${String(MON.indexOf(cur.m) + 1).padStart(2, '0')}`, rv = real(k => p.range === 'all' || k === ck);
   const ytd = p.range === 'all' ? rows.reduce((s, r) => s + pnlNums(r).pft, 0) : null;
   return {
     type: 'profit', title: `💹 मुनाफ़ा — ${a.label}`,
-    say: `${a.label} में शुद्ध मुनाफ़ा ${rs(a.pft)}${diff !== null ? `, पिछले महीने से ${diff >= 0 ? rs(diff) + ' ज़्यादा' : rs(-diff) + ' कम'}` : ''}।`,
+    say: `${a.label} में Excel से शुद्ध मुनाफ़ा ${rs(a.pft)}${diff !== null ? `, पिछले महीने से ${diff >= 0 ? rs(diff) + ' ज़्यादा' : rs(-diff) + ' कम'}` : ''}।${p.range === 'all' && rv !== null ? ` शुरू से अब तक Excel से ${rs(ytd)}।` : ''}${realSay(rv)}`,
     tiles: [
+      ...realTile(rv),
       { label: 'कुल कमाई', value: rs(a.inc), link: '/dashboard?open=profit' }, { label: 'ख़र्च', value: rs(a.exp) },
       { label: 'शुद्ध मुनाफ़ा', value: rs(a.pft) }, { label: 'गाड़ियाँ', value: a.veh },
       ...(b ? [{ label: `पिछला (${b.label})`, value: rs(b.pft) }] : []),
