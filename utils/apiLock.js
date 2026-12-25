@@ -53,7 +53,7 @@ const OWNER = [
   // 🆕 👑 हटाना और पुराना record बदलना — सिर्फ़ मालिक. (स्टाफ़ का रोज़ का काम नीचे STAFF_EDIT में; बटन: frontend utils/owner.js)
   ['DELETE',         /^\/(?!messages\/|service-data\/[^/]+\/reminder-state\/)/],      // chat में अपना संदेश, रिमाइंडर "वापस चालू" — छूट
   ['PUT|PATCH',      /^\/(customers|parts|quotations|reminders|rto|servicecustomers|invoices)\/[^/]+$/],
-  ['POST',           /^\/(parts\/(sync|restore|prices)|invoices\/sync|service-data\/sync|rto\/[^/]+\/undo|entry\/service\/undo|entry\/stock\/(undo|count|in-excel))$/],
+  ['POST',           /^\/(parts\/(sync|restore|prices)|invoices\/sync|service-data\/sync|rto\/[^/]+\/undo|entry\/insurance|entry\/service\/undo|entry\/stock\/(undo|count|in-excel))$/],
   ['POST',           /^\/invoices\/(clear|import-excel|duplicates\/)/],
   ['POST',           /^\/service-data\/(records\/import|dedupe)$/],
   ['*',              /^\/(import-vehicle-data|export-customer-data)$/],

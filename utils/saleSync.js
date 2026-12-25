@@ -26,7 +26,7 @@ const regKey = s => String(s || '').toUpperCase().replace(/[\s-]/g, '');
 // cost_detl के कॉलम — दोनों तरफ़ यही नाम (frontend: utils/excelImporters.js costDetlToCustomer)
 const TEXT = ['sNo', 'customerName', 'fatherName', 'phone', 'aadhar', 'pan', 'address', 'district', 'pinCode', 'state', 'dob', 'nomineeName',
   'vehicleModel', 'variant', 'vehicleColor', 'engineNo', 'chassisNo', 'registrationNo', 'keyNo', 'batteryNo', 'invoiceDate', 'financeCompany', 'mfgDate', 'gift'];
-const NUM = ['price', 'insurance', 'rto', 'downPay', 'oldVehAmt', 'disburse', 'swAccsr', 'helmet', 'fincrPay', 'loseBaki', 'ew'];
+const NUM = ['price', 'insurance', 'rto', 'downPay', 'oldVehAmt', 'disburse', 'swAccsr', 'helmet', 'fincrPay', 'loseBaki', 'ew', 'insDepo', 'insPay'];      // 🆕 insDepo, insPay: Insurence sheet (utils/insBook.js)
 const FIELDS = [...TEXT, ...NUM];
 /** 🆕 cost_detl के नए कॉलम (Email, Insu Company… और Intimation के खाने intim में). Excel में भरा हो तभी बदलते हैं, ख़ाली से कुछ नहीं मिटता */
 const MORE = ['email', 'nomineePhone', 'insCo', 'insNo', 'insDate'];
@@ -36,9 +36,9 @@ function moreOf(r, e = {}) {
   return set;
 }
 /** दुकान का अपना ख़र्च/मुनाफ़ा वाला हिस्सा — स्टाफ़ को नहीं */
-const OWNER_ONLY = ['swAccsr', 'helmet', 'fincrPay', 'loseBaki', 'ew'];
+const OWNER_ONLY = ['swAccsr', 'helmet', 'fincrPay', 'loseBaki', 'ew', 'insDepo', 'insPay'];
 /** ग्राहक सूची (GET /api/customers) में नहीं भेजते — सूची हल्की रहे; पूरा ब्योरा फ़ॉर्म में */
-const LIST_HIDE = ['downPay', 'oldVehAmt', 'disburse', ...OWNER_ONLY, 'gift', 'mfgDate', 'dueAmount', 'dueDate', 'appFields', 'formId', 'stockId', 'filledBy', 'excelAt', 'acc', 'intim'];
+const LIST_HIDE = ['downPay', 'oldVehAmt', 'disburse', ...OWNER_ONLY, 'insNote', 'gift', 'mfgDate', 'dueAmount', 'dueDate', 'appFields', 'formId', 'stockId', 'filledBy', 'excelAt', 'acc', 'intim'];
 
 const val = (f, v) => (NUM.includes(f) ? (Number(v) || 0) : String(v ?? '').trim());
 const blank = (f, v) => (NUM.includes(f) ? !(Number(v) || 0) : !String(v ?? '').trim());
