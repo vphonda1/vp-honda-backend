@@ -227,6 +227,7 @@ async function linkSale(c, { quiet = false } = {}) {
   if (sale) set.saleDate = sale;
   if (ins) set.insDate = ins;
   if (reg) set.regNo = reg;
+  if (quiet && r) for (const k of ['name', 'father', 'model', 'color', 'finance', 'rtoAmount']) if (!set[k]) delete set[k];      // 🆕 यहाँ ख़ाली हो तो RTO में भरा हुआ न मिटे
   if (r) { await Rto.findByIdAndUpdate(r._id, { $set: set }); done.rto = reg || r.rtoDate || r.doneInApp ? 'done' : 'pending'; }
   else if (!quiet && t && (reg || (sale && sale >= addDays(today, -60)))) {
     await Rto.create({ ...set, key: `C:${t}`, sNo: '', source: 'form', doneInApp: false });
