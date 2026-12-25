@@ -149,6 +149,7 @@ router.get('/sale/find', wrap(async (req, res) => {
 }));
 
 // Excel (cost_detl) के कॉलम-क्रम में — A से V, और AB से AJ (बीच के W–AA में Excel के अपने formula हैं)
+const WHO_EN = { self: 'Self', nom: 'Nominee', fam: 'Family', other: 'Other' }, EX = ['enq', 'src', 'zero', 'accAmt', 'ewAmt', 'amc', 'other', 'emi', 'emiN', 'loan', 'finPrice', 'fe', 'feMob', 'exModel', 'exReg', 'kms', 'svcNo', 'svcBook'];
 router.get('/sale/excel', wrap(async (req, res) => {
   if (!isOwner(req)) throw fail(403, '🔒 यह सिर्फ़ मालिक देख सकते हैं।');
   const l = (await Customer.find({ source: 'app' }).lean()).filter(c => c.inExcel === false).sort((a, b) => String(a.invoiceDate).localeCompare(String(b.invoiceDate)));
@@ -157,6 +158,7 @@ router.get('/sale/excel', wrap(async (req, res) => {
     ...saleCard(c),
     a: [c.customerName, c.fatherName, c.sNo, c.invoiceDate, c.vehicleModel, c.vehicleColor, c.variant, c.dob, c.aadhar, c.pan, c.phone, c.address, c.district, c.pinCode, c.mfgDate, c.nomineeName, c.engineNo, c.chassisNo, c.keyNo, z(c.downPay), z(c.oldVehAmt), z(c.disburse)].map(v => String(v ?? '')),
     b: [z(c.swAccsr), z(c.helmet), c.registrationNo, c.financeCompany, z(c.fincrPay), c.loseBaki || (z(c.dueAmount) ? -z(c.dueAmount) : ''), c.batteryNo, z(c.ew), c.gift].map(v => String(v ?? '')),
+    c: [c.email, WHO_EN[c.intim?.p2who], c.intim?.p2name, c.intim?.p2rel, c.nomineePhone, c.insCo, c.insNo, c.insDate, ...EX.map(k => c.intim?.[k]), (c.intim?.fit || []).join(', '), ...['rc', 'noc', 'tool'].map(k => (c.intim?.[k] ? 'Yes' : '')), c.intim?.proof, c.intim?.note].map(v => String(v ?? '')),      // 🆕 CT कॉलम से (utils/excelImporters.js EXTRA के क्रम में)
   })));
 }));
 
@@ -167,6 +169,7 @@ router.get('/sale/:id', wrap(async (req, res) => {
   const out = { ...c, customerName: c.customerName || c.name || '', dueAmount: pt ? pt.pendingAmount : c.dueAmount || 0, dueDate: pt?.dueDate || c.dueDate || '', duePaid: (pt?.entries || []).reduce((s, e) => s + (Number(e.amount) || 0), 0) };
   const p2 = CT.mobs(c.phone)[1], w = p2 ? await require('../models/ContactInfo').findOne({ p: p2 }).select('who whoN rel').lean().catch(() => null) : null;      // 🆕 दूसरा नंबर किसका है
   if (w?.who) Object.assign(out, { phone2Who: w.who, phone2Name: w.whoN || '', phone2Rel: w.rel || '' });
+  else if (p2 && c.intim?.p2name) Object.assign(out, { phone2Who: c.intim.p2who || 'other', phone2Name: c.intim.p2name, phone2Rel: c.intim.p2rel || '' });      // 🆕 Excel से आया
   // 🆕 📝 Intimation के लिए: गाड़ी का Tax Invoice नंबर और पहली सर्विस की तारीख़
   const t = S.tail(c.chassisNo), vb = t ? (await Invoice.find({ frameNo: new RegExp(`${t}$`, 'i') }).limit(30).lean().catch(() => [])).find(b => K.typeOf(b) === 'vehicle') : null;
   if (vb) Object.assign(out, { billNo: vb.invoiceNumber || '', billDate: CT.day(vb.invoiceDate) });
@@ -191,7 +194,7 @@ router.post('/sale/:id/mail', wrap(async (req, res, b) => {
   res.json({ ok: true, to });
 }));
 
-const INTIM = ['enq', 'time', 'src', 'zero', 'other', 'accAmt', 'ewAmt', 'amc', 'emi', 'emiN', 'loan', 'finPrice', 'fe', 'feMob', 'exModel', 'exReg', 'kms', 'svcNo', 'svcBook', 'rc', 'noc', 'tool', 'proof', 'note'];
+const INTIM = ['enq', 'time', 'src', 'zero', 'other', 'accAmt', 'ewAmt', 'amc', 'emi', 'emiN', 'loan', 'finPrice', 'fe', 'feMob', 'exModel', 'exReg', 'kms', 'svcNo', 'svcBook', 'rc', 'noc', 'tool', 'proof', 'note', 'p2who', 'p2name', 'p2rel'];      // p2… = दूसरा नंबर किसका है (Excel से)
 function cleanSale(b, old, owner) {
   const o = {};
   const T = { customerName: 80, fatherName: 80, address: 200, district: 40, state: 30, nomineeName: 120, vehicleModel: 60, variant: 40, vehicleColor: 40, keyNo: 20, batteryNo: 30, financeCompany: 60, gift: 80, sNo: 30, pinCode: 6, dob: 10, mfgDate: 10, invoiceDate: 10, insNo: 40, insCo: 50 };
@@ -207,6 +210,7 @@ function cleanSale(b, old, owner) {
     o.intim = {}; for (const k of INTIM) { const v = txt(b.intim[k], k === 'note' ? 200 : 60); if (v) o.intim[k] = v; }
     if (Array.isArray(b.intim.fit)) o.intim.fit = [...new Set(b.intim.fit.map(x => txt(x, 30)).filter(Boolean))].slice(0, 30);
   }
+  if (o.intim && b.phone2Who) Object.assign(o.intim, { p2who: txt(b.phone2Who, 8), p2name: txt(b.phone2Name, 40), p2rel: txt(b.phone2Rel, 20) });
   if (b.insDate !== undefined) o.insDate = S.isDay(b.insDate) ? b.insDate : '';
   if (b.dueAmount !== undefined) { o.dueAmount = Math.max(0, num(b.dueAmount)); o.dueDate = S.isDay(b.dueDate) ? b.dueDate : ''; }
   const x = { ...(old || {}), ...o }, today = S.istToday();
