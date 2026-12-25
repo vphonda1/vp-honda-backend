@@ -165,6 +165,8 @@ router.get('/sale/:id', wrap(async (req, res) => {
   if (!c) throw fail(404, 'यह बिक्री नहीं मिली — शायद Excel import के बाद हट गई।');
   const pt = await PaymentTracker.findOne({ source: 'sale-form', customerId: String(c._id) }).lean();
   const out = { ...c, customerName: c.customerName || c.name || '', dueAmount: pt ? pt.pendingAmount : c.dueAmount || 0, dueDate: pt?.dueDate || c.dueDate || '', duePaid: (pt?.entries || []).reduce((s, e) => s + (Number(e.amount) || 0), 0) };
+  const p2 = CT.mobs(c.phone)[1], w = p2 ? await require('../models/ContactInfo').findOne({ p: p2 }).select('who whoN rel').lean().catch(() => null) : null;      // 🆕 दूसरा नंबर किसका है
+  if (w?.who) Object.assign(out, { phone2Who: w.who, phone2Name: w.whoN || '', phone2Rel: w.rel || '' });
   if (!isOwner(req)) for (const f of S.OWNER_ONLY) delete out[f];
   res.json(out);
 }));
@@ -190,6 +192,13 @@ function cleanSale(b, old, owner) {
   if (!S.tail(x.chassisNo) && !S.tail(x.engineNo)) throw fail(400, 'चेसिस या इंजन नंबर भरें — कम से कम आख़िरी 6 अंक।', { field: 'chassisNo' });
   if (o.aadhar && o.aadhar.length !== 12) throw fail(400, 'आधार नंबर 12 अंकों का होता है।', { field: 'aadhar' });
   if (o.registrationNo && !S.realReg(o.registrationNo)) throw fail(400, 'गाड़ी नंबर ऐसे लिखें: MP04AB1234', { field: 'registrationNo' });
+  if (!old) {      // 🆕 नई बिक्री: ईमेल ज़रूरी; दूसरा मोबाइल हो तो किसका है, यह भी
+    if (!o.email) throw fail(400, 'ईमेल भरना ज़रूरी है।', { field: 'email' });
+    if (CT.mobs(o.phone)[1]) {
+      if (!['self', 'nom', 'fam', 'other'].includes(b.phone2Who)) throw fail(400, 'दूसरा मोबाइल किसका है, यह चुनें।', { field: 'phone2Who' });
+      if (b.phone2Who !== 'self' && !txt(b.phone2Name, 40)) throw fail(400, 'दूसरा मोबाइल जिनका है, उनका नाम भरें।', { field: 'phone2Name' });
+    }
+  }
   for (const f of ['dob', 'mfgDate']) if (o[f] && !S.isDay(o[f])) o[f] = '';
   return o;
 }
@@ -223,7 +232,7 @@ router.post('/sale', wrap(async (req, res, b) => {
       const made = await Customer.create(doc);
       c = await Customer.findById(made._id).lean();
     }
-    const p2 = CT.mobs(c.phone)[1]; if (p2 && b.phone2Who) await CT.setWho(p2, { who: txt(b.phone2Who, 8), name: txt(b.phone2Name, 40), by: by(req) }).catch(() => {});      // 🆕 दूसरा नंबर किसका है
+    const p2 = CT.mobs(c.phone)[1]; if (p2 && b.phone2Who) await CT.setWho(p2, { who: txt(b.phone2Who, 8), name: txt(b.phone2Name, 40), rel: txt(b.phone2Rel, 20), by: by(req) }).catch(() => {});      // 🆕 दूसरा नंबर किसका है
     if (x.email) await CT.setMail(c.phone, x.email, by(req)).catch(() => {});      // 📇 नंबर-ईमेल की सूची में भी
     const done = await S.linkSale({ ...c, dueAmount: x.dueAmount, dueDate: x.dueDate });
     // 🎁 साथ में दी एक्सेसरीज → stock से − (सुधारने पर सिर्फ़ फ़र्क़; हटाने पर वापस)

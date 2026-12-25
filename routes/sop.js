@@ -198,6 +198,7 @@ router.post('/report', limit('report', 40, 60000), wrap(async (req, res) => {
     submittedAt: submit ? (old?.submittedAt || new Date().toISOString()) : '',
   };
   const r = await Sop.findOneAndUpdate({ key }, set, { upsert: true, new: true }).lean();
+  if (!req.owner && submit && old?.status !== 'submitted') require('../utils/sopDay').late(date, sid, name);      // 🆕 7 बजे के बाद जमा हुई → मालिक को बताओ
   res.json({ ok: true, report: reportOut(r) });
 }));
 
@@ -473,4 +474,5 @@ router.get('/today-count', ownerOnly, wrap(async (req, res) => res.json(await to
 module.exports = router;
 module.exports.todayCount = todayCount;
 module.exports.guessRole = guessRole;
+module.exports.teamDay = teamDay;      // 🆕 utils/sopDay.js
 module.exports.roleOfStaff = async (sid) => roleOf(String(sid), await getConfig());
