@@ -83,7 +83,7 @@ async function saleOptions() {
   const [stock, sold, custs, pl] = await Promise.all([
     VehicleStock.find({ status: 'in_stock' }).select('chassisNo engineNo model variant color keyNo batteryNo price challanDate').sort({ challanDate: -1 }).limit(1000).lean(),
     VehicleStock.find({ status: 'sold' }).select('model variant color customerId').lean(),
-    Customer.find({}).select('vehicleModel variant vehicleColor engineNo chassisNo invoiceDate financeCompany district ew helmet swAccsr price insurance rto').lean(),
+    Customer.find({}).select('vehicleModel variant vehicleColor engineNo chassisNo invoiceDate financeCompany district ew helmet swAccsr price insurance rto insDepo insPay').lean(),
     PriceList.findOne().sort({ createdAt: -1 }).lean(),
   ]);
   const models = [], seen = new Set();
@@ -101,6 +101,7 @@ async function saleOptions() {
     const n = (nth.get(k) || 0) + 1; nth.set(k, n);
     if (n > 25) continue;
     if (n === 1) last[k] = { ew: c.ew || 0, helmet: c.helmet || 0, swAccsr: c.swAccsr || 0, cc: c.variant || '', price: c.price || 0, insurance: c.insurance || 0, rto: c.rto || 0 };
+    if (c.insDepo && !last[k].insDepo) last[k].insDepo = c.insDepo; if (c.insPay && !last[k].insPay) last[k].insPay = c.insPay;      // 🆕 🛡️ इसी मॉडल का पिछला बीमा
     const en = up(c.engineNo).replace(/[^A-Z0-9]/g, ''), ch = up(c.chassisNo).replace(/[^A-Z0-9]/g, '');
     if (/^[A-Z0-9]{5}[A-Z]\d{7}$/.test(en)) { vote(ePre, k, en.slice(0, 5)); if (ch.length === 17) vote(cPre, `${k}|${en[6]}`, ch.slice(0, 8)); }
   }
@@ -128,9 +129,12 @@ async function nextSNo() {
   return String(next || '').replace(/ (\d+)$/, (_, n) => ` ${n.padStart(3, '0')}`);           // Excel की तरह 003
 }
 
+/** 🆕 🛡️ Excel की Insurence sheet (सिर्फ़ मालिक) */
+router.post('/insurance', wrap(async (req, res, b) => { if (!isOwner(req)) throw fail(403, 'यह सिर्फ़ मालिक कर सकते हैं।'); res.json({ ok: true, ...(await require('../utils/insBook').save(b.rows)) }); }));
+
 router.get('/sale/options', wrap(async (req, res) => {
   const o = await saleOptions();
-  if (!isOwner(req)) for (const k of Object.keys(o.last)) { delete o.last[k].ew; delete o.last[k].helmet; delete o.last[k].swAccsr; }
+  if (!isOwner(req)) for (const k of Object.keys(o.last)) { delete o.last[k].ew; delete o.last[k].helmet; delete o.last[k].swAccsr; delete o.last[k].insDepo; delete o.last[k].insPay; }
   res.json(o);
 }));
 
@@ -177,7 +181,7 @@ router.get('/sale/:id', wrap(async (req, res) => {
   if (S.isDay(c.invoiceDate)) out.firstService = S.addDays(c.invoiceDate, Number(shop?.service?.firstDays) || 30);
   if (S.isDay(c.insDate)) out.insTill = S.addDays(c.insDate, 364);
   if (c.source === 'app' && c.createdAt && CT.day(c.createdAt) === c.invoiceDate) out.soldAt = new Date(+new Date(c.createdAt) + 330 * 60000).toISOString().slice(11, 16);
-  if (!isOwner(req)) for (const f of S.OWNER_ONLY) delete out[f];
+  if (!isOwner(req)) for (const f of [...S.OWNER_ONLY, 'insNote']) delete out[f];
   res.json(out);
 }));
 
@@ -211,6 +215,7 @@ function cleanSale(b, old, owner) {
     if (Array.isArray(b.intim.fit)) o.intim.fit = [...new Set(b.intim.fit.map(x => txt(x, 30)).filter(Boolean))].slice(0, 30);
   }
   if (o.intim && b.phone2Who) Object.assign(o.intim, { p2who: txt(b.phone2Who, 8), p2name: txt(b.phone2Name, 40), p2rel: txt(b.phone2Rel, 20) });
+  if (owner && b.insNote !== undefined) o.insNote = txt(b.insNote, 60);
   if (b.insDate !== undefined) o.insDate = S.isDay(b.insDate) ? b.insDate : '';
   if (b.dueAmount !== undefined) { o.dueAmount = Math.max(0, num(b.dueAmount)); o.dueDate = S.isDay(b.dueDate) ? b.dueDate : ''; }
   const x = { ...(old || {}), ...o }, today = S.istToday();
