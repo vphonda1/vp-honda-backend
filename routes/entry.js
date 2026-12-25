@@ -167,10 +167,31 @@ router.get('/sale/:id', wrap(async (req, res) => {
   const out = { ...c, customerName: c.customerName || c.name || '', dueAmount: pt ? pt.pendingAmount : c.dueAmount || 0, dueDate: pt?.dueDate || c.dueDate || '', duePaid: (pt?.entries || []).reduce((s, e) => s + (Number(e.amount) || 0), 0) };
   const p2 = CT.mobs(c.phone)[1], w = p2 ? await require('../models/ContactInfo').findOne({ p: p2 }).select('who whoN rel').lean().catch(() => null) : null;      // 🆕 दूसरा नंबर किसका है
   if (w?.who) Object.assign(out, { phone2Who: w.who, phone2Name: w.whoN || '', phone2Rel: w.rel || '' });
+  // 🆕 📝 Intimation के लिए: गाड़ी का Tax Invoice नंबर और पहली सर्विस की तारीख़
+  const t = S.tail(c.chassisNo), vb = t ? (await Invoice.find({ frameNo: new RegExp(`${t}$`, 'i') }).limit(30).lean().catch(() => [])).find(b => K.typeOf(b) === 'vehicle') : null;
+  if (vb) Object.assign(out, { billNo: vb.invoiceNumber || '', billDate: CT.day(vb.invoiceDate) });
+  const shop = await require('../models/ShopSettings').findOne({ key: 'main' }).select('service').lean().catch(() => null);
+  if (S.isDay(c.invoiceDate)) out.firstService = S.addDays(c.invoiceDate, Number(shop?.service?.firstDays) || 30);
+  if (S.isDay(c.insDate)) out.insTill = S.addDays(c.insDate, 364);
+  if (c.source === 'app' && c.createdAt && CT.day(c.createdAt) === c.invoiceDate) out.soldAt = new Date(+new Date(c.createdAt) + 330 * 60000).toISOString().slice(11, 16);
   if (!isOwner(req)) for (const f of S.OWNER_ONLY) delete out[f];
   res.json(out);
 }));
 
+/** 🆕 📧 ग्राहक को उसका Intimation या ग्राहक फ़ॉर्म ईमेल से (PDF फ़ोन पर बनती है). पता हमेशा record वाला, भेजने वाला नहीं चुन सकता */
+router.post('/sale/:id/mail', wrap(async (req, res, b) => {
+  const c = mongoose.isValidObjectId(req.params.id) ? await Customer.findById(req.params.id).select('customerName name phone email vehicleModel').lean() : null;
+  if (!c) throw fail(404, 'यह बिक्री नहीं मिली।');
+  if (!require('../utils/assistantCore').rateOk(`paper:${c._id}`, 5, 3600000)) throw fail(429, 'इस ग्राहक को अभी कई बार भेज चुके हैं, एक घंटे बाद भेजें।');
+  const to = CT.mailOf(c.email), pdf = String(b.pdf || ''); if (!to) throw fail(400, 'इस ग्राहक का ईमेल नहीं भरा है।');
+  if (!/^JVBERi0[A-Za-z0-9+/=]+$/.test(pdf) || pdf.length > 4e6) throw fail(400, 'PDF ठीक नहीं बनी, फिर कोशिश करें।');
+  const what = b.kind === 'intim' ? 'Intimation' : 'ग्राहक फ़ॉर्म', name = c.customerName || c.name || '', e = s => String(s).replace(/[<>&"]/g, '');
+  try { await require('../utils/accounts').sendCustom({ to, name, subject: `V P HONDA: आपकी गाड़ी का ${what}`, text: `नमस्ते ${name}, आपकी ${c.vehicleModel || 'गाड़ी'} का ${what} साथ में है। V P HONDA, 9713394738`, html: `<div style="font-family:Arial,sans-serif;font-size:15px;line-height:1.6"><p>नमस्ते ${e(name)} जी,</p><p>आपकी <b>${e(c.vehicleModel || 'गाड़ी')}</b> का ${what} इस ईमेल के साथ PDF में है। इसे संभालकर रखें।</p><p>V P HONDA, नरसिंहगढ़ रोड, परवलिया सड़क, भोपाल<br>9713394738</p></div>`, attachment: [{ name: b.kind === 'intim' ? 'VP_Honda_Intimation.pdf' : 'VP_Honda_Grahak_Form.pdf', content: pdf }] }); }
+  catch (x) { throw fail(502, `ईमेल नहीं गया: ${x.why || x.message}`); }
+  res.json({ ok: true, to });
+}));
+
+const INTIM = ['enq', 'time', 'src', 'zero', 'other', 'accAmt', 'ewAmt', 'amc', 'emi', 'emiN', 'loan', 'finPrice', 'fe', 'feMob', 'exModel', 'exReg', 'kms', 'svcNo', 'svcBook', 'rc', 'noc', 'tool', 'proof', 'note'];
 function cleanSale(b, old, owner) {
   const o = {};
   const T = { customerName: 80, fatherName: 80, address: 200, district: 40, state: 30, nomineeName: 120, vehicleModel: 60, variant: 40, vehicleColor: 40, keyNo: 20, batteryNo: 30, financeCompany: 60, gift: 80, sNo: 30, pinCode: 6, dob: 10, mfgDate: 10, invoiceDate: 10, insNo: 40, insCo: 50 };
@@ -182,6 +203,10 @@ function cleanSale(b, old, owner) {
   for (const f of ['price', 'insurance', 'rto', 'downPay', 'oldVehAmt', 'disburse', ...(owner ? S.OWNER_ONLY : [])]) if (b[f] !== undefined) o[f] = num(b[f]);
   if (b.email !== undefined) { o.email = CT.mailOf(b.email); if (String(b.email).trim() && !o.email) throw fail(400, 'ईमेल पता सही लिखें, जैसे ram@gmail.com', { field: 'email' }); }      // 🆕 📨
   if (b.nomineePhone !== undefined) { o.nomineePhone = CT.mobs(b.nomineePhone)[0] || ''; if (String(b.nomineePhone).trim() && !o.nomineePhone) throw fail(400, 'नॉमिनी का मोबाइल 10 अंकों का भरें।', { field: 'nomineePhone' }); }
+  if (b.intim && typeof b.intim === 'object') {      // 🆕 📝 Intimation के अपने खाने (pages/SaleFormPage.jsx → components/IntimFields.jsx)
+    o.intim = {}; for (const k of INTIM) { const v = txt(b.intim[k], k === 'note' ? 200 : 60); if (v) o.intim[k] = v; }
+    if (Array.isArray(b.intim.fit)) o.intim.fit = [...new Set(b.intim.fit.map(x => txt(x, 30)).filter(Boolean))].slice(0, 30);
+  }
   if (b.insDate !== undefined) o.insDate = S.isDay(b.insDate) ? b.insDate : '';
   if (b.dueAmount !== undefined) { o.dueAmount = Math.max(0, num(b.dueAmount)); o.dueDate = S.isDay(b.dueDate) ? b.dueDate : ''; }
   const x = { ...(old || {}), ...o }, today = S.istToday();
