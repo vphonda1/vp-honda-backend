@@ -97,6 +97,9 @@ router.post('/meta', async (req, res) => {
 });
 
 // ── 🆕 🧾 Gift_other + Expense + Sallery: एक-एक ख़र्च (सिर्फ़ मालिक: utils/apiLock.js) ──────────────
+// ── 🆕 💹 असली मुनाफ़ा, बचा सामान, खड़ी गाड़ियाँ (सिर्फ़ मालिक): utils/trueProfit.js ──
+router.get('/true', async (_req, res) => { try { res.json(await require('../utils/trueProfit').build()); } catch (err) { console.error('[true]', err); res.status(500).json({ error: 'हिसाब नहीं बना, थोड़ी देर बाद फिर खोलें।' }); } });
+router.post('/once', async (req, res) => { try { await require('../utils/trueProfit').mark(req.body?.key, req.body?.on); res.json({ ok: true }); } catch (err) { res.status(err.http || 500).json({ error: err.message }); } });
 router.get('/costs', async (_req, res) => { try { res.json(await costs.get()); } catch (err) { res.status(500).json({ error: err.message }); } });
 router.post('/costs', async (req, res) => { try { const o = await costs.save(req.body || {}, req.auth?.name || 'मालिक'); fresh(); res.json({ ok: true, ...o }); } catch (err) { res.status(err.http || 500).json({ error: err.message }); } });
 
