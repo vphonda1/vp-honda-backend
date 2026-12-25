@@ -377,9 +377,9 @@ async function sendMail(to, name, subject, lines) {
   } catch (x) { console.error('[mail]', x.response?.status || '', mailWhy(x)); return false; }
 }
 /** 🆕 📨 ग्राहक को पूरा बना हुआ ईमेल (utils/msgEngine.js). न जाए तो error: why = हिंदी में वजह, stop = सबके लिए बंद, temp = फिर कोशिश हो सकती है */
-async function sendCustom({ to, name, subject, html, text, headers }) {
+async function sendCustom({ to, name, subject, html, text, headers, attachment }) {
   if (!brevoKey()) throw Object.assign(new Error('no key'), { why: keyNote() || 'Render में BREVO_API_KEY नहीं है', stop: true });
-  try { await require('axios').post('https://api.brevo.com/v3/smtp/email', { sender: { name: 'V P HONDA', email: await mailFrom() }, to: [{ email: to, ...(name ? { name } : {}) }], subject, htmlContent: html, textContent: text, ...(headers ? { headers } : {}) }, { headers: { 'api-key': brevoKey() }, timeout: 12000 }); }
+  try { await require('axios').post('https://api.brevo.com/v3/smtp/email', { sender: { name: 'V P HONDA', email: await mailFrom() }, to: [{ email: to, ...(name ? { name } : {}) }], subject, htmlContent: html, textContent: text, ...(headers ? { headers } : {}), ...(attachment ? { attachment } : {}) }, { headers: { 'api-key': brevoKey() }, timeout: 12000 }); }
   catch (x) { const why = mailWhy(x).replace(' — Staff पन्ने पर ठीक करें', ''), s = x.response?.status; throw Object.assign(new Error(why), { why, stop: /सीमा पूरी|KEY ग़लत|IP रोका|चालू नहीं|verified/.test(why), temp: !s || s >= 500 }); }
 }
 /** मालिक को सूचना किस ईमेल पर: "मेरा login" में लिखा, वरना भेजने वाला पता ही */
