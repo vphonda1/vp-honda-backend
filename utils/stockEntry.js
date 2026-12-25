@@ -140,7 +140,8 @@ async function mergeExcel(kind, rows) {
 
 // ── P&L ───────────────────────────────────────────────────────────────────────
 /** ऐप वाली ख़रीद जो Excel में अभी नहीं → उस महीने के ख़र्च में. (Excel में आते ही अपने-आप हट जाती है) */
-async function withPurchases(rows) {
+async function withPurchases(rows0) {
+  const rows = await require('./costBook').withCosts(rows0);      // 🆕 Gift, वेतन, किराया, ख़र्च: एक-एक पंक्ति के जोड़ से
   const l = await StockEntry.find({ source: 'app', dir: 'in', inExcel: { $ne: true }, undone: { $ne: true } }).select('kind date total').lean();
   if (!l.length) return rows;
   const by = new Map();
@@ -156,7 +157,8 @@ async function withPurchases(rows) {
 
 /** Dashboard में हाथ से बदला हुआ महीना सेव होते समय — जुड़ी हुई ऐप ख़रीद पहले निकाल दो, वरना दो बार गिनेगी */
 const stripPurchases = b => {
-  const o = { ...b }, p = Number(o.appParts) || 0, a = Number(o.appAcc) || 0;
+  const o = { ...b }, p = Number(o.appParts) || 0, a = Number(o.appAcc) || 0, x = Number(o.appOther) || 0;
+  delete o.appOther; if (x && o.other !== undefined) { o.other = r2(Math.min(0, Number(o.other) + x)); if (o.pft !== undefined) o.pft = r2(Number(o.pft) + x); }      // 🆕
   delete o.appParts; delete o.appAcc;
   if (p && o.parts !== undefined) { o.parts = r2(Math.min(0, Number(o.parts) + p)); }
   if (a && o.accesory !== undefined) { o.accesory = r2(Math.min(0, Number(o.accesory) + a)); }

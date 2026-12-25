@@ -58,7 +58,7 @@ async function load() {
     get('वेतन', () => SB.books(), []),
     get('वेतन दिया', () => list('SalaryPayment', { cancelled: { $ne: true } }, 'staffId staffName type amount paymentDate'), []),
     get('ख़र्च', () => list('Expense', { cancelled: { $ne: true } }, 'category amount month date'), []),
-    get('मुनाफ़ा', async () => withPurchases(await list('PnlMonth', { key: { $ne: '_meta' } }, 'key m y veh fin cash access rto ins service ew gift accesory rent other parts pft')), []),
+    get('मुनाफ़ा', async () => withPurchases(await list('PnlMonth', { key: { $ne: '_meta' } }, 'key m y veh fin cash access rto ins service ew gift accesory rent other parts pft man source')), []),
     get('गाड़ी स्टॉक', () => require('../routes/vehicleStock').modelStock(), null),
     get('पुरानी गाड़ियाँ', () => list('OldBike', { $or: [{ status: 'Available' }, { status: { $exists: false } }, { status: '' }] }, 'veh'), []),
     get('दस्तावेज़', () => DF.all(), []),
