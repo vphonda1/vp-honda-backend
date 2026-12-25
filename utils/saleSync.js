@@ -133,7 +133,7 @@ async function mergeExcel(rows, { beforeWrite } = {}) {
     if (e.inExcel !== true) { set.inExcel = true; if (!e.source) set.source = 'excel'; if (e.source === 'app') set.excelAt = now; }
     if (mine.size !== (e.appFields || []).length) set.appFields = [...mine];
     if (Object.keys(set).length) ops.push({ updateOne: { filter: { _id: e._id }, update: { $set: set } } });
-    if (e.source === 'app' && changed) touched.push({ ...e, ...set });
+    if (changed && (e.source === 'app' || linkMoved(e, { ...e, ...set }))) touched.push({ ...e, ...set });      // 🆕 Excel वाला ग्राहक बदला तो भी बाक़ी पेज
   }
   const left = old.filter(c => !used.has(String(c._id)));
   const kept = left.filter(c => c.source === 'app' && !c.inExcel), gone = left.filter(c => !(c.source === 'app' && !c.inExcel));
@@ -144,13 +144,15 @@ async function mergeExcel(rows, { beforeWrite } = {}) {
     await write(ops);
     if (gone.length) await Customer.deleteMany({ _id: { $in: gone.map(c => c._id) } });
   }
-  for (const c of touched) await linkSale(c, { quiet: true }).catch(err => console.warn('[sale] link:', err.message));
+  await relinkAll(touched);
   return { added: fresh.length, updated, same, removed: gone.length, filled,
     kept: kept.map(c => ({ id: String(c._id), name: c.customerName || c.name || '', model: c.vehicleModel || '', date: c.invoiceDate || '' })) };
 }
 
 /** ऐप के पेज से आया बदलाव (Vehicle Sales / ग्राहक पेज) — सिर्फ़ जोड़ता/बदलता है, किसी को हटाता नहीं */
+const relinkAll = async l => { for (let i = 0; i < Math.min(l.length, 400); i += 5) await Promise.all(l.slice(i, i + 5).map(c => relink(c).catch(err => console.warn('[sale] link:', err.message)))); };
 async function upsertFromApp(rows, { fillOnly = false } = {}) {
+  const moved = [];
   const old = await Customer.find({}).lean();
   const ix = indexOf(old), used = new Set(), ops = [], fresh = [];
   for (const r of rows) {
@@ -165,10 +167,11 @@ async function upsertFromApp(rows, { fillOnly = false } = {}) {
       set[f] = val(f, body[f]);
       if (blank(f, set[f])) mine.delete(f); else mine.add(f);
     }
-    if (Object.keys(set).length) ops.push({ updateOne: { filter: { _id: e._id }, update: { $set: { ...set, appFields: [...mine] } } } });
+    if (Object.keys(set).length) { ops.push({ updateOne: { filter: { _id: e._id }, update: { $set: { ...set, appFields: [...mine] } } } }); if (linkMoved(e, { ...e, ...set })) moved.push({ ...e, ...set }); }
   }
   if (fresh.length) await Customer.insertMany(withCodes(fresh), { ordered: false });
   await write(ops);
+  await relinkAll(moved);                       // 🆕
   return { added: fresh.length, updated: ops.length };
 }
 
@@ -282,6 +285,21 @@ async function dueChanged(pt, gone = false) {
   if (!gone) await PaymentTracker.findByIdAndUpdate(pt._id, { $set: { sdLeft: left } });
 }
 
+/** 🆕 🔗 ग्राहक का कोई भी ब्योरा बदला (किसी भी पेज से) → RTO, सर्विस/बीमा की याद, बाक़ी पैसा, रिमाइंडर, चालू जॉब कार्ड में भी वही.
+ *  गेट पास और bill नहीं बदलते: वे उस दिन का काग़ज़ हैं */
+const LINKED = ['customerName', 'fatherName', 'phone', 'vehicleModel', 'vehicleColor', 'chassisNo', 'registrationNo', 'invoiceDate', 'insDate', 'financeCompany', 'rto'];
+const linkMoved = (a, b) => LINKED.some(f => val(f, a?.[f]) !== val(f, b?.[f]));
+async function relink(c) {
+  await linkSale(c, { quiet: true });
+  const id = String(c._id), name = c.customerName || '', ph = phone1(c.phone), reg = realReg(c.registrationNo) ? regKey(c.registrationNo) : '', M = n => mongoose.models[n];
+  const go = (m, q, set) => { for (const k of Object.keys(set)) if (!set[k]) delete set[k]; return m && Object.keys(set).length ? m.updateMany(q, { $set: set }) : null; };
+  await Promise.all([
+    go(PaymentTracker, { customerId: id }, { customerName: name, customerPhone: ph, regNo: reg }),
+    go(M('Reminder'), { customerId: id }, { customerName: name, phone: ph, regNo: reg }),
+    go(M('WorkshopJob'), { customerId: id, status: { $nin: ['done', 'cancel'] } }, { name, phone: ph, regNo: reg }),
+  ]);
+}
+
 /** बिक्री हटी → फ़ॉर्म ने जो-जो बनाया था वह भी (जिसमें पैसा आ चुका या सर्विस हो चुकी, वह नहीं) */
 async function unlinkSale(id) {
   const ref = String(id), M = SD();
@@ -325,5 +343,5 @@ async function insuredOn({ customerId, chassisNo, name, phone, date, force = fal
 
 module.exports = {
   insuredOn, FIELDS, TEXT, NUM, OWNER_ONLY, LIST_HIDE, val, blank, istToday, addDays, isDay, realReg, regKey, digits, code, tail, phones, phone1, nameKey, modelKey,
-  indexOf, findMatch, samePerson, withCodes, mergeExcel, upsertFromApp, linkSale, linkDue, dueChanged, unlinkSale, regArrived, sdKeyOf, moveServiceKey,
+  indexOf, findMatch, samePerson, withCodes, mergeExcel, upsertFromApp, linkSale, relink, linkMoved, linkDue, dueChanged, unlinkSale, regArrived, sdKeyOf, moveServiceKey,
 };
