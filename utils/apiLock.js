@@ -39,7 +39,7 @@ const OWNER = [
   ['*',              /^\/(storage|admin|expenses|surana)(\/|$)/],
   ['POST',           /^\/ew\/(excel|stmt)$/],                              // 🆕 🛡️ नाम भरना (/ew/allot) स्टाफ़ भी; भरा हुआ बदलना routes/ew.js में मालिक
   ['PUT',            /^\/(leaves\/rules|invoices\/stamp)$/],
-  ['GET',            /^\/pnl\/costs$/],                                   // 🆕 🧾 वेतन, किराया, घर का ख़र्च
+  ['GET',            /^\/pnl\/(costs|true)$/],                                   // 🆕 🧾 वेतन, किराया, घर का ख़र्च
   ['*',              /^\/msg\/(all|camp|set|tpl|log|ai|test|check|people)(\/|$)/],      // 🆕 📨 सबको भेजना, अपने-आप, template बदलना
   ['*',              /^\/home\/(health|settings|fix|goal|errors)$/],      // 🆕 🩺 Reports पेज और ⚙️ सेटिंग्स
   ['*',              /^\/cust\/(set|news|block|people)(\/|$)/],                 // 🆕 📱 ग्राहक ऐप की सेटिंग, सबको सूचना, किसी का ऐप बंद करना
