@@ -197,3 +197,4 @@ router.post('/excel', wrap(async (req, res, b) => {
 }));
 
 module.exports = router;
+module.exports.lineFor = e => LINE[sheetOf(e)] || LINE[kindOf(e.kind)];      // 🆕 📤 इंपोर्ट केंद्र का "Excel में वापस भरें" (routes/entry.js /xl)

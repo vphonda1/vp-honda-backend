@@ -6,6 +6,7 @@
 //   GET  /sale/options      स्टॉक की गाड़ियाँ (इंजन, रंग, दाम तैयार), Rate List, अगला S No, सुझाव
 //   GET  /sale/find?q=      पुरानी बिक्री ढूँढो (ख़ाली q = हाल की)
 //   GET  /sale/excel        ऐप से भरी, Excel में अभी नहीं — Excel में चिपकाने के लिए
+//   GET  /xl                🆕 📤 ऐप की हर वह बात जो Excel में जानी है (मालिक) → इंपोर्ट केंद्र उसी .xlsm में भरता है
 //   GET  /sale/:id          पूरा ब्योरा (सुधारने के लिए)
 //   POST /sale              नई बिक्री, या _id हो तो सुधार → ग्राहक, Vehicle Sales, RTO, स्टॉक, याद, बाक़ी
 //  सर्विस
@@ -269,6 +270,7 @@ router.post('/sale', wrap(async (req, res, b) => {
     const p2 = CT.mobs(c.phone)[1]; if (p2 && b.phone2Who) await CT.setWho(p2, { who: txt(b.phone2Who, 8), name: txt(b.phone2Name, 40), rel: txt(b.phone2Rel, 20), by: by(req) }).catch(() => {});      // 🆕 दूसरा नंबर किसका है
     if (x.email) await CT.setMail(c.phone, x.email, by(req)).catch(() => {});      // 📇 नंबर-ईमेल की सूची में भी
     const done = await S.linkSale({ ...c, dueAmount: x.dueAmount, dueDate: x.dueDate });
+    if (old && S.linkMoved(old, c)) await S.relink(c).catch(e => console.warn('[entry] link:', e.message));      // 🆕 नाम/फ़ोन सुधारा → रिमाइंडर, बाक़ी पैसा, जॉब कार्ड में भी
     // 🎁 साथ में दी एक्सेसरीज → stock से − (सुधारने पर सिर्फ़ फ़र्क़; हटाने पर वापस)
     if (Array.isArray(b.acc) && (b.acc.length || (old?.acc || []).length)) {
       const acc = b.acc.slice(0, 20).map(a => ({ partId: txt(a.partId, 30), code: txt(a.code, 40), name: txt(a.name, 90), qty: Math.max(1, Math.min(50, Math.round(num(a.qty)) || 1)) })).filter(a => a.partId || a.code);
@@ -442,6 +444,25 @@ router.post('/service/undo', wrap(async (req, res, b) => {
     return true;
   });
   res.json({ ok });
+}));
+
+// ════════════════════════════════════════════════════════════════════════════
+// 🆕 📤 Excel में वापस भरना: क्या-क्या जाना है. file मालिक के फ़ोन/कंप्यूटर पर ही भरती है (frontend utils/xlsmBack.js), सर्वर पर नहीं आती
+// ════════════════════════════════════════════════════════════════════════════
+const XL = 'source inExcel appFields sNo customerName fatherName phone aadhar pan address district pinCode dob nomineeName vehicleModel vehicleColor engineNo chassisNo registrationNo keyNo batteryNo invoiceDate financeCompany mfgDate gift price insurance rto downPay oldVehAmt disburse swAccsr helmet fincrPay loseBaki ew dueAmount insDate insDepo insPay insNote insCo insNo email nomineePhone intim';
+const EXP = { electricity: 'ELECTRIC BILL', maintenance: 'MAINTENANCE', water: 'WATER', internet: 'INTERNET', repair: 'REPAIR', cleaning: 'CLEANING', security: 'SECURITY', tea: 'TEA', stationery: 'STATIONERY', tax: 'TAX' };
+router.get('/xl', wrap(async (req, res) => {
+  if (!isOwner(req)) throw fail(403, '🔒 यह सिर्फ़ मालिक कर सकते हैं।');
+  const StockEntry = require('../models/StockEntry'), Expense = require('../models/Expense'), Rto = require('../models/RtoRecord'), { lineFor } = require('./stockEntry'), { sheetOf } = require('../utils/inventory');
+  const [cust, rto, buy, exp] = await Promise.all([
+    Customer.find({}).select(XL).sort({ invoiceDate: 1, createdAt: 1 }).lean(),
+    Rto.find({ rtoDate: { $gt: '' } }).select('customerId sNo name rtoDate').lean(),
+    StockEntry.find({ dir: 'in', source: 'app', inExcel: { $ne: true }, undone: { $ne: true } }).sort({ date: 1, createdAt: 1 }).limit(3000).lean(),
+    Expense.find({ cancelled: { $ne: true } }).sort({ date: 1 }).lean(),
+  ]);
+  const no = {}, buys = buy.map(e => { const sheet = sheetOf(e), k = `${sheet}|${e.date}`; no[k] = (no[k] || 0) + 1; return { sheet, date: e.date, name: e.name || e.code || '', v: lineFor(e)(e, no[k] - 1) }; });
+  res.json({ cust, rto, buys, exp: exp.map(e => ({ n: String(e.label || EXP[e.category] || e.category || 'OTHER').toUpperCase(), amount: Number(e.amount) || 0, date: e.date, month: e.month })),
+    left: { sale: cust.filter(c => c.source === 'app' && !c.inExcel).length, fix: cust.filter(c => (c.appFields || []).length && !(c.source === 'app' && !c.inExcel)).length, buy: buys.length, exp: exp.length } });
 }));
 
 module.exports = router;

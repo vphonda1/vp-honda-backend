@@ -137,6 +137,7 @@ router.put('/:id', async (req, res) => {
     const mine = new Set(old?.appFields || []);
     for (const f of S.FIELDS) if (body[f] !== undefined && S.val(f, old?.[f]) !== S.val(f, body[f])) { if (S.blank(f, body[f])) mine.delete(f); else mine.add(f); }
     const customer = await Customer.findByIdAndUpdate(req.params.id, { ...body, appFields: [...mine] }, { new: true });
+    if (customer && S.linkMoved(old, customer.toObject ? customer.toObject() : customer)) await S.relink(customer.toObject ? customer.toObject() : customer).catch(e => console.warn('[customers] link:', e.message));      // 🆕 🔗 RTO, सर्विस, बाक़ी, रिमाइंडर में भी वही
     stockSyncSoon();
     res.json(customer);
   } catch (err) {
