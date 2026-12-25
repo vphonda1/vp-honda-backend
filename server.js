@@ -307,6 +307,7 @@ app.use('/api/assistant',        require('./routes/assistant'));
 // 🆕 🏍️ नई गाड़ियों का स्टॉक — Challan Excel से; बिकी गाड़ी अपने-आप हटती है
 app.use('/api/vehicle-stock',    require('./routes/vehicleStock'));
 app.use('/api/sop',              require('./routes/sop'));            // 🆕 SOP v1.2 — दैनिक रिपोर्ट, बैठक, स्टॉक मिलान
+app.use('/api/gate-pass',        require('./routes/gatePass'));       // 🆕 🚪 गेट पास: गाड़ी किसने, कब, किसको दी
 app.use('/api/rto',              require('./routes/rto'));            // 🆕 🚗 RTO बाक़ी — insurance + 3 दिन से रोज़ याद
 
 // 🆕 🔔 रिमाइंडर का सहारा — Vercel चूके तो यहाँ से; हालत और जाँच भी
