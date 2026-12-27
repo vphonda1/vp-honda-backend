@@ -295,6 +295,7 @@ app.use('/api/birthdays',        require('./routes/birthdays'));      // 🆕 �
 app.use('/api/msg',              require('./routes/msg'));            // 🆕 📨 ग्राहक को ईमेल, SMS: अपने-आप, एक साथ, एक-एक; 📇 नंबर-ईमेल की सूची
 app.use('/api/cust',             require('./routes/cust'));           // 🆕 📱 ग्राहक ऐप, दुकान की तरफ़: बातें, link, विज़िटर, सेटिंग
 app.use('/api/ew',               require('./routes/ew'));             // 🆕 🛡️ EW: कौन सी policy किस ग्राहक की
+app.use('/api/ca-report',        require('./routes/caReport'));       // 🆕 🧾 CA को तिमाही की GST रिपोर्ट, सिर्फ़ parts / सर्विस bill (सिर्फ़ मालिक)
 app.use('/api/surana',           require('./routes/surana'));         // 🆕 🤝 सुराना का Statement ↔ अपना Ledger (सिर्फ़ मालिक)
 app.use('/api/payment-tracker',  paymentTracker);
 app.use('/api/payment-receipts', paymentReceipts);
