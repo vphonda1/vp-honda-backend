@@ -22,15 +22,16 @@ const show = f => ({ id: String(f._id), fids: f.fids || [], q: f.q || '', kind: 
 function brief(kind, d = {}) {
   const tax = x => r2(n0(x?.i) + n0(x?.c) + n0(x?.s)), same = { arn: d.arn || '', filedOn: d.filedOn || '', draft: !!d.draft, from: d.from || '' };
   if (kind === 'r1') return { ...same, t: n0(d.taxed?.t || d.pdfT?.t), g: tax(d.taxed?.t ? d.taxed : d.pdfT), nil: n0(d.nil), docs: d.docN ?? null, b2b: (d.b2b || []).length };
-  if (kind === 'r3b') return { ...same, t: n0(d.taxed?.t), g: tax(d.taxed), nil: n0(d.nil), itc: tax(d.net) || tax(d.itc) };
+  if (kind === 'r3b') return { ...same, t: n0(d.taxed?.t), g: tax(d.taxed), nil: n0(d.nil), itc: tax(d.net) || tax(d.itc), cash: d.cash ? tax(d.cash) : null, late: n0(d.late) };
+  if (kind === 'chal') return { d: d.d || '', cpin: d.cpin || '', tot: n0(d.tot), i: n0(d.i), c: n0(d.c), s: n0(d.s), paid: !!d.paid, on: d.on || '', brn: d.brn || '' };      // 🆕 GST की challan
   if (kind === 'r2b') { const l = d.list || []; return { n: l.length, sup: new Set(l.map(x => x.gstin)).size, t: r2(l.reduce((s, x) => s + n0(x.t), 0)), g: r2(l.reduce((s, x) => s + tax(x), 0)) }; }
-  if (kind === 'ret') return { form: d.form || '', ack: d.ack || '', on: d.on || '', F: d.F || {}, hand: d.src === 'hand' };      // 🆕 भरी हुई ITR
+  if (kind === 'ret') return { form: d.form || '', ack: d.ack || '', on: d.on || '', F: d.F || {}, det: d.det || null, src: d.src || '', rev: !!d.rev, hand: d.src === 'hand' };      // 🆕 भरी हुई ITR
   if (kind === 'oyear') return { t: n0(d.turnover), p: n0(d.profit), fin: d.finance === undefined ? null : n0(d.finance), rows: (d.rows || []).slice(0, 40) };
   if (d.manual) return { n: n0(d.manual.n), t: r2(Object.values(d.manual.R || {}).reduce((s, x) => s + n0(x.t), 0)), g: r2(Object.values(d.manual.R || {}).reduce((s, x) => s + tax(x), 0)), hand: true };
   const l = d.bills || []; return { n: l.length, t: r2(l.reduce((s, x) => s + n0(x.t), 0)), g: r2(l.reduce((s, x) => s + tax(x), 0)) };
 }
 async function list(fy) {
-  const [fl, docs] = await Promise.all([Filing.find({ q: { $in: [...qsOf(fy), `FY${fy}`] }, kind: { $in: ['r1', 'r3b', 'r2b', 'reg', 'other', 'oyear', 'ret'] } }).lean(), Doc.find({ fys: fy }).lean()]);
+  const [fl, docs] = await Promise.all([Filing.find({ q: { $in: [...qsOf(fy), `FY${fy}`] }, kind: { $in: ['r1', 'r3b', 'r2b', 'reg', 'other', 'oyear', 'ret', 'chal'] } }).lean(), Doc.find({ fys: fy }).lean()]);
   const L = docs.map(show).sort((a, b) => (String(a.at) < String(b.at) ? 1 : -1));
   return { fy, filed: fl.map(f => ({ id: String(f._id), q: f.q, kind: f.kind, fp: f.fp || '', name: f.name, at: f.updatedAt || null, sum: brief(f.kind, f.data) })), files: L, size: docs.reduce((s, f) => s + n0(f.kept || f.size), 0) };
 }
@@ -42,7 +43,7 @@ async function save(b) {
   const buf = Buffer.from(b.b64, 'base64'); if (!buf.length) throw fail(400, 'file ख़ाली है।'); if (buf.length > MAX) throw fail(413, 'file 6 MB से बड़ी है। छोटी करके डालें।');
   const used = (await Doc.find({ fys: fys[0] }).lean()).reduce((s, f) => s + n0(f.kept || f.size), 0); if (used + buf.length > YEAR_MAX) throw fail(413, 'इस साल के काग़ज़ों की जगह (80 MB) भर गई। पुराने, बेकार काग़ज़ हटाएँ।');
   const z = await gzip(buf, { level: 9 }), gz = z.length < buf.length * 0.95, data = gz ? z : buf, ref = String(b.ref || '').replace(/\W/g, '').slice(0, 24), q = /^(20\d\d-[1-4]|FY20\d\d)$/.test(b.q || '') ? b.q : '';
-  const key = fids.length ? ['f', kind, fids[0], ext].join('|') : ['n', fys[0], kind, q, ref, name.toLowerCase(), ...(kind === 'pbill' ? [buf.length, buf.subarray(-24).toString('hex')] : [])].join('|');      // कैमरे की हर फ़ोटो का नाम एक जैसा होता है
+  const key = fids.length ? ['f', kind, fids[0], ext, ...(/^\w{1,8}$/.test(b.tag || '') ? [b.tag] : [])].join('|') : ['n', fys[0], kind, q, ref, name.toLowerCase(), ...(kind === 'pbill' ? [buf.length, buf.subarray(-24).toString('hex')] : [])].join('|');      // कैमरे की हर फ़ोटो का नाम एक जैसा होता है
   await Doc.updateOne({ key }, { $set: { key, fys, fids, q, kind, ref, name, type: TYPES[ext], size: buf.length, kept: data.length, gz, data } }, { upsert: true });
   return show(await Doc.findOne({ key }).lean());
 }

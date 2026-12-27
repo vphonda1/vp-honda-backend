@@ -20,11 +20,18 @@ const inr = v => `₹${Math.abs(r0(v)).toLocaleString('en-IN')}`, ML = ['जन�
 const dayIn = (m, d) => `${m}-${p2(Math.min(n0(d) || 1, new Date(Date.UTC(+m.slice(0, 4), +m.slice(5, 7), 0)).getUTCDate()))}`;
 
 // ── 🏦 लोन ───────────────────────────────────────────────────────────────────
+/** 🆕 "2026-10-05,33665,25305;…" → हर किस्त का मूलधन, ब्याज और उसके बाद कितना बाक़ी */
+const schOf = l => { if (typeof l.sch !== 'string' || !l.sch) return null; const a = l.sch.split(';').map(x => x.split(',')).filter(x => isD(x[0])).map(([d, p, i]) => ({ m: d.slice(0, 7), prin: n0(p), int: n0(i), emi: n0(p) + n0(i) })); let left = a.reduce((s, x) => s + x.prin, 0); for (const x of a) { left -= x.prin; x.left = Math.max(0, r2(left)); } return a.length ? a : null; };
+/** 🆕 कुल रक़म, किस्त और कुल किस्तों से ब्याज दर (साल की %). जोड़ न बैठे तो 0 */
+function rateOf(p, e, n) { if (!(p > 0 && e > 0 && n > 1) || e * n <= p) return 0; let a = 0.01, z = 60; const f = r => { const m = r / 1200, k = (1 + m) ** n; return p * m * k / (k - 1); }; if (f(z) < e) return 0; for (let i = 0; i < 60; i++) { const c = (a + z) / 2; if (f(c) > e) z = c; else a = c; } return Math.round(a * 100) / 100; }
+/** बिना ब्याज का लोन: किस्त × कुल किस्त = रक़म. ब्याज दर ख़ाली हो पर ऐसा न हो, तो बाक़ी मूलधन का अंदाज़ा नहीं लगाते */
+const free = l => n0(l.tot) > 0 && Math.abs(n0(l.amt) - n0(l.emi) * n0(l.tot)) <= n0(l.tot);
 /** from से to तक हर महीने की किस्त: { emi, int, prin, left }. बाक़ी मूलधन जिस दिन का लिखा है वहाँ से आगे भी, पीछे भी */
 function plan(l, from, to) {
+  const S = schOf(l); if (S) { const a = ix(from), z = ix(to), out = new Map(); for (const x of S) { const i = ix(x.m); if (i >= a && i <= z) out.set(x.m, { emi: x.emi, int: x.int, prin: x.prin, left: x.left }); } return out; }      // 🆕 कंपनी की छपी हुई किस्तों की सूची हो तो वही, अंदाज़ा नहीं
   const out = new Map(), r = n0(l.rate) / 1200, e = n0(l.emi), a = ix(from), z = ix(to), s = isM(l.from) ? ix(l.from) : -Infinity, stop = isM(l.end) ? ix(l.end) : Infinity; if (!(e > 0)) return out;
   const put = (i, v) => { if (i >= a && i <= z && i >= s && i <= stop) out.set(mon(i), v); }; let b = null, x = 0;
-  if (n0(l.left) > 0 && isD(l.at)) { b = ix(l.at) - (+l.at.slice(8, 10) >= (n0(l.day) || 1) ? 0 : 1); x = n0(l.left); } else if (n0(l.amt) > 0 && isM(l.from)) { b = ix(l.from) - 1; x = n0(l.amt); }
+  if (n0(l.left) > 0 && isD(l.at)) { b = ix(l.at) - (+l.at.slice(8, 10) >= (n0(l.day) || 1) ? 0 : 1); x = n0(l.left); } else if (n0(l.amt) > 0 && isM(l.from) && (r > 0 || free(l))) { b = ix(l.from) - 1; x = n0(l.amt); }
   if (b === null) { for (let i = a; i <= z; i++) put(i, { emi: e, int: 0, prin: e, left: null }); return out; }
   for (let i = b, y = x; i >= a; i--) { const was = (y + e) / (1 + r), int = was * r; put(i, { emi: e, int, prin: e - int, left: y }); y = was; }
   for (let i = b + 1, y = x; i <= z && y > 0.5; i++) { const int = y * r, prin = Math.min(y, e - int); if (prin <= 0) { put(i, { emi: e, int: e, prin: 0, left: y, bad: 1 }); continue; } y -= prin; put(i, { emi: int + prin, int, prin, left: y }); }
@@ -35,8 +42,8 @@ const restOf = (x, e, r) => (!(x > 0.5) ? 0 : !(e > 0) || e <= x * r ? null : r 
 /** आज की हालत: कितना बाक़ी, अगली किस्त कब, कब पूरा होगा */
 function nowOf(l, today) {
   const cur = today.slice(0, 7), off = isM(l.end) && l.end < cur; if (l.k === 'od') return { left: n0(l.left), next: null, off };
-  const P = plan(l, mon(ix(cur) - 1), cur), paid = today >= dayIn(cur, l.day), x = P.get(paid ? cur : mon(ix(cur) - 1))?.left, left = off ? 0 : x === undefined || x === null ? (n0(l.left) || null) : r2(x), r = n0(l.rate) / 1200, rest = left === null ? null : restOf(left, n0(l.emi), r), nm = paid ? mon(ix(cur) + 1) : cur;
-  return { left, rest, over: rest ? mon(ix(nm) + rest - 1) : null, next: off || rest === 0 ? null : dayIn(nm, l.day), off, bad: left !== null && n0(l.emi) > 0 && r > 0 && n0(l.emi) <= left * r };
+  const P = plan(l, mon(ix(cur) - 1), cur), paid = today >= dayIn(cur, l.day), x = P.get(paid ? cur : mon(ix(cur) - 1))?.left, left = off ? 0 : x === undefined || x === null ? (n0(l.left) || n0(l.cr) || null) : r2(x), r = n0(l.rate) / 1200, rest = left === null || (left > 0.5 && !r && !free(l)) ? null : restOf(left, n0(l.emi), r), nm = paid ? mon(ix(cur) + 1) : cur;
+  return { ...(!off && n0(l.cr) && left === n0(l.cr) ? { cr: 1 } : {}), left, rest, over: rest ? mon(ix(nm) + rest - 1) : null, next: off || rest === 0 ? null : dayIn(nm, l.day), off, bad: left !== null && n0(l.emi) > 0 && r > 0 && n0(l.emi) <= left * r };
 }
 
 const INT = /interest|ब्याज|byaj|\bod\s*(a\/?c|acc|int|charge|limit)|bank\s*charge|bajaj\s*fin/i, EMI = /\bemi\b|\bloan\b|किस्त|लोन/i;
@@ -130,8 +137,9 @@ let seen = '';                    // आज की सुबह वाली स
 const edit = async f => { const d = await Book.findOne({ key: 'main' }).lean(), set = await f(d || { loans: [], hand: {}, feed: {} }); await Book.updateOne({ key: 'main' }, { $set: set }, { upsert: true }); clear(); seen = ''; };
 async function saveLoan(b) {
   await edit(d => {
-    const loans = [...(d.loans || [])], i = loans.findIndex(x => x.id === b.id), old = loans[i], k = b.k === 'od' ? 'od' : 'emi', l = { id: old?.id || require('crypto').randomBytes(5).toString('hex'), k, n: txt(b.n, 40), use: USE[b.use] ? b.use : 'me', ac: txt(b.ac, 40), emi: num(b.emi, 'किस्त की रक़म'), day: num(b.day, 'किस्त की तारीख़', 31), rate: num(b.rate, 'ब्याज दर', 60), left: num(b.left, 'बाक़ी रक़म'), amt: num(b.amt, 'कुल लोन'), lim: num(b.lim, 'OD की limit'), mi: num(b.mi, 'महीने का ब्याज'), from: isM(b.from) ? b.from : undefined, end: isM(b.end) ? b.end : undefined, no: noOf(b.no) || undefined, l4: A.last4(b.no) || (/^\d{4}$/.test(b.l4 || '') ? b.l4 : undefined), aid: /^\w{1,12}$/.test(b.aid || '') ? b.aid : undefined, tot: num(b.tot, 'कुल किस्त', 600), ifsc: ifscOf(b.ifsc) || undefined, br: txt(b.br, 40) || undefined, sid: /^\w{1,8}$/.test(b.sid || '') ? b.sid : undefined };
+    const loans = [...(d.loans || [])], i = loans.findIndex(x => x.id === b.id), old = loans[i], k = b.k === 'od' ? 'od' : 'emi', l = { id: old?.id || require('crypto').randomBytes(5).toString('hex'), k, n: txt(b.n, 40), use: USE[b.use] ? b.use : 'me', ac: txt(b.ac, 40), emi: num(b.emi, 'किस्त की रक़म'), day: num(b.day, 'किस्त की तारीख़', 31), rate: num(b.rate, 'ब्याज दर', 60), left: num(b.left, 'बाक़ी रक़म'), amt: num(b.amt, 'कुल लोन'), lim: num(b.lim, 'OD की limit'), mi: num(b.mi, 'महीने का ब्याज'), from: isM(b.from) ? b.from : undefined, end: isM(b.end) ? b.end : undefined, no: noOf(b.no) || undefined, l4: A.last4(b.no) || (/^\d{4}$/.test(b.l4 || '') ? b.l4 : undefined), aid: /^\w{1,12}$/.test(b.aid || '') ? b.aid : undefined, tot: num(b.tot, 'कुल किस्त', 600), sch: old?.sch, cr: old?.cr, ifsc: ifscOf(b.ifsc) || undefined, br: txt(b.br, 40) || undefined, sid: /^\w{1,8}$/.test(b.sid || '') ? b.sid : undefined };
     if (!l.n) throw fail(400, 'लोन का नाम लिखें।'); if (b.l4 && !l.l4) throw fail(400, 'खाते के सिर्फ़ आख़िरी 4 अंक लिखें।'); if (b.no && !l.no) throw fail(400, 'खाता नंबर ठीक से लिखें।'); if (b.ifsc && !l.ifsc) throw fail(400, 'IFSC 11 अक्षर का होता है, जैसे SBIN0001234।'); if (l.tot) l.tot = Math.round(l.tot); if (k === 'emi' && !l.emi) throw fail(400, 'महीने की किस्त भरें।'); if (l.day) l.day = Math.max(1, Math.round(l.day)); if (!old && loans.length >= 20) throw fail(400, '20 से ज़्यादा लोन नहीं।');
+    if (k === 'emi' && !l.rate) l.rate = rateOf(n0(l.amt), n0(l.emi), n0(l.tot)) || undefined;      // 🆕 दर न पता हो पर बाक़ी तीन बातें हों तो निकल आती है
     if (l.left) { const same = old && old.left === l.left && isD(old.at); l.at = same ? old.at : ist().slice(0, 10); if (same && old.src) l.src = old.src; }          // बाक़ी रक़म जिस दिन लिखी, उसी दिन की
     const x = Object.fromEntries(Object.entries(l).filter(([, v]) => v !== undefined)); if (i < 0) loans.push(x); else loans[i] = x; return { loans };
   });
@@ -149,10 +157,14 @@ const dropAcc = id => edit(d => ({ acs: (d.acs || A.ACS).filter(a => a.id !== id
 async function learn(b) {
   let id = String(b.id || ''); const no = noOf(b.no), l4 = A.last4(no) || (/^\d{4}$/.test(b.l4 || '') ? b.l4 : ''), got = { no, l4, ifsc: ifscOf(b.ifsc), br: txt(b.br, 40) }, val = (v, max) => { const x = Number(v); return Number.isFinite(x) && x > 0 && x <= max ? r2(x) : undefined; };
   await edit(d => {
-    const acs = [...(d.acs || A.ACS)], loans = [...(d.loans || [])], i = acs.findIndex(a => a.id === id); if (i >= 0) { const a = { ...acs[i] }; if (!a.no) for (const k of ['no', 'l4']) if (got[k]) a[k] = got[k]; for (const k of ['ifsc', 'br']) if (!a[k] && got[k]) a[k] = got[k]; acs[i] = a; return { acs }; }
+    const acs = [...(d.acs || A.ACS)], loans = [...(d.loans || [])], i = acs.findIndex(a => a.id === id); if (i >= 0) { const a = { ...acs[i] }; if (!a.no) for (const k of ['no', 'l4']) if (got[k]) a[k] = got[k]; for (const k of ['ifsc', 'br']) if (!a[k] && got[k]) a[k] = got[k]; if (a.jt === undefined && b.jt) a.jt = 1; acs[i] = a; return { acs }; }
     let j = loans.findIndex(l => l.id === id || (b.sid && l.sid === b.sid)); if (j < 0) { if (!b.sid || !txt(b.n, 40)) throw fail(400, 'यह खाता नहीं मिला।'); loans.push({ id: require('crypto').randomBytes(5).toString('hex'), k: b.k === 'od' ? 'od' : 'emi', n: txt(b.n, 40), use: USE[b.use] ? b.use : 'me', ac: txt(b.ac, 40), ...(/^\w{1,12}$/.test(b.aid || '') ? { aid: b.aid } : {}), sid: txt(b.sid, 8) }); j = loans.length - 1; }
     const l = { ...loans[j] }; id = l.id; if (!l.no) for (const k of ['no', 'l4']) if (got[k]) l[k] = got[k]; for (const k of ['ifsc', 'br']) if (!l[k] && got[k]) l[k] = got[k];
     const rate = val(b.rate, 60), lim = val(b.lim, 1e10), emi = val(b.emi, 1e8), left = Number(b.left); if (!l.rate && rate) l.rate = rate; if (!l.lim && lim && l.k === 'od') l.lim = lim; if (!l.emi && emi && l.k !== 'od') l.emi = emi; if (!l.day && val(b.day, 31) && l.k !== 'od') l.day = Math.round(b.day);
+    // 🆕 लोन की पूरी बात: कुल रक़म, कितनी किस्तें, कब से कब तक, आगे की छपी हुई सूची, किस खाते से कटती है
+    const amt = val(b.amt, 1e10), tot = val(b.tot, 600), cr = val(b.cr, 1e10), pay = /^\d{4}$/.test(b.pay || '') && acs.find(a => (A.last4(a.no) || a.l4) === b.pay); if (!l.amt && amt) l.amt = amt; if (!l.tot && tot && l.k !== 'od') l.tot = Math.round(tot); if (!l.from && isM(b.from) && l.k !== 'od') l.from = b.from; if (cr) l.cr = cr; if (pay) { l.aid = pay.id; l.ac = pay.n; }
+    if (typeof b.sch === 'string' && /^(20\d\d-\d\d-\d\d,\d+,\d+;?){1,400}$/.test(b.sch)) { const first = b.sch.slice(0, 10), was = String(l.sch || '').split(';').filter(x => x && x.slice(0, 10) < first); l.sch = [...was, b.sch.replace(/;$/, '')].join(';'); }
+    if (!l.rate && l.k !== 'od') { const r = rateOf(n0(l.amt), n0(l.emi), n0(l.tot)); if (r) l.rate = r; }
     if (Number.isFinite(left) && left >= 0 && left < 1e10 && isD(b.at) && !(isD(l.at) && l.at > b.at)) { l.left = r2(left); l.at = b.at; l.src = 'bank'; } loans[j] = l; return { loans };
   });
   return id;
