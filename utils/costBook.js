@@ -15,7 +15,7 @@ const r2 = n => Math.round((Number(n) || 0) * 100) / 100, mk = r => `${r.y}-${St
 /** ऐप में डाला ख़र्च जो Excel की उसी महीने की सूची में (उसी रक़म से) नहीं मिलता */
 async function appOnly(book) {
   const E = mongoose.models.Expense; if (!E) return [];
-  const l = await E.find({ cancelled: { $ne: true } }).select('category label amount date month notes').lean(), left = new Map();
+  const l = await E.find({ cancelled: { $ne: true } }).select('category label place amount date month notes').lean(), left = new Map();
   for (const x of book?.rows || []) if (x.k === 'other' || x.k === 'gift') { const k = `${x.m}|${r2(x.a)}`; left.set(k, (left.get(k) || 0) + 1); }
   return l.filter(e => { const k = `${e.month}|${r2(e.amount)}`, n = left.get(k) || 0; if (n) { left.set(k, n - 1); return false; } return true; });
 }
@@ -46,6 +46,6 @@ async function save(b, by) {
 }
 async function get() {
   const b = await CostBook.findOne({ key: 'main' }).select('-_id rows sums diffs file at').lean(), app = await appOnly(b);
-  return { rows: b?.rows || [], diffs: b?.diffs || [], file: b?.file || '', at: b?.at || '', app: app.map(e => ({ m: e.month, d: e.date, n: e.label || e.category, cat: e.category, a: e.amount, t: e.notes || '' })) };
+  return { rows: b?.rows || [], diffs: b?.diffs || [], file: b?.file || '', at: b?.at || '', app: app.map(e => ({ m: e.month, d: e.date, n: e.label || e.category, cat: e.category, p: e.place || '', a: e.amount, t: e.notes || '' })) };
 }
 module.exports = { withCosts, save, get, FIELDS: Object.values(F) };
