@@ -22,6 +22,7 @@ const LABEL = {
   reminderpushes: '🔔 भेजे गए रिमाइंडर (120 दिन)', reminderruns: '⏰ रिमाइंडर कब चले (15 दिन)', paymenttrackers: '💵 बाक़ी पैसा', paymentreceipts: '🧾 रसीदें', vehiclestocks: '🏍️ गाड़ी स्टॉक', stockchallans: '🏍️ चलान', oldbikes: '🏍️ पुरानी गाड़ियाँ',
   pnlmonths: '📊 P&L', pricelists: '🏷️ Price List (आख़िरी 12)', visitors: '🚶 Visitor', pickupdrops: '🚚 Pickup-Drop', appointments: '📅 बुकिंग', quotations: '📝 Quotation', vpdocsentlogs: '📤 भेजे गए दस्तावेज़', pushsubscriptions: '📲 जुड़े फ़ोन',
   partdemands: '📝 Parts की डिमांड', partphotos: '📷 गाड़ी की फ़ोटो पर part के निशान', partfits: '✔ किस गाड़ी में कौन सा part', custaccounts: '📱 ग्राहक ऐप: खाते', custthreads: '📱 ग्राहक ऐप: बातें (2 साल)', custcodes: '📱 ग्राहक ऐप: code (अपने-आप मिटते हैं)', custnews: '📱 ग्राहक ऐप: भेजी सूचनाएँ (6 महीने)', contactinfos: '📇 नंबर किसका, ईमेल', msglogs: '📨 भेजे संदेश', msgcamps: '📨 एक साथ भेजे संदेश',
+  ownerbooks: '💼 मालिक का हिसाब: खाते, लोन', ownerfiles: '📂 मालिक के काग़ज़ (स्टेटमेंट, GST, लोन)', gstfilings: '🧾 GST और बैंक का पढ़ा हुआ हिसाब', purchasebills: '📸 ख़रीद के पक्के बिल',
   authaccounts: '🔐 login', shopsettings: '⚙️ सेटिंग्स', errorlogs: '🩺 गड़बड़ियाँ (14 दिन)', notificationlogs: '🔔 पुराने notification', appnotifications: '🔔 पुराने notification', smslogs: '📱 SMS',
 };
 const FIN_LABEL = { auditlogs: '📜 किसने क्या बदला (audit log)', backups: '🗂️ backup', loans: '💳 loan', emischedules: '📅 EMI', applications: '📝 आवेदन', completeapplications: '📝 पूरे आवेदन', drafts: '📝 अधूरे आवेदन' };

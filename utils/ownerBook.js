@@ -4,12 +4,13 @@
 //   build(fy)    अप्रैल fy से मार्च fy+1 का हर महीना, लोन, पेंशन, और क्या भरना बाक़ी है → pages/OwnerBookPage.jsx
 //   forYear(fy)  वही, साल के जोड़ में → साल की ITR (routes/caReport.js)
 //   plan(loan)   किस्त में कितना ब्याज, कितना मूलधन. ब्याज ख़र्च है; मूलधन अपना ही उधार चुकाना है, ख़र्च नहीं
+//   saveAcc / saveLoan / learn / assign   बैंक खाते और लोन; स्टेटमेंट में मिला नंबर, ब्याज दर, बाक़ी रक़म अपने-आप भरना
 //   pull(app)    MD Automobile / फ़ाइनेंस ऐप से महीने के जोड़ (वहाँ utils/ownerLink.js जवाब देता है)
-//   morning()    एक दिन पहले किस्त की याद, और महीने की शुरुआत में पिछले महीने का हिसाब: सिर्फ़ मालिक के फ़ोन पर
+//   morning()    एक दिन पहले किस्त की याद, महीने की शुरुआत में पिछले महीने का हिसाब, तिमाही के बाद GST और साल की ITR की याद: सिर्फ़ मालिक के फ़ोन पर
 // VP Honda का मुनाफ़ा utils/trueProfit.js वाला ही ("रोज़ की दुकान"); घर का ख़र्च और एक बार का सामान अलग पंक्ति में.
-// OD का ब्याज: "साल की ITR" में डाला स्टेटमेंट उस महीने का हो तो उसी से, नहीं तो अंदाज़ा (src 'est').
+// कौन सा स्टेटमेंट किस खाते का, और किस्त कब कटी: utils/ownerAcs.js. OD का ब्याज स्टेटमेंट से, उस महीने का न हो तो अंदाज़ा (src 'est').
 // ════════════════════════════════════════════════════════════════════════════
-const Book = require('../models/OwnerBook');
+const Book = require('../models/OwnerBook'), A = require('./ownerAcs');
 const APPS = { md: 'MD Automobile', fin: 'फ़ाइनेंस' }, USE = { biz: 'धंधे का', home: 'घर का', me: 'पर्सनल' };
 const n0 = v => Number(v) || 0, r2 = v => Math.round(n0(v) * 100) / 100, r0 = v => Math.round(n0(v)), p2 = v => String(v).padStart(2, '0'), sum = (l, f) => r2(l.reduce((t, x) => t + n0(f(x)), 0));
 const isM = v => /^20\d\d-(0[1-9]|1[0-2])$/.test(String(v || '')), isD = v => /^20\d\d-\d\d-\d\d$/.test(String(v || '')) && !Number.isNaN(Date.parse(v)), ix = m => +m.slice(0, 4) * 12 + +m.slice(5, 7) - 1, mon = i => `${Math.floor(i / 12)}-${p2(i % 12 + 1)}`;
@@ -38,25 +39,7 @@ function nowOf(l, today) {
   return { left, rest, over: rest ? mon(ix(nm) + rest - 1) : null, next: off || rest === 0 ? null : dayIn(nm, l.day), off, bad: left !== null && n0(l.emi) > 0 && r > 0 && n0(l.emi) <= left * r };
 }
 
-// ── 🏦 बैंक स्टेटमेंट से ब्याज, charge और पेंशन (utils/bankMatch.js का छोटा रूप: दिन.रक़म.किस्म) ──
-const D0 = Date.UTC(2024, 0, 1), idOf = (acc, name) => { if (acc) return String(acc); let h = 7; for (const c of String(name)) h = (h * 31 + c.charCodeAt(0)) % 9973; return String(h).padStart(4, '0'); };
-function banksOf(docs) {
-  const man = docs.find(d => d.kind === 'itr')?.data?.acType || {}, by = new Map();
-  for (const d of docs) { const x = d.data || {}; if (d.kind !== 'bank' || !x.tx) continue; const id = idOf(x.acc, d.name), b = by.get(id) || { id, type: man[id] || '', bank: '', span: [], m: new Map() }; b.type ||= x.type || ''; b.bank ||= x.bank || ''; b.span.push([String(x.from).slice(0, 7), String(x.to).slice(0, 7)]);
-    for (const t of String(x.tx).split(';')) { const [n, a, k] = t.split('.'); if (!a || !/^[igp]/.test(k || '')) continue; const m = new Date(D0 + parseInt(n, 36) * 864e5).toISOString().slice(0, 7), v = parseInt(a, 36) / 100, g = b.m.get(m) || { int: 0, chg: 0, pen: 0 }; if (k[0] === 'p') g.pen += Math.max(0, v); else g[k[0] === 'i' ? 'int' : 'chg'] += Math.max(0, -v); b.m.set(m, g); }
-    by.set(id, b); }
-  return [...by.values()];
-}
-const covers = (b, m) => b.span.some(([a, z]) => m >= a && m <= z), at = (b, m) => b.m.get(m) || { int: 0, chg: 0, pen: 0 };
 const INT = /interest|ब्याज|byaj|\bod\s*(a\/?c|acc|int|charge|limit)|bank\s*charge|bajaj\s*fin/i, EMI = /\bemi\b|\bloan\b|किस्त|लोन/i;
-/** कौन सा स्टेटमेंट किस लोन का: आख़िरी 4 अंक, फिर बैंक का नाम, फिर जो बचे उसी क्रम में (दो बार न गिने) */
-function pair(loans, banks) {
-  const M = new Map(), free = new Set(banks.filter(b => ['od', 'loan'].includes(b.type))), take = (l, b) => { if (b) { M.set(l.id, b); free.delete(b); } };
-  for (const l of loans) if (l.l4) take(l, [...free].find(b => b.id === l.l4));
-  const od = loans.filter(l => l.k === 'od' && !M.has(l.id)); for (const l of od) take(l, [...free].find(b => b.type === 'od' && b.bank && l.n.toLowerCase().includes(b.bank.toLowerCase())));
-  for (const l of od) if (!M.has(l.id)) take(l, [...free].find(b => b.type === 'od'));
-  return { M, extra: [...free].filter(b => b.type === 'od') };
-}
 
 // ── 📊 पूरा हिसाब ──
 function compute(fy, { P = { none: true }, doc = null, docs = [], costs = [], today }) {
@@ -64,23 +47,33 @@ function compute(fy, { P = { none: true }, doc = null, docs = [], costs = [], to
   const got = (app, m) => (feed[app]?.m?.[m] ? { ...feed[app].m[m], src: 'link' } : hand[m]?.[app] !== undefined && hand[m][app] !== null ? { profit: n0(hand[m][app]), src: 'hand' } : null), any = app => !!Object.keys(feed[app]?.m || {}).length || Object.values(hand).some(h => h?.[app] !== undefined && h[app] !== null);
   const pick = doc?.pick || 'auto', finOn = any('fin'), mdFin = Object.values(feed.md?.m || {}).some(x => n0(x.finance)), way = pick !== 'auto' ? pick : finOn ? 'fin' : mdFin ? 'md' : 'fin';
   const finOf = m => { const a = got('fin', m), b = got('md', m)?.finance, A = way !== 'md' && a, B = way !== 'fin' && b !== undefined; return A || B ? { ...(A || {}), p: r2((A ? a.profit : 0) + (B ? b : 0)), src: A ? a.src : 'md' } : null; };
-  const banks = banksOf(docs), { M: stmt, extra } = pair(loans, banks), biz = loans.filter(l => l.use === 'biz'), own = loans.filter(l => l.use !== 'biz'), plans = new Map(loans.filter(l => l.k !== 'od').map(l => [l.id, plan(l, `${fy}-04`, z)]));
+  const acs = doc?.acs || A.ACS, banks = A.group(docs, acs, loans), stmt = new Map(loans.map(l => [l.id, banks.find(b => b.to === l.id)]).filter(x => x[1])), extra = banks.filter(b => !b.to && b.type === 'od'), { covers, at } = A, biz = loans.filter(l => l.use === 'biz'), own = loans.filter(l => l.use !== 'biz'), plans = new Map(loans.filter(l => l.k !== 'od').map(l => [l.id, plan(l, `${fy}-04`, z)]));
   const live = (l, m) => !(isM(l.from) && m < l.from) && !(isM(l.end) && m > l.end);
   /** उस महीने का ब्याज: स्टेटमेंट → किस्त का हिसाब → अंदाज़ा */
   const intOf = (l, m) => { const b = stmt.get(l.id); if (b && covers(b, m)) { const x = at(b, m); return { v: r2(x.int + x.chg), src: 'bank' }; } if (l.k !== 'od') { const x = plans.get(l.id).get(m); return { v: r2(x?.int), src: 'plan' }; } return !live(l, m) ? { v: 0, src: 'est' } : n0(l.mi) ? { v: n0(l.mi), src: 'est' } : { v: r2(n0(l.left) * n0(l.rate) / 1200), src: 'est' }; };
+  /** उस महीने किस्त में असल में कितना गया: लोन का अपना स्टेटमेंट → किस्त का हिसाब. चूकी किस्त में मूलधन घटा नहीं, ब्याज जुड़कर बढ़ा (इसलिए ऋण में) */
+  const gone = (l, m) => { const b = stmt.get(l.id); if (b && covers(b, m) && (m < cur || b.to_ >= dayIn(m, l.day))) { const x = at(b, m); return { emi: r2(x.cr), prin: r2(x.cr - x.int - x.chg) }; } const x = plans.get(l.id).get(m); return { emi: r2(x?.emi), prin: r2(x?.prin) }; };
   const rows = months.map(m => {
     const v = vp.get(m) || null, md = got('md', m), fin = finOf(m), ints = biz.map(l => ({ id: l.id, n: l.n, ...intOf(l, m) })).filter(x => x.v), chg = sum(banks.filter(b => b.type === 'cur' && covers(b, m)), b => at(b, m).int + at(b, m).chg);
-    for (const b of extra) if (covers(b, m)) { const x = at(b, m); if (x.int + x.chg) ints.push({ id: b.id, n: `OD …${b.id}`, v: r2(x.int + x.chg), src: 'bank' }); } if (chg) ints.push({ id: 'chg', n: 'चालू खाते के बैंक charge', v: chg, src: 'bank' });
+    for (const b of extra) if (covers(b, m)) { const x = at(b, m); if (x.int + x.chg) ints.push({ id: b.id, n: `OD …${b.l4 || b.id.slice(1)}`, v: r2(x.int + x.chg), src: 'bank' }); } if (chg) ints.push({ id: 'chg', n: 'चालू खाते के बैंक charge', v: chg, src: 'bank' });
     // Excel के ख़र्च में ब्याज पहले से लिखा हो तो उतना दो बार मत घटाओ
     const all = sum(ints, x => x.v), noted = Math.min(all, sum(costs.filter(c => c.m === m && c.k === 'other' && INT.test(c.n || '')), c => c.a)), int = r2(all - noted), none = !v && !md && !fin, biz1 = none ? null : r2((v ? v.run : 0) + (md ? md.profit : 0) + (fin ? fin.p : 0) - int);
-    const pb = sum(banks, b => (covers(b, m) ? at(b, m).pen : 0)), ps = doc?.pens, pen = pb || (ps && n0(ps.a) && !(isM(ps.from) && m < ps.from) ? n0(ps.a) : 0), emis = own.map(l => (l.k === 'od' ? { id: l.id, n: `${l.n} का ब्याज`, v: intOf(l, m).v } : { id: l.id, n: `${l.n} की किस्त`, v: r2(plans.get(l.id).get(m)?.emi) })).filter(x => x.v), prins = biz.filter(l => l.k !== 'od').map(l => ({ id: l.id, n: `${l.n} का मूलधन`, v: r2(plans.get(l.id).get(m)?.prin) })).filter(x => x.v);
+    const pb = sum(banks, b => (covers(b, m) ? at(b, m).pen : 0)), ps = doc?.pens, pen = pb || (ps && n0(ps.a) && !(isM(ps.from) && m < ps.from) ? n0(ps.a) : 0), emis = own.map(l => (l.k === 'od' ? { id: l.id, n: `${l.n} का ब्याज`, v: intOf(l, m).v } : { id: l.id, n: `${l.n} की किस्त`, v: gone(l, m).emi })).filter(x => x.v), prins = biz.filter(l => l.k !== 'od').map(l => { const v = gone(l, m).prin; return { id: l.id, n: v < 0 ? `${l.n}: किस्त नहीं कटी, ब्याज उधार में जुड़ा` : `${l.n} का मूलधन`, v }; }).filter(x => x.v);
     const home = v ? n0(v.home) : 0, once = v ? n0(v.once) : 0, out = r2(home + once + sum(emis, x => x.v) + sum(prins, x => x.v));
-    return { m, live: m === cur, vp: v && { p: r2(v.run), veh: v.veh, inc: v.inc, car: v.car, pay: r2(v.pay - v.home), other: r2(v.other - v.once), gift: v.gift, used: v.used }, md: md && { p: r2(md.profit), sale: md.sale ?? null, n: md.n ?? null, got: md.got ?? null, src: md.src }, fin: fin && { p: fin.p, emi: fin.emi ?? null, int: fin.int ?? null, fees: fin.fees ?? null, given: fin.given ?? null, loss: fin.loss ?? null, src: fin.src }, ints, noted, int, biz: biz1, pen: r2(pen), penSrc: pb ? 'bank' : 'set', home, once, emis, prins, out, left: biz1 === null ? null : r2(biz1 + pen - out) };
+    return { m, live: m === cur, vp: v && { p: r2(v.run), veh: v.veh, inc: v.inc, car: v.car, pay: r2(v.pay - v.home), other: r2(v.other - v.once), gift: v.gift, used: v.used }, md: md && { p: r2(md.profit), cost: md.cost ?? null, sale: md.sale ?? null, n: md.n ?? null, got: md.got ?? null, src: md.src }, fin: fin && { p: fin.p, emi: fin.emi ?? null, int: fin.int ?? null, fees: fin.fees ?? null, given: fin.given ?? null, loss: fin.loss ?? null, cost: fin.cost ?? null, src: fin.src }, ints, noted, int, biz: biz1, pen: r2(pen), penSrc: pb ? 'bank' : 'set', home, once, emis, prins, out, left: biz1 === null ? null : r2(biz1 + pen - out) };
   });
   const S = f => sum(rows, f), tot = { vp: S(x => x.vp?.p), md: S(x => x.md?.p), fin: S(x => x.fin?.p), int: S(x => x.int), biz: S(x => x.biz), pen: S(x => x.pen), home: S(x => x.home), once: S(x => x.once), emi: S(x => sum(x.emis, e => e.v)), prin: S(x => sum(x.prins, e => e.v)), left: S(x => x.left), good: rows.filter(x => !x.live && x.biz > 0).length, all: rows.filter(x => !x.live && x.biz !== null).length };
-  const L = loans.map(l => { const pl = plans.get(l.id), use = months.map(m => intOf(l, m)), b = stmt.get(l.id), last = months.at(-1), close = !pl ? null : isM(l.end) && l.end < last ? 0 : pl.get(last)?.left ?? null; return { ...l, now: nowOf(l, today), stmt: b?.id || null, y: { int: sum(use, x => x.v), est: use.filter(x => x.src === 'est' && x.v).length, bank: use.filter(x => x.src === 'bank').length, prin: pl ? sum(months, m => pl.get(m)?.prin) : 0, emi: pl ? sum(months, m => pl.get(m)?.emi) : 0, close: close === null ? null : r2(close) } }; });
+  const payOf = l => { const a = acs.find(x => x.id === l.aid) || acs.find(x => x.n === l.ac || (l.ac === 'SBI पर्सनल खाता' && x.id === 'sbper') || (l.ac === 'SBI सेविंग खाता' && x.id === 'sbsav')) || acs.find(x => x.l4 && String(l.ac || '').includes(x.l4)); return a && banks.find(b => b.to === a.id); }, taken = new Set();
+  const L = loans.map(l => { const pl = plans.get(l.id), use = months.map(m => intOf(l, m)), b = stmt.get(l.id), last = months.at(-1), close = !pl ? null : isM(l.end) && l.end < last ? 0 : pl.get(last)?.left ?? null; const w = nowOf(l, today), pay = payOf(l), n = countOf(l, w); return { ...l, l4: A.last4(l.no) || l.l4 || '', now: w, payer: pay?.to || '', ...n, log: pl ? A.logOf(l, pl, { pay, own: b, all: banks.filter(g => !['od', 'loan'].includes(g.type)), taken, today, dayIn }) : [], st: A.view(b, months), stmt: b ? b.l4 || b.id : null, y: { int: sum(use, x => x.v), est: use.filter(x => x.src === 'est' && x.v).length, bank: use.filter(x => x.src === 'bank').length, prin: pl ? sum(months, m => gone(l, m).prin) : 0, emi: pl ? sum(months, m => gone(l, m).emi) : 0, close: close === null ? null : r2(close) } }; });
   const on = L.filter(l => !l.now.off), side = u => sum(on.filter(l => (l.use === 'biz') === u), l => l.now.left);
-  return { fy, today, cur, months, rows, tot, loans: L, debt: { biz: side(true), own: side(false), emi: sum(on.filter(l => l.k !== 'od'), l => l.emi) }, pens: doc?.pens || null, hand, pick, way, mdFin, need: { loans: loans.length > 0, pens: !!n0(doc?.pens?.a) || rows.some(r => r.penSrc === 'bank' && r.pen), md: any('md'), fin: finOn || (way === 'md' && mdFin) }, apps: Object.fromEntries(Object.keys(APPS).map(k => [k, { at: feed[k]?.at || null, err: feed[k]?.err || '', name: feed[k]?.name || '', months: Object.keys(feed[k]?.m || {}).length }])), be: evenOf(P, rows, cur), why: whyOf(P, months, cur), ...stand(P, feed, on), note: notesOf({ P, rows, L, way, mdFin, finOn, costs }), noVp: !!P.none, miss: P.miss || [] };
+  return { fy, today, cur, months, rows, tot, loans: L, debt: { biz: side(true), own: side(false), emi: sum(on.filter(l => l.k !== 'od'), l => l.emi) }, acs: acs.map(a => ({ ...a, l4: A.last4(a.no) || a.l4 || '', ...pick0(A.view(banks.find(b => b.to === a.id), months), a) })), loose: banks.filter(b => !b.to).map(b => ({ id: b.id, type: b.type, bank: b.bank, ...A.view(b, months) })), pensLog: A.pensOf(banks), pens: doc?.pens || null, hand, pick, way, mdFin, need: { loans: loans.length > 0, pens: !!n0(doc?.pens?.a) || rows.some(r => r.penSrc === 'bank' && r.pen), md: any('md'), fin: finOn || (way === 'md' && mdFin), stm: { n: acs.filter(a => banks.some(b => b.to === a.id)).length + L.filter(l => l.k === 'od' && stmt.has(l.id)).length, all: acs.length + L.filter(l => l.k === 'od' && !l.now.off).length } }, apps: Object.fromEntries(Object.keys(APPS).map(k => [k, { at: feed[k]?.at || null, err: feed[k]?.err || '', name: feed[k]?.name || '', months: Object.keys(feed[k]?.m || {}).length }])), be: evenOf(P, rows, cur), why: whyOf(P, months, cur), ...stand(P, feed, on), note: notesOf({ P, rows, L, way, mdFin, finOn, costs }), noVp: !!P.none, miss: P.miss || [] };
+}
+/** view का l4 तभी, जब खाते में ख़ुद का न लिखा हो */
+const pick0 = (v, a) => ({ ...v, l4: A.last4(a.no) || a.l4 || v.l4 });
+/** कुल कितनी किस्त, कितनी चुकीं: 'कुल किस्त' लिखी हो तो उससे, नहीं तो पहली किस्त के महीने से */
+function countOf(l, w) {
+  if (l.k === 'od') return {}; const tot = n0(l.tot); if (w.off || w.rest === 0) return { total: tot || null, paid: tot || null }; if (tot && w.rest !== null) return { total: tot, paid: Math.max(0, tot - w.rest) };
+  if (!isM(l.from) || !w.next) return { total: tot || null, paid: null }; const paid = Math.max(0, ix(w.next.slice(0, 7)) - ix(l.from)); return { total: tot || (w.rest !== null ? paid + w.rest : null), paid };
 }
 /** महीने में कितनी गाड़ी बिकें तो पक्का ख़र्च निकले: पिछले 6 पूरे महीनों से */
 function evenOf(P, rows, cur) {
@@ -103,7 +96,7 @@ function stand(P, feed, loans) {
 function notesOf({ P, rows, L, way, mdFin, finOn, costs }) {
   const N = [], add = (lv, t, x, to = '') => N.push({ lv, t, x, to }), gone = rows.filter(r => !r.live && !r.vp).map(r => monL(r.m));
   if (P.none) add('red', 'VP Honda का हिसाब नहीं आया', 'इंपोर्ट केंद्र में Veh Details वाली Excel एक बार चुनें।', '/data-import'); else if (gone.length) add('red', `VP Honda: ${gone.length} महीने Excel में नहीं हैं`, `${gone.join(', ')}। नई Excel इंपोर्ट केंद्र में डालें।`, '/data-import');
-  const est = L.filter(l => l.k === 'od' && l.use === 'biz' && l.y.est); if (est.length) add('amber', `${est.map(l => l.n).join(', ')}: ब्याज अंदाज़े से घटाया है`, 'OD में रोज़ रक़म बदलती है, इसलिए असली ब्याज बैंक ही बताता है। OD का स्टेटमेंट "साल की ITR" में डालेंगे तो यहाँ अपने-आप असली ब्याज आ जाएगा।', '/ca-report?tab=itr');
+  const est = L.filter(l => l.k === 'od' && l.use === 'biz' && l.y.est); if (est.length) add('amber', `${est.map(l => l.n).join(', ')}: ब्याज अंदाज़े से घटाया है`, 'OD में रोज़ रक़म बदलती है, इसलिए असली ब्याज बैंक ही बताता है। "🏦 खाते, लोन" में उस OD पर "📥 स्टेटमेंट डालें" दबाएँ, असली ब्याज अपने-आप आ जाएगा।', 'loan');
   for (const l of L) { if (l.now.bad) add('red', `${l.n}: किस्त ब्याज से भी कम है`, 'किस्त, ब्याज दर या बाक़ी मूलधन में से कुछ ग़लत भरा है। बैंक के ऐप से मिलाएँ।', 'loan'); else if (l.k !== 'od' && !l.now.off && !n0(l.rate)) add('amber', `${l.n}: ब्याज दर नहीं भरी`, 'इसलिए किस्त में से ब्याज अलग नहीं हो पाया।', 'loan'); else if (l.k !== 'od' && !l.now.off && l.now.left === null) add('amber', `${l.n}: कितना बाक़ी है, यह नहीं भरा`, 'बैंक के ऐप में लोन खाते में "Outstanding" देखकर भरें, तभी ब्याज और मूलधन अलग होंगे।', 'loan'); }
   if (mdFin && finOn && way === 'fin') add('info', 'EMI का ब्याज फ़ाइनेंस ऐप से गिना है', 'MD Automobile ऐप में भी EMI का ब्याज दर्ज है। दो बार न जुड़े, इसलिए उसे छोड़ा है। दोनों ऐप में अलग-अलग ग्राहक हों तो "MD, फ़ाइनेंस" हिस्से में "दोनों जोड़ें" चुनें।', 'link');
   const wrote = costs.filter(c => rows.some(r => r.m === c.m) && c.k === 'other' && EMI.test(c.n || '') && n0(c.a) >= 2000); if (wrote.length && L.length) add('amber', `Excel के ख़र्च में लोन की किस्त लिखी है: ${inr(sum(wrote, c => c.a))}`, `${wrote.slice(0, 3).map(c => c.n).join(', ')}। किस्त यहाँ लोन से अपने-आप घटती है, इसलिए Excel के Expense में न लिखें, वरना दो बार घटेगी।`, '/profit?tab=cost');
@@ -111,12 +104,13 @@ function notesOf({ P, rows, L, way, mdFin, finOn, costs }) {
 }
 
 // ── database से ──
-let memo = null; const clear = () => { memo = null; };
+let memo = null, every = null; const clear = () => { memo = null; every = null; };
 try { require('./reminderData').also.push(clear); } catch { /* */ }
 async function load(fy) {
   const today = ist().slice(0, 10), Filing = require('../models/GstFiling'), Cost = require('../models/CostBook');
-  const [P, doc, docs, cb] = await Promise.all([require('./trueProfit').build().catch(e => { console.error('[my-book]', e.message); return { none: true }; }), Book.findOne({ key: 'main' }).lean(), Filing.find({ q: `FY${fy}`, kind: { $in: ['bank', 'itr'] } }).select('kind name data.acc data.type data.bank data.from data.to data.tx data.acType').lean(), Cost.findOne({ key: 'main' }).select('rows').lean()]);
+  const [P, doc, docs, cb] = await Promise.all([require('./trueProfit').build().catch(e => { console.error('[my-book]', e.message); return { none: true }; }), Book.findOne({ key: 'main' }).lean(), Filing.find({ q: `FY${fy}`, kind: { $in: ['bank', 'itr', 'oyear'] } }).select('kind name updatedAt data.turnover data.profit data.aid data.acc data.type data.bank data.lk data.from data.to data.open data.close data.n data.bad data.noBal data.months data.tx data.acType').lean(), Cost.findOne({ key: 'main' }).select('rows').lean()]);
   const links = (await Book.findOne({ key: 'main' }).select('+link').lean())?.link || {}, o = compute(fy, { P, doc, docs, costs: cb?.rows || [], today });
+  const oy = docs.find(x => x.kind === 'oyear')?.data; o.mdYear = oy ? { t: n0(oy.turnover), p: n0(oy.profit) } : null;      // MD Automobile की साल वाली file (महीने-वार नहीं)
   for (const k of Object.keys(APPS)) Object.assign(o.apps[k], { on: !!links[k]?.u, host: links[k]?.u ? links[k].u.replace(/^https?:\/\//, '') : '' });
   return o;
 }
@@ -125,21 +119,55 @@ function build(fy = fyOf(ist()), ttl = 60000) { if (memo?.fy === fy && Date.now(
 /** साल की ITR के लिए: सिर्फ़ जोड़ */
 async function forYear(fy) {
   const o = await build(fy), md = o.rows.filter(r => r.md), fin = o.rows.filter(r => r.fin);
-  return { loans: o.loans.map(({ id, k, n, use, ac, l4, rate, emi, y, stmt, now }) => ({ id, k, n, use, ac: ac || '', l4: l4 || stmt || '', rate: n0(rate), emi: n0(emi), int: y.int, prin: y.prin, est: y.est, bank: y.bank, close: fy === fyOf(o.today) ? now.left : y.close })), pen: { v: o.tot.pen, n: o.rows.filter(r => r.pen).length, bank: o.rows.filter(r => r.pen && r.penSrc === 'bank').length }, md: md.length ? { n: md.length, sale: sum(md, r => r.md.sale), profit: sum(md, r => r.md.p) } : null, fin: fin.length ? { n: fin.length, v: sum(fin, r => r.fin.p), way: o.way } : null };
+  return { acs: o.acs.map(({ id, k, n, bank, no, ifsc, br, of, l4 }) => ({ id, k, n, bank, no: no || '', ifsc: ifsc || '', br: br || '', of, l4 })), loans: o.loans.map(({ id, k, n, use, ac, no, l4, rate, emi, y, stmt, now }) => ({ id, k, n, use, ac: ac || '', no: no || '', l4: l4 || stmt || '', rate: n0(rate), emi: n0(emi), int: y.int, prin: y.prin, est: y.est, bank: y.bank, close: fy === fyOf(o.today) ? now.left : y.close })), pen: { v: o.tot.pen, n: o.rows.filter(r => r.pen).length, bank: o.rows.filter(r => r.pen && r.penSrc === 'bank').length }, md: md.length ? { n: md.length, sale: sum(md, r => r.md.sale), profit: sum(md, r => r.md.p) } : null, fin: fin.length ? { n: fin.length, v: sum(fin, r => r.fin.p), way: o.way } : null };
 }
 
 // ── ✍️ भरना ──
+const noOf = v => { const s = String(v ?? '').replace(/[\s-]/g, '').toUpperCase(); return /^[A-Z0-9]{6,24}$/.test(s) && /\d{4}/.test(s) ? s : ''; }, ifscOf = v => { const s = String(v ?? '').replace(/\s/g, '').toUpperCase(); return /^[A-Z]{4}0[A-Z0-9]{6}$/.test(s) ? s : ''; };
 const txt = (v, n) => String(v ?? '').replace(/\s+/g, ' ').trim().slice(0, n);
 const num = (v, what, max = 1e10) => { if (v === '' || v === null || v === undefined) return undefined; const n = Number(String(v).replace(/[₹,\s]/g, '')); if (!Number.isFinite(n) || n < 0 || n > max) throw fail(400, `${what} ठीक से भरें।`); return r2(n) || undefined; };
 let seen = '';                    // आज की सुबह वाली सूचना देखी जा चुकी
 const edit = async f => { const d = await Book.findOne({ key: 'main' }).lean(), set = await f(d || { loans: [], hand: {}, feed: {} }); await Book.updateOne({ key: 'main' }, { $set: set }, { upsert: true }); clear(); seen = ''; };
 async function saveLoan(b) {
   await edit(d => {
-    const loans = [...(d.loans || [])], i = loans.findIndex(x => x.id === b.id), old = loans[i], k = b.k === 'od' ? 'od' : 'emi', l = { id: old?.id || require('crypto').randomBytes(5).toString('hex'), k, n: txt(b.n, 40), use: USE[b.use] ? b.use : 'me', ac: txt(b.ac, 40), emi: num(b.emi, 'किस्त की रक़म'), day: num(b.day, 'किस्त की तारीख़', 31), rate: num(b.rate, 'ब्याज दर', 60), left: num(b.left, 'बाक़ी रक़म'), amt: num(b.amt, 'कुल लोन'), lim: num(b.lim, 'OD की limit'), mi: num(b.mi, 'महीने का ब्याज'), from: isM(b.from) ? b.from : undefined, end: isM(b.end) ? b.end : undefined, l4: /^\d{4}$/.test(b.l4 || '') ? b.l4 : undefined, sid: /^\w{1,8}$/.test(b.sid || '') ? b.sid : undefined };
-    if (!l.n) throw fail(400, 'लोन का नाम लिखें।'); if (b.l4 && !l.l4) throw fail(400, 'खाते के सिर्फ़ आख़िरी 4 अंक लिखें।'); if (k === 'emi' && !l.emi) throw fail(400, 'महीने की किस्त भरें।'); if (l.day) l.day = Math.max(1, Math.round(l.day)); if (!old && loans.length >= 20) throw fail(400, '20 से ज़्यादा लोन नहीं।');
-    if (l.left) l.at = old && old.left === l.left && isD(old.at) ? old.at : ist().slice(0, 10);          // बाक़ी रक़म जिस दिन लिखी, उसी दिन की
+    const loans = [...(d.loans || [])], i = loans.findIndex(x => x.id === b.id), old = loans[i], k = b.k === 'od' ? 'od' : 'emi', l = { id: old?.id || require('crypto').randomBytes(5).toString('hex'), k, n: txt(b.n, 40), use: USE[b.use] ? b.use : 'me', ac: txt(b.ac, 40), emi: num(b.emi, 'किस्त की रक़म'), day: num(b.day, 'किस्त की तारीख़', 31), rate: num(b.rate, 'ब्याज दर', 60), left: num(b.left, 'बाक़ी रक़म'), amt: num(b.amt, 'कुल लोन'), lim: num(b.lim, 'OD की limit'), mi: num(b.mi, 'महीने का ब्याज'), from: isM(b.from) ? b.from : undefined, end: isM(b.end) ? b.end : undefined, no: noOf(b.no) || undefined, l4: A.last4(b.no) || (/^\d{4}$/.test(b.l4 || '') ? b.l4 : undefined), aid: /^\w{1,12}$/.test(b.aid || '') ? b.aid : undefined, tot: num(b.tot, 'कुल किस्त', 600), ifsc: ifscOf(b.ifsc) || undefined, br: txt(b.br, 40) || undefined, sid: /^\w{1,8}$/.test(b.sid || '') ? b.sid : undefined };
+    if (!l.n) throw fail(400, 'लोन का नाम लिखें।'); if (b.l4 && !l.l4) throw fail(400, 'खाते के सिर्फ़ आख़िरी 4 अंक लिखें।'); if (b.no && !l.no) throw fail(400, 'खाता नंबर ठीक से लिखें।'); if (b.ifsc && !l.ifsc) throw fail(400, 'IFSC 11 अक्षर का होता है, जैसे SBIN0001234।'); if (l.tot) l.tot = Math.round(l.tot); if (k === 'emi' && !l.emi) throw fail(400, 'महीने की किस्त भरें।'); if (l.day) l.day = Math.max(1, Math.round(l.day)); if (!old && loans.length >= 20) throw fail(400, '20 से ज़्यादा लोन नहीं।');
+    if (l.left) { const same = old && old.left === l.left && isD(old.at); l.at = same ? old.at : ist().slice(0, 10); if (same && old.src) l.src = old.src; }          // बाक़ी रक़म जिस दिन लिखी, उसी दिन की
     const x = Object.fromEntries(Object.entries(l).filter(([, v]) => v !== undefined)); if (i < 0) loans.push(x); else loans[i] = x; return { loans };
   });
+}
+/** बैंक खाता: नया या बदला हुआ */
+async function saveAcc(b) {
+  await edit(d => {
+    const acs = [...(d.acs || A.ACS)], i = acs.findIndex(x => x.id === b.id), old = acs[i], a = { id: old?.id || `a${require('crypto').randomBytes(4).toString('hex')}`, k: b.k === 'cur' ? 'cur' : 'sav', bank: txt(b.bank, 20), n: txt(b.n, 40), of: ['vp', 'md', 'me'].includes(b.of) ? b.of : 'me', no: noOf(b.no), ifsc: ifscOf(b.ifsc), br: txt(b.br, 40), jt: b.jt === undefined ? old?.jt ?? '' : b.jt ? 1 : 0 };      // jt = जॉइंट खाता
+    if (!a.n) throw fail(400, 'खाते का नाम लिखें।'); if (b.no && !a.no) throw fail(400, 'खाता नंबर ठीक से लिखें।'); if (b.ifsc && !a.ifsc) throw fail(400, 'IFSC 11 अक्षर का होता है, जैसे SBIN0001234।'); if (!old && acs.length >= 20) throw fail(400, '20 से ज़्यादा खाते नहीं।');
+    if (a.no && acs.some((x, k) => k !== i && x.no === a.no)) throw fail(400, 'यह खाता नंबर दूसरे खाते में पहले से लिखा है।'); a.l4 = A.last4(a.no) || (old?.no ? '' : old?.l4) || ''; const x = Object.fromEntries(Object.entries(a).filter(([, v]) => v !== '')); if (i < 0) acs.push(x); else acs[i] = x; return { acs };
+  });
+}
+const dropAcc = id => edit(d => ({ acs: (d.acs || A.ACS).filter(a => a.id !== id) }));
+/** स्टेटमेंट में जो मिला, वह ख़ाली खानों में भरो. लिखा हुआ कभी नहीं बदलता; सिर्फ़ लोन, OD की बाक़ी रक़म नए स्टेटमेंट से ताज़ा होती है. → किस id में गया */
+async function learn(b) {
+  let id = String(b.id || ''); const no = noOf(b.no), l4 = A.last4(no) || (/^\d{4}$/.test(b.l4 || '') ? b.l4 : ''), got = { no, l4, ifsc: ifscOf(b.ifsc), br: txt(b.br, 40) }, val = (v, max) => { const x = Number(v); return Number.isFinite(x) && x > 0 && x <= max ? r2(x) : undefined; };
+  await edit(d => {
+    const acs = [...(d.acs || A.ACS)], loans = [...(d.loans || [])], i = acs.findIndex(a => a.id === id); if (i >= 0) { const a = { ...acs[i] }; if (!a.no) for (const k of ['no', 'l4']) if (got[k]) a[k] = got[k]; for (const k of ['ifsc', 'br']) if (!a[k] && got[k]) a[k] = got[k]; acs[i] = a; return { acs }; }
+    let j = loans.findIndex(l => l.id === id || (b.sid && l.sid === b.sid)); if (j < 0) { if (!b.sid || !txt(b.n, 40)) throw fail(400, 'यह खाता नहीं मिला।'); loans.push({ id: require('crypto').randomBytes(5).toString('hex'), k: b.k === 'od' ? 'od' : 'emi', n: txt(b.n, 40), use: USE[b.use] ? b.use : 'me', ac: txt(b.ac, 40), ...(/^\w{1,12}$/.test(b.aid || '') ? { aid: b.aid } : {}), sid: txt(b.sid, 8) }); j = loans.length - 1; }
+    const l = { ...loans[j] }; id = l.id; if (!l.no) for (const k of ['no', 'l4']) if (got[k]) l[k] = got[k]; for (const k of ['ifsc', 'br']) if (!l[k] && got[k]) l[k] = got[k];
+    const rate = val(b.rate, 60), lim = val(b.lim, 1e10), emi = val(b.emi, 1e8), left = Number(b.left); if (!l.rate && rate) l.rate = rate; if (!l.lim && lim && l.k === 'od') l.lim = lim; if (!l.emi && emi && l.k !== 'od') l.emi = emi; if (!l.day && val(b.day, 31) && l.k !== 'od') l.day = Math.round(b.day);
+    if (Number.isFinite(left) && left >= 0 && left < 1e10 && isD(b.at) && !(isD(l.at) && l.at > b.at)) { l.left = r2(left); l.at = b.at; l.src = 'bank'; } loans[j] = l; return { loans };
+  });
+  return id;
+}
+/** यह स्टेटमेंट किस खाते का है: मालिक ने चुना. उस नंबर की सारी file उसी खाते में */
+async function assign(b, more = true) {
+  const Filing = require('../models/GstFiling'), d = await Book.findOne({ key: 'main' }).lean(), a = (d?.acs || A.ACS).find(x => x.id === b.to), l = (d?.loans || []).find(x => x.id === b.to), s = b.seed && typeof b.seed === 'object' ? b.seed : null; if (!a && !l && !s) throw fail(400, 'पहले खाता चुनें।'); if (!/^[0-9a-f]{24}$/i.test(b.id || '')) throw fail(400, 'file नहीं मिली।');
+  const f = await Filing.findOne({ _id: b.id, kind: 'bank' }).lean(); if (!f) throw fail(404, 'यह file अब नहीं है।'); const x = f.data || {}, k = a ? a.k : (l || s).k === 'od' ? 'od' : 'loan', close = Number(x.close), debt = !a && x.close !== null && Number.isFinite(close) ? { left: k === 'loan' ? Math.abs(close) : Math.max(0, -close), at: x.to } : {};      // बाक़ी रक़म सिर्फ़ लोन, OD में
+  const id = await learn({ ...(x.det || {}), ...debt, l4: x.det?.l4 || x.acc, ...(s ? { sid: s.sid, n: s.n, k: s.k, use: s.use, ac: s.ac, aid: s.aid } : { id: b.to }) }), set = { $set: { 'data.aid': id, 'data.type': k } }; if (x.acc) await Filing.updateMany({ kind: 'bank', 'data.acc': x.acc }, set); else await Filing.updateOne({ _id: b.id }, set); clear();
+  // 🆕 दो बचत खातों में से एक चुन लिया तो दूसरी file अब पक्की है: उसका नंबर, IFSC भी उसी खाते में भर दो
+  if (more && a) { const now = (await Book.findOne({ key: 'main' }).lean())?.acs || A.ACS, docs = await Filing.find({ q: f.q, kind: { $in: ['bank', 'itr'] } }).lean(); for (const g of A.group(docs, now, d?.loans || [])) { const z = now.find(q => q.id === g.to); if (z && !z.no) { const y = g.docs.find(q => !q.aid && docs.find(w => String(w._id) === q.id)?.data?.det?.no); if (y) await assign({ id: y.id, to: z.id }, false); } } }
+}
+/** एक खाते के सारे लेन-देन (तारीख़, रक़म, किस्म). विवरण असली file में है */
+async function txOf(fy, id) {
+  const doc = await Book.findOne({ key: 'main' }).lean(), docs = await require('../models/GstFiling').find({ q: `FY${fy}`, kind: { $in: ['bank', 'itr'] } }).lean(), g = A.group(docs, doc?.acs || A.ACS, doc?.loans || []).find(x => x.id === id); return { tx: g ? g.tx.map(t => [t.d, t.v, t.k]) : [] };
 }
 const dropLoan = id => edit(d => ({ loans: (d.loans || []).filter(l => l.id !== id) }));
 const savePens = b => edit(() => { const a = num(b.a, 'पेंशन की रक़म', 1e7); return { pens: a ? { a, day: Math.max(1, Math.round(num(b.day, 'तारीख़', 31) || 1)), ...(isM(b.from) ? { from: b.from } : {}) } : null }; });
@@ -190,7 +218,13 @@ async function morning(now = Date.now()) {
     const due = (d.loans || []).filter(l => l.k !== 'od' && n0(l.emi) && n0(l.day) && nowOf(l, T).next === tm);
     if (due.length && await once('emi', T)) n += await push(['admin-1'], `🏦 कल किस्त कटेगी: ${inr(sum(due, l => l.emi))}`, `${due.map(l => `${l.n} ${inr(l.emi)}${l.ac ? `, ${l.ac.replace(/खाता$/, 'खाते')} से` : ''}`).join(' · ')}। खाते में पैसा रखें, नहीं तो bounce charge लगेगा।`, '/my-business?tab=loan', 'vph-emi');
     const last = mon(ix(T.slice(0, 7)) - 1); if (+T.slice(8, 10) >= 2 && +T.slice(8, 10) <= 8 && await once('mon', last)) n += await push(['admin-1'], `💼 ${monL(last)} का पूरा हिसाब`, 'VP Honda, MD Automobile, फ़ाइनेंस, लोन, पेंशन: मुनाफ़ा हुआ या घाटा, दबाकर देखें।', `/my-business?m=${last}`, 'vph-mon');
+    // 🆕 🧾 तिमाही पूरी हुई पर उसका GST CA को नहीं गया (1 से 10 तारीख़) · 📘 ITR की आख़िरी तारीख़ पास है पर भरी हुई ITR ऐप में नहीं. दोनों एक-एक बार
+    const Y = +T.slice(0, 4), M = +T.slice(5, 7), D = +T.slice(8, 10);
+    if (M % 3 === 1 && D <= 10) { const q = M === 1 ? `${Y - 1}-4` : `${Y}-${(M - 1) / 3}`, sent = (await require('../models/ShopSettings').findOne({ key: 'ca' }).select('ca').lean())?.ca?.sent || []; if (!sent.some(x => x.q === q) && await once('gstq', q)) n += await push(['admin-1'], `🧾 ${['जनवरी से मार्च', 'अप्रैल से जून', 'जुलाई से सितंबर', 'अक्टूबर से दिसंबर'][+q.slice(5) - 1]} का GST CA को भेजना है`, 'हिसाब तैयार है। MD Automobile की file और पक्के बिल डाल दें, फिर वहीं से भेजें।', `/gst?q=${q}&go=send`, 'vph-gst'); }
+    if ((M === 8 || M === 12) && D >= 20) { const y = Y - 1; if (!(await require('../models/GstFiling').findOne({ q: `FY${y}`, kind: 'ret' }).select('q').lean()) && await once('itr', `${y}-${M}`)) n += await push(['admin-1'], `📘 ${y}-${String(Y).slice(2)} की ITR: ${M === 8 ? '31 अगस्त तक भरनी है' : 'न भरी हो तो 31 दिसंबर आख़िरी दिन है'}`, 'भर चुके हों तो उसकी file ऐप में डाल दें, दिखेगा कि CA ने कितना business और कमाई दिखाई।', `/itr?fy=${y}&go=filed`, 'vph-itr'); }
     seen = T; return n;
   } catch (e) { console.error('[my-book] morning', e.message); return 0; }
 }
-module.exports = { APPS, build, forYear, compute, plan, nowOf, restOf, banksOf, saveLoan, dropLoan, savePens, saveHand, savePick, join, part, pull, readCode, morning, clear, fyOf };
+/** 🆕 शुरू से अब तक, हर साल का हर महीना (छोटे रूप में): "हर महीने का मुनाफ़ा-घाटा" में सारे साल का जोड़ */
+function years() { if (every && Date.now() - every.t < 60000) return every.p; const y = fyOf(ist()), mine = { t: Date.now(), p: (async () => { const out = []; for (let f = 2024; f <= y; f++) { const o = f === y ? await build(f) : await load(f); out.push({ fy: f, rows: o.rows.filter(r => r.vp || r.md || r.fin || r.int).map(r => ({ m: r.m, live: r.live, vp: r.vp, md: r.md, fin: r.fin, int: r.int, noted: r.noted, biz: r.biz, pen: r.pen, home: r.home, once: r.once })) }); } return out; })() }; every = mine; mine.p.catch(() => { if (every === mine) every = null; }); return mine.p; }
+module.exports = { APPS, build, years, forYear, compute, plan, nowOf, restOf, saveLoan, dropLoan, saveAcc, dropAcc, learn, assign, txOf, savePens, saveHand, savePick, join, part, pull, readCode, morning, clear, fyOf };

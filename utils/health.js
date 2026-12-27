@@ -16,7 +16,7 @@ const { ErrorLog, explain, isOver } = require('./errorLog');
 const HM = ['जनवरी', 'फ़रवरी', 'मार्च', 'अप्रैल', 'मई', 'जून', 'जुलाई', 'अगस्त', 'सितंबर', 'अक्टूबर', 'नवंबर', 'दिसंबर'];
 const hiMon = k => `${HM[+k.slice(5, 7) - 1]} ${k.slice(0, 4)}`, iso = ms => (ms === null || ms === undefined ? '' : C.isoDay(ms));
 const names = (l, f, n = 5) => l.slice(0, n).map(f).filter(Boolean), some = (n, one, many) => `${n} ${n === 1 ? one : many}`;
-const AREA = { app: '📱 ऐप और सर्वर', data: '📥 Excel और data', bill: '🧾 bill', cust: '👥 ग्राहक', veh: '🏍️ गाड़ी और RTO', parts: '🔩 Parts', money: '💰 पैसा', staff: '👔 स्टाफ़', set: '⚙️ सेटिंग्स' };
+const AREA = { app: '📱 ऐप और सर्वर', data: '📥 Excel और data', bill: '🧾 bill', cust: '👥 ग्राहक', veh: '🏍️ गाड़ी और RTO', parts: '🔩 Parts', money: '💰 पैसा', book: '🧾 GST, ITR, बैंक', staff: '👔 स्टाफ़', set: '⚙️ सेटिंग्स' };
 
 async function report(ver = '') {
   const auth = { role: 'admin', staffId: '', name: '' }, B = await H.base(), me = await H.meOf(auth), P = H.period('month'), T = B.today, out = [], good = [], miss = [];
@@ -137,6 +137,15 @@ async function report(ver = '') {
     const p = B.brief?.payment, tr = await (mongoose.models.PaymentTracker.find({ status: 'active' }).select('customerName type dueDate startDate pendingAmount entries.amount emiAmount totalEmis').lean()), nod = tr.filter(t => t.type !== 'emi' && !t.dueDate && C.trackerDue(t).remaining > 0);
     if (p?.overdue) add('money', 1, 'overdue', '💳', `${some(p.overdue, 'ग्राहक', 'ग्राहकों')} के पैसे की तारीख़ निकल गई`, `कुल बाक़ी ${C.rs(B.due.total)} है।`, ['रिमाइंडर पेज से WhatsApp या फ़ोन करें।', 'नई तारीख़ दें तो वहीं बदलें, पैसा आए तो दर्ज करें।'], { to: '/reminders?type=payment', btn: 'सूची खोलें', who: names([...p.late, ...p.top.filter(x => x.left < 0)].filter((x, i, a) => a.findIndex(y => y.id === x.id) === i), x => x.name) }); else ok('money', 'किसी के पैसे की तारीख़ नहीं निकली');
     if (nod.length) add('money', 3, 'nodue', '📆', `${some(nod.length, 'बाक़ी पैसे में', 'बाक़ी पैसों में')} देने की तारीख़ नहीं`, 'तारीख़ के बिना ऐप याद नहीं दिला सकता।', ['Payments पेज पर नाम खोलकर तारीख़ भरें।'], { to: '/payments', btn: 'Payments खोलें', who: names(nod, t => t.customerName) });
+  });
+
+  // 🆕 🧾 पक्के बिल, GST, ITR, बैंक, लोन: आपस में कहाँ नहीं मिलता (utils/ownerCheck.js). पूरी सूची: मेरा पूरा हिसाब → मिलान
+  await part('GST, ITR, बैंक', async () => {
+    const y = +T.slice(5, 7) >= 4 ? +T.slice(0, 4) : +T.slice(0, 4) - 1, L = (await require('./ownerCheck').run(y)).list.filter(x => x.g !== 'app' && x.k !== 'sur'), IC = { buy: '📸', gst: '🧾', itr: '📘', bank: '🏦', loan: '📉' }, bad = L.filter(x => x.lv === 'bad'), wait = L.filter(x => x.lv === 'wait');
+    for (const x of bad.slice(0, 6)) add('book', 2, `book:${x.k}`, IC[x.g] || '🧾', x.t, x.n.map(v => v.join(': ')).join(' · ') || 'दो जगह की रक़म आपस में नहीं मिलती।', [x.x], { to: x.to || '/my-business?tab=match', btn: x.btn || '✅ मिलान खोलें' });
+    if (bad.length > 6) add('book', 2, 'bookmore', '✅', `${bad.length - 6} और बातें नहीं मिलतीं`, 'पक्के बिल, Excel, GST, ITR, बैंक और लोन का आपसी मिलान।', ['"आपस में मिलान" में पूरी सूची है।'], { to: '/my-business?tab=match', btn: '✅ मिलान खोलें' });
+    if (wait.length) add('book', 3, 'bookwait', '📥', `GST, ITR या बैंक के काग़ज़ डालने बाक़ी`, `${wait.slice(0, 3).map(x => x.t).join('। ')}${wait.length > 3 ? ` और ${wait.length - 3}` : ''}।`, ['"मेरा पूरा हिसाब" में table देखें: क्या डालना बाक़ी है, कहाँ से उतरेगा।'], { to: '/my-business', btn: '💼 क्या बाक़ी है, देखें' });
+    if (!bad.length) ok('book', wait.length ? 'जो काग़ज़ डाले हैं, वे आपस में मिलते हैं' : 'बिल, GST, ITR, बैंक और लोन सब आपस में मिलते हैं');
   });
 
   // 🆕 🛡️ EW: पैसा लिया पर policy नहीं, दोहरी policy, sheet में छूटी, नाम ख़ाली
