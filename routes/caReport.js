@@ -106,7 +106,7 @@ const isY = y => /^20\d\d$/.test(String(y || ''));
 router.get('/year', wrap(async (req, res) => { if (!isY(req.query.fy)) throw fail(400, 'साल चुनें।'); const fy = +req.query.fy, [book, docs] = await Promise.all([require('../utils/yearBook').build(fy, { buysOf, costsOf }), Filing.find({ q: `FY${fy}` }).sort({ updatedAt: -1 }).lean()]), man = docs.find(d => d.kind === 'itr'); res.json({ ...book, docs: docs.filter(d => d.kind !== 'itr').map(show), man: man?.data || {} }); }));
 router.put('/year', wrap(async (req, res) => {
   const b = req.body || {}; if (!isY(b.fy)) throw fail(400, 'साल चुनें।'); const key = `FY${b.fy}|itr|`, old = (await Filing.findOne({ key }).lean())?.data || {}, set = {};
-  for (const [k, v] of Object.entries(b.set || {}).slice(0, 40)) if (/^\w{1,20}$/.test(k)) set[k] = v === '' || v === null ? null : typeof v === 'object' ? Object.fromEntries(Object.entries(v).slice(0, 40).filter(([a]) => /^\w{1,20}$/.test(a)).map(([a, x]) => [a, !!x])) : typeof v === 'number' && Number.isFinite(v) ? v : String(v).slice(0, 300);
+  for (const [k, v] of Object.entries(b.set || {}).slice(0, 40)) if (/^\w{1,20}$/.test(k)) set[k] = v === '' || v === null ? null : typeof v === 'object' ? Object.fromEntries(Object.entries(v).slice(0, 600).filter(([a]) => /^\w{1,30}$/.test(a)).map(([a, x]) => [a, typeof x === 'string' ? x.slice(0, 12) : !!x])) : typeof v === 'number' && Number.isFinite(v) ? v : String(v).slice(0, 300);
   const data = Object.fromEntries(Object.entries({ ...old, ...set }).filter(([, v]) => v !== null)); await Filing.updateOne({ key }, { $set: { key, q: `FY${b.fy}`, kind: 'itr', fp: '', name: '', data } }, { upsert: true }); res.json({ ok: true, man: data });
 }));
 
