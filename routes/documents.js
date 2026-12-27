@@ -177,3 +177,4 @@ router.delete('/:id', async (req, res) => {
 });
 
 module.exports = router;
+module.exports.destroyAsset = destroyAsset;      // 🆕 पक्का बिल हटे तो उसकी फ़ोटो भी (utils/ownerFiles.js)

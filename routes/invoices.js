@@ -53,6 +53,7 @@ const isGarbled = (text) => {
 // Method 2: pdf-parse (fallback, works for simple PDFs)
 // Method 3: OCR via ocr.space API (last resort)
 // ════════════════════════════════════════════════════════════
+const OCR_KEY = process.env.OCR_SPACE_KEY || 'K85340860888957';
 const extractTextFromPDF = async (pdfBuffer, filename) => {
 
   // ── Method 1: pdfjs-dist with LocalCMapReader ─────────────────────────────
@@ -117,7 +118,7 @@ const extractTextFromPDF = async (pdfBuffer, filename) => {
     const FormData = require('form-data');
     const form = new FormData();
     form.append('file', pdfBuffer, { filename });
-    form.append('apikey', 'K85340860888957');
+    form.append('apikey', OCR_KEY);
     form.append('language', 'eng');
     form.append('isOverlayRequired', 'false');
     form.append('detectOrientation', 'true');
@@ -539,4 +540,5 @@ router.post('/parse-pdf', upload.single('pdf'), async (req, res) => {
 
 module.exports = router;
 module.exports.nextVehicleNo = nextVehicleNo;        // 🆕 बिक्री फ़ॉर्म का अगला S No
+module.exports.OCR_KEY = OCR_KEY;                    // 🆕 📸 पक्के बिल की फ़ोटो पढ़ना (utils/purchaseBills.js)
 module.exports.planDuplicates = planDuplicates;      // सहायक भी यही गिनती बताए
