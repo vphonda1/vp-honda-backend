@@ -89,4 +89,4 @@ async function mark(key, on) {
   if (!b?.rows?.some(x => capKey(x) === key)) throw Object.assign(new Error('यह ख़र्च नहीं मिला, पन्ना ताज़ा करें।'), { http: 404 });
   const m = new Map(Array.isArray(b.cap) ? b.cap : []); m.set(key, on ? 1 : 0); await C.updateOne({ key: 'main' }, { $set: { cap: [...m].slice(-500) } });
 }
-module.exports = { build, compute, mark };
+module.exports = { build, compute, mark, isOnce };
