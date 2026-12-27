@@ -112,11 +112,12 @@ router.put('/year', wrap(async (req, res) => {
 }));
 
 // ── 🔍 CA ने क्या भरा ───────────────────────────────────────────────────────────
-const isQ = q => /^(20\d\d-[1-4]|FY20\d\d)$/.test(String(q || '')), KINDS = ['r1', 'r3b', 'r2b', 'reg', 'other', 'bank', 'oyear', 'ret'], show = f => ({ id: String(f._id), q: f.q, kind: f.kind, fp: f.fp, name: f.name, at: f.updatedAt, data: f.data });
+const isQ = q => /^(20\d\d-[1-4]|FY20\d\d)$/.test(String(q || '')), KINDS = ['r1', 'r3b', 'r2b', 'reg', 'other', 'bank', 'oyear', 'ret', 'chal'], show = f => ({ id: String(f._id), q: f.q, kind: f.kind, fp: f.fp, name: f.name, at: f.updatedAt, data: f.data });
 router.get('/filed', wrap(async (req, res) => { if (!isQ(req.query.q)) throw fail(400, 'तिमाही चुनें।'); res.json((await Filing.find({ q: req.query.q, kind: { $in: KINDS } }).sort({ updatedAt: -1 }).lean()).map(show)); }));
 router.post('/filed', wrap(async (req, res) => {
-  const b = req.body || {}, fp = String(b.fp || '').replace(/\D/g, '').slice(0, 6); if (!isQ(b.q) || !KINDS.includes(b.kind) || !b.data || typeof b.data !== 'object' || Array.isArray(b.data)) throw fail(400, 'file का हिसाब अधूरा है।');
+  const b = req.body || {}, fp = String(b.fp || '').replace(/\D/g, '').slice(0, b.kind === 'bank' ? 8 : 6); if (!isQ(b.q) || !KINDS.includes(b.kind) || !b.data || typeof b.data !== 'object' || Array.isArray(b.data)) throw fail(400, 'file का हिसाब अधूरा है।');
   if (JSON.stringify(b.data).length > 900000) throw fail(413, 'इस file में बहुत ज़्यादा पंक्तियाँ हैं।');
+  if (b.kind === 'bank' && fp.length === 8) await Filing.deleteMany({ key: [b.q, 'bank', fp.slice(0, 6)].join('|'), 'data.from': { $lte: String(b.data.to || '') }, 'data.to': { $gte: String(b.data.from || '') } });      // पहले चाबी में सिर्फ़ महीना था: उसी file की पुरानी copy हटाओ, दो बार न गिने
   const key = [b.q, b.kind, fp].join('|'); await Filing.updateOne({ key }, { $set: { key, q: b.q, kind: b.kind, fp, name: String(b.name || '').slice(0, 120), data: b.data } }, { upsert: true });
   res.json(show(await Filing.findOne({ key }).lean()));
 }));
