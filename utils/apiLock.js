@@ -36,7 +36,7 @@ const OPEN = [
 // ── सिर्फ़ मालिक (पन्नों पर भी ये बटन मालिक को ही दिखते हैं) ─────────────────────
 const W = 'POST|PUT|PATCH|DELETE';
 const OWNER = [
-  ['*',              /^\/(storage|admin|expenses|surana|ca-report)(\/|$)/],
+  ['*',              /^\/(storage|admin|expenses|surana|ca-report|my-book)(\/|$)/],
   ['POST',           /^\/ew\/(excel|stmt)$/],                              // 🆕 🛡️ नाम भरना (/ew/allot) स्टाफ़ भी; भरा हुआ बदलना routes/ew.js में मालिक
   ['PUT',            /^\/(leaves\/rules|invoices\/stamp)$/],
   ['GET',            /^\/entry\/xl$/],                                        // 🆕 📤 Excel में वापस भरने का पूरा data (आधार, PAN)

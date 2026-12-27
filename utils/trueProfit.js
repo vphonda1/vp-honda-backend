@@ -40,7 +40,7 @@ function compute(B, { cars = [], bikes = [], per = [], book = null }) {
   const months = rows.map(({ r, k }) => {
     const base = sum([...inc, ...exp], f => r[f]), svc = n0(r.service) ? 0 : svcM(k), used = outT > 0 ? partsUsed * outM(k) / outT : partsBuy ? partsUsed * -n0(r.parts) / partsBuy : 0, bike = bikeM(k);
     const real = base - n0(r.accesory) - n0(r.parts) - used + bike + svc;
-    return { k, veh: n0(r.veh), xl: r2(base), real: r2(real), run: r2(real + homeM(k) + onceM(k)), inc: r2(sum(inc, f => r[f]) + svc + bike), pay: r2(-n0(r.rent)), home: r2(homeM(k)), gift: r2(-n0(r.gift)), other: r2(-n0(r.other)), once: r2(onceM(k)), used: r2(used), svc: r2(svc) };
+    return { k, veh: n0(r.veh), car: r2(sum(['access', 'rto', 'ins', 'ew'], f => r[f])), xl: r2(base), real: r2(real), run: r2(real + homeM(k) + onceM(k)), inc: r2(sum(inc, f => r[f]) + svc + bike), pay: r2(-n0(r.rent)), home: r2(homeM(k)), gift: r2(-n0(r.gift)), other: r2(-n0(r.other)), once: r2(onceM(k)), used: r2(used), svc: r2(svc) };
   });
   const T = f => sum(months, x => x[f]), svcAdd = T('svc'), bikeAdd = sum(sold, b => n0(b.slPrice) - n0(b.psPrice)), home = T('home'), onceAll = T('once');
   const steps = [
