@@ -4,7 +4,9 @@ const mongoose = require('mongoose');
 const s = new mongoose.Schema({
   key:   { type: String, unique: true },             // साल | सप्लायर | नंबर : वही बिल दो बार न चढ़े
   d:     { type: String, index: true },              // बिल पर छपी तारीख़ YYYY-MM-DD
-  kind:  { type: String, default: 'parts' },         // parts | acc | cost (दुकान का ख़र्च)
+  kind:  { type: String, default: 'parts' },         // parts | acc | cost (दुकान का ख़र्च) | asset (मशीन, औज़ार, board: दुकान का पक्का सामान)
+  pro:   { type: String, default: '' },              // 'perf' Performa · 'quote' Quotation: पक्का बिल नहीं, किसी जोड़ में नहीं गिनते
+  nc:    { type: Number, default: 0 },               // 1 = इस पर GST की छूट नहीं लेनी (tiles, सीमेंट, खाना, निजी)
   sup:   { type: String, default: '' }, gstin: { type: String, default: '' }, no: { type: String, default: '' },
   t:     { type: Number, default: 0 }, g: { type: Number, default: 0 }, v: { type: Number, default: 0 },      // बिना GST, GST, कुल
   own:   { type: Number, default: -1 },              // बिल पर V P HONDA का GSTIN: 1 है, 0 नहीं, -1 देखा नहीं
