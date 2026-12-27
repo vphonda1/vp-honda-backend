@@ -5,7 +5,9 @@
 //   GET  /bills?from&to   उस तिमाही के पूरे bill (ग्राहक के ब्योरे समेत) + सही HSN की सूची
 //   PUT  /set         CA का नाम, ईमेल, मोबाइल
 //   POST /mail        तीनों file CA के ईमेल पर    ·    POST /sent  WhatsApp से भेजा, यह लिख लो
+//   POST /void · DELETE /void/:id   बीच का bill नंबर रद्द हुआ था (GSTR-1 Table 13 में "cancelled")
 //   GET|POST /filed   CA ने जो भरा (पढ़ा हुआ हिसाब)   ·   DELETE /filed/:id
+//   GET  /year?fy=2026   साल का पूरा हिसाब, ITR के लिए (utils/yearBook.js)   ·   PUT /year  जो बातें ऐप में नहीं, वे हाथ से
 // गाड़ी के Tax Invoice यहाँ कभी नहीं आते (मालिक का नियम). तारीख़ = bill पर छपी तारीख़: GST उसी से गिना जाता है, सर्विस की तारीख़ से नहीं.
 // ताला: सिर्फ़ मालिक (utils/apiLock.js)
 // ════════════════════════════════════════════════════════════════════════════
@@ -18,7 +20,7 @@ const StockEntry = require('../models/StockEntry');
 const K = require('../utils/billKey');
 const { partyOf } = require('../utils/billParty');
 
-const wrap = fn => async (req, res) => { try { await fn(req, res); } catch (e) { if (!e.code) console.error('[ca-report]', e.message); res.status(e.code || 500).json({ error: e.code ? e.message : 'अभी नहीं हो पाया। 1 मिनट बाद फिर करें।' }); } };
+const wrap = fn => async (req, res) => { try { await fn(req, res); } catch (e) { const ok = Number.isInteger(e.code) && e.code >= 400 && e.code < 600; if (!ok) console.error('[ca-report]', e.message); res.status(ok ? e.code : 500).json({ error: ok ? e.message : 'अभी नहीं हो पाया। 1 मिनट बाद फिर करें।' }); } };      // database की अपनी code (11000, 'ECONNRESET') को HTTP code मत समझो
 const fail = (code, m) => Object.assign(new Error(m), { code });
 const isDay = s => /^\d{4}-\d\d-\d\d$/.test(String(s || ''));
 const mailOk = s => /^[^\s@]+@[^\s@]+\.[a-z]{2,}$/i.test(s);
@@ -31,7 +33,7 @@ async function mark(b, how, to) { const c = await conf(); await save({ sent: [{ 
 
 const LITE = 'invoiceNumber invoiceType invoiceDate customerName importedFrom isManualEntry needsNo totals.totalAmount totalAmount grandTotal amount total items.qty parts.qty';
 router.get('/', wrap(async (_req, res) => {
-  const [list, c, filed] = await Promise.all([Invoice.find({}).select(LITE).lean(), conf(), Filing.find({}).select('q kind').lean()]), Q = new Map();
+  const [list, c, filed] = await Promise.all([Invoice.find({}).select(LITE).lean(), conf(), Filing.find({ kind: { $in: KINDS } }).select('q kind').lean()]), Q = new Map();
   const at = k => Q.get(k) || Q.set(k, { k, n: 0, total: 0, veh: 0 }).get(k); let noDate = 0;
   for (const i of list) {
     const d = K.ymd(i.invoiceDate), veh = K.typeOf(i) === 'vehicle'; if (!d) { if (!veh) noDate++; continue; }
@@ -54,7 +56,7 @@ async function costsOf(from, to) {
 
 router.get('/bills', wrap(async (req, res) => {
   const { from, to } = req.query; if (!isDay(from) || !isDay(to) || from > to) throw fail(400, 'तिमाही चुनें।');
-  const all = (await Invoice.find({}).select(LITE).lean()).filter(i => K.typeOf(i) === 'service').map(i => ({ id: i._id, no: String(i.invoiceNumber || ''), d: K.ymd(i.invoiceDate), junk: K.isJunkNo(i) || !String(i.invoiceNumber || '').trim(), n: i.customerName || '' }));
+  const every = await Invoice.find({}).select(LITE).lean(), all = every.filter(i => K.typeOf(i) === 'service').map(i => ({ id: i._id, no: String(i.invoiceNumber || ''), d: K.ymd(i.invoiceDate), junk: K.isJunkNo(i) || !String(i.invoiceNumber || '').trim(), n: i.customerName || '' }));
   const pick = all.filter(i => i.d && i.d >= from && i.d <= to), before = all.filter(i => i.d && i.d < from && !i.junk && /^\d+$/.test(i.no)).map(i => +i.no);
   if (pick.length > 1500) throw fail(400, 'एक बार में 1,500 से ज़्यादा bill नहीं।');
   const bills = await Invoice.find({ _id: { $in: pick.map(i => i.id) } }).lean();
@@ -63,8 +65,13 @@ router.get('/bills', wrap(async (req, res) => {
   // जिन parts का HSN 4, 6 या 8 अंक का नहीं (Excel में बिगड़ा), उनका सही HSN stock की सूची से
   const bad = new Set(); for (const b of bills) for (const it of K.itemsOf(b)) { const h = String(it.hsnCode || it.hsn || '').trim(); if (/^\d+$/.test(h) && ![4, 6, 8].includes(h.length) && it.partNo) bad.add(String(it.partNo).trim().toUpperCase()); }
   const hsn = {}; if (bad.size) for (const p of await Part.find({ $or: [{ partNo: { $in: [...bad] } }, { partNumber: { $in: [...bad] } }] }).select('partNo partNumber hsnCode').lean()) if (/^(\d{4}|\d{6}|\d{8})$/.test(String(p.hsnCode || '').trim())) hsn[String(p.partNo || p.partNumber).trim().toUpperCase()] = String(p.hsnCode).trim();
-  const [buys, costs] = await Promise.all([buysOf(from, to).catch(() => []), costsOf(from, to).catch(() => [])]);
-  res.json({ buys, costs, bills, hsn, lastNo: before.length ? Math.max(...before) : 0 });
+  const [buys, costs, voids] = await Promise.all([buysOf(from, to).catch(() => []), costsOf(from, to).catch(() => []), Filing.find({ kind: 'void' }).select('name').lean()]);
+  // nums: पूरे वित्तीय साल के नंबर (एक नंबर दो bill पर तो नहीं) · undated: जिन पर तारीख़ नहीं · veh: गाड़ी के bill की सिर्फ़ गिनती और जोड़, मालिक को चेतावनी के लिए
+  const y0 = `${+from.slice(5, 7) >= 4 ? from.slice(0, 4) : +from.slice(0, 4) - 1}-04-01`, y1 = `${+y0.slice(0, 4) + 1}-03-31`, veh = every.filter(i => K.typeOf(i) === 'vehicle').filter(i => { const d = K.ymd(i.invoiceDate); return d && d >= from && d <= to; });
+  res.json({
+    buys, costs, bills, hsn, lastNo: before.length ? Math.max(...before) : 0, voids: voids.map(v => ({ id: String(v._id), no: v.name })), veh: { n: veh.length, total: Math.round(veh.reduce((s, i) => s + K.amountOf(i), 0)) },
+    nums: all.filter(i => i.d && i.d >= y0 && i.d <= y1 && !i.junk).map(i => ({ no: i.no, d: i.d, n: i.n })), undated: all.filter(i => !i.d).slice(0, 60).map(i => ({ no: i.no, n: i.n })),
+  });
 }));
 
 router.put('/set', wrap(async (req, res) => {
@@ -85,15 +92,33 @@ router.post('/mail', wrap(async (req, res) => {
 }));
 router.post('/sent', wrap(async (req, res) => { await mark(req.body || {}, 'share', ''); res.json({ ok: true, ...out(await conf()) }); }));
 
+// ── बीच का नंबर जो रद्द हुआ था ──
+router.post('/void', wrap(async (req, res) => {
+  const no = String(req.body?.no || '').trim().replace(/^0+(?=\d)/, '').slice(0, 20); if (!/^\d{1,8}$/.test(no)) throw fail(400, 'bill नंबर सही भरें।');
+  if ((await Invoice.find({}).select(LITE).lean()).some(i => K.typeOf(i) === 'service' && String(i.invoiceNumber || '').trim().replace(/^0+(?=\d)/, '') === no)) throw fail(400, `Bill ${no} ऐप में है, रद्द नहीं लिख सकते।`);
+  await Filing.updateOne({ key: `void|${no}` }, { $set: { key: `void|${no}`, kind: 'void', q: '', name: no, data: {} } }, { upsert: true }); res.json({ ok: true });
+}));
+const drop = kinds => wrap(async (req, res) => { if (!/^[0-9a-f]{24}$/i.test(req.params.id)) throw fail(400, 'file नहीं मिली।'); await Filing.deleteOne({ _id: req.params.id, kind: { $in: kinds } }); res.json({ ok: true }); });
+router.delete('/void/:id', drop(['void']));
+
+// ── 📘 साल का हिसाब (ITR) ──
+const isY = y => /^20\d\d$/.test(String(y || ''));
+router.get('/year', wrap(async (req, res) => { if (!isY(req.query.fy)) throw fail(400, 'साल चुनें।'); const fy = +req.query.fy, [book, docs] = await Promise.all([require('../utils/yearBook').build(fy, { buysOf, costsOf }), Filing.find({ q: `FY${fy}` }).sort({ updatedAt: -1 }).lean()]), man = docs.find(d => d.kind === 'itr'); res.json({ ...book, docs: docs.filter(d => d.kind !== 'itr').map(show), man: man?.data || {} }); }));
+router.put('/year', wrap(async (req, res) => {
+  const b = req.body || {}; if (!isY(b.fy)) throw fail(400, 'साल चुनें।'); const key = `FY${b.fy}|itr|`, old = (await Filing.findOne({ key }).lean())?.data || {}, set = {};
+  for (const [k, v] of Object.entries(b.set || {}).slice(0, 40)) if (/^\w{1,20}$/.test(k)) set[k] = v === '' || v === null ? null : typeof v === 'object' ? Object.fromEntries(Object.entries(v).slice(0, 40).filter(([a]) => /^\w{1,20}$/.test(a)).map(([a, x]) => [a, !!x])) : typeof v === 'number' && Number.isFinite(v) ? v : String(v).slice(0, 300);
+  const data = Object.fromEntries(Object.entries({ ...old, ...set }).filter(([, v]) => v !== null)); await Filing.updateOne({ key }, { $set: { key, q: `FY${b.fy}`, kind: 'itr', fp: '', name: '', data } }, { upsert: true }); res.json({ ok: true, man: data });
+}));
+
 // ── 🔍 CA ने क्या भरा ───────────────────────────────────────────────────────────
-const isQ = q => /^20\d\d-[1-4]$/.test(String(q || '')), KINDS = ['r1', 'r3b', 'r2b', 'reg', 'other'], show = f => ({ id: String(f._id), q: f.q, kind: f.kind, fp: f.fp, name: f.name, at: f.updatedAt, data: f.data });
-router.get('/filed', wrap(async (req, res) => { if (!isQ(req.query.q)) throw fail(400, 'तिमाही चुनें।'); res.json((await Filing.find({ q: req.query.q }).sort({ updatedAt: -1 }).lean()).map(show)); }));
+const isQ = q => /^(20\d\d-[1-4]|FY20\d\d)$/.test(String(q || '')), KINDS = ['r1', 'r3b', 'r2b', 'reg', 'other', 'bank', 'oyear'], show = f => ({ id: String(f._id), q: f.q, kind: f.kind, fp: f.fp, name: f.name, at: f.updatedAt, data: f.data });
+router.get('/filed', wrap(async (req, res) => { if (!isQ(req.query.q)) throw fail(400, 'तिमाही चुनें।'); res.json((await Filing.find({ q: req.query.q, kind: { $in: KINDS } }).sort({ updatedAt: -1 }).lean()).map(show)); }));
 router.post('/filed', wrap(async (req, res) => {
   const b = req.body || {}, fp = String(b.fp || '').replace(/\D/g, '').slice(0, 6); if (!isQ(b.q) || !KINDS.includes(b.kind) || !b.data || typeof b.data !== 'object' || Array.isArray(b.data)) throw fail(400, 'file का हिसाब अधूरा है।');
   if (JSON.stringify(b.data).length > 900000) throw fail(413, 'इस file में बहुत ज़्यादा पंक्तियाँ हैं।');
   const key = [b.q, b.kind, fp].join('|'); await Filing.updateOne({ key }, { $set: { key, q: b.q, kind: b.kind, fp, name: String(b.name || '').slice(0, 120), data: b.data } }, { upsert: true });
   res.json(show(await Filing.findOne({ key }).lean()));
 }));
-router.delete('/filed/:id', wrap(async (req, res) => { if (!/^[0-9a-f]{24}$/i.test(req.params.id)) throw fail(400, 'file नहीं मिली।'); await Filing.deleteOne({ _id: req.params.id }); res.json({ ok: true }); }));
+router.delete('/filed/:id', drop(KINDS));
 
 module.exports = router;
