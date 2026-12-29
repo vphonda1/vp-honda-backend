@@ -3,6 +3,7 @@
 // ════════════════════════════════════════════════════════════════════════════
 //   GET  /?fy=2026      साल का हर महीना (utils/ownerBook.js)      ·   GET /line   Dashboard की एक पंक्ति
 //   PUT  /loan          लोन या OD जोड़ो / बदलो                     ·   DELETE /loan/:id
+//   PUT  /prop          🏠 प्रॉपर्टी, FD, सोना जोड़ो / बदलो        ·   DELETE /prop/:id   ·   GET /spend?fy  हर महीने का ख़र्च, नाम से 🆕
 //   PUT  /account       बैंक खाता जोड़ो / बदलो                    ·   DELETE /account/:id
 //   PUT  /learn         स्टेटमेंट में मिला नंबर, दर, बाक़ी रक़म ख़ाली खानों में   ·   PUT /assign { id, to }  यह स्टेटमेंट किस खाते का
 //   GET  /tx?fy&id      एक खाते के सारे लेन-देन                    ·   GET /files?fy  सारे काग़ज़ (utils/ownerFiles.js)
@@ -21,6 +22,9 @@ router.get('/', wrap(send));
 router.get('/line', wrap(async (_req, res) => { const o = await B.build(undefined, 600000), l = o.rows.filter(r => !r.live && r.biz !== null).at(-1) || null; res.json({ m: l?.m || null, biz: l?.biz ?? null, tot: o.tot.biz, good: o.tot.good, all: o.tot.all, fy: o.fy, need: o.need }); }));
 router.put('/loan', wrap(async (req, res) => { await B.saveLoan(req.body?.loan || {}); await send(req, res); }));
 router.delete('/loan/:id', wrap(async (req, res) => { await B.dropLoan(String(req.params.id)); await send(req, res); }));
+router.put('/prop', wrap(async (req, res) => { await B.saveProp(req.body?.prop || {}); await send(req, res); }));
+router.delete('/prop/:id', wrap(async (req, res) => { await B.dropProp(String(req.params.id)); await send(req, res); }));
+router.get('/spend', wrap(async (req, res) => { res.json({ m: await B.spend(fyIn(req.query.fy) || nowFy()) }); }));
 router.put('/account', wrap(async (req, res) => { await B.saveAcc(req.body?.acc || {}); await send(req, res); }));
 router.delete('/account/:id', wrap(async (req, res) => { await B.dropAcc(String(req.params.id)); await send(req, res); }));
 router.put('/learn', wrap(async (req, res) => { const id = await B.learn(req.body || {}); res.json({ id }); }));
