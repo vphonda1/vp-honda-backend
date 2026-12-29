@@ -113,7 +113,8 @@ const lineOf = (x, kind, i) => {
   if (l.gstRate < 0 || l.gstRate > 40) throw fail(400, at + 'GST % जाँचें।', { line: i });
   l.unitPrice = Math.max(0, num(x.unitPrice)) || E.r2(l.mrp / (1 + l.gstRate / 100));
   if (!(l.unitPrice > 0)) throw fail(400, at + 'MRP या Unit Price भरें।', { line: i });
-  return { ...l, ...E.calc(l) };
+  // 🆕 पक्के बिल से आई पंक्ति: बिल पर छपे पैसे ही रहें (656.14 ÷ 3 = 218.71 → 656.13 हो जाता था)
+  const c = E.calc(l), t = num(x.taxable), g = num(x.gst); return { ...l, ...c, ...(t > 0 && Math.abs(t - c.taxable) <= 0.01 * l.qty + 0.05 && Math.abs(g - c.gst) <= 0.1 ? { taxable: t, gst: g, total: E.r2(t + g) } : {}) };
 };
 
 router.post('/', wrap(async (req, res, b) => {
