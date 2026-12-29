@@ -8,7 +8,8 @@ const s = new mongoose.Schema({
   pro:   { type: String, default: '' },              // 'perf' Performa · 'quote' Quotation: पक्का बिल नहीं, किसी जोड़ में नहीं गिनते
   nc:    { type: Number, default: 0 },               // 1 = इस पर GST की छूट नहीं लेनी (tiles, सीमेंट, खाना, निजी)
   sup:   { type: String, default: '' }, gstin: { type: String, default: '' }, no: { type: String, default: '' },
-  t:     { type: Number, default: 0 }, g: { type: Number, default: 0 }, v: { type: Number, default: 0 },      // बिना GST, GST, कुल
+  t:     { type: Number, default: 0 }, g: { type: Number, default: 0 }, v: { type: Number, default: 0 },      // बिना GST, GST, कुल (बिल पर छपी आख़िरी रक़म)
+  ro:    { type: Number, default: 0 },               // Round Off: v − (t + g), 9242.78 → 9243 तो 0.22
   own:   { type: Number, default: -1 },              // बिल पर V P HONDA का GSTIN: 1 है, 0 नहीं, -1 देखा नहीं
   lines: { type: [mongoose.Schema.Types.Mixed], default: undefined },      // { c, n, h, m, q, t, g, v } एक-एक सामान, पढ़ा गया हो तो
   file:  { type: String, default: '' }, how: { type: String, default: 'hand' }, irn: { type: String, default: '' },
