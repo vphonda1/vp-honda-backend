@@ -146,7 +146,7 @@ async function report(ver = '') {
     const y = +T.slice(5, 7) >= 4 ? +T.slice(0, 4) : +T.slice(0, 4) - 1, L = (await require('./ownerCheck').run(y)).list.filter(x => x.g !== 'app' && x.k !== 'sur'), IC = { buy: '📸', gst: '🧾', itr: '📘', bank: '🏦', loan: '📉' }, bad = L.filter(x => x.lv === 'bad'), wait = L.filter(x => x.lv === 'wait');
     for (const x of bad.slice(0, 6)) add('book', 2, `book:${x.k}`, IC[x.g] || '🧾', x.t, x.n.map(v => v.join(': ')).join(' · ') || 'दो जगह की रक़म आपस में नहीं मिलती।', [x.x], { to: x.to || '/my-business?tab=match', btn: x.btn || '✅ मिलान खोलें' });
     if (bad.length > 6) add('book', 2, 'bookmore', '✅', `${bad.length - 6} और बातें नहीं मिलतीं`, 'पक्के बिल, Excel, GST, ITR, बैंक और लोन का आपसी मिलान।', ['"आपस में मिलान" में पूरी सूची है।'], { to: '/my-business?tab=match', btn: '✅ मिलान खोलें' });
-    if (wait.length) add('book', 3, 'bookwait', '📥', `GST, ITR या बैंक के काग़ज़ डालने बाक़ी`, `${wait.slice(0, 3).map(x => x.t).join('। ')}${wait.length > 3 ? ` और ${wait.length - 3}` : ''}।`, ['"मेरा पूरा हिसाब" में table देखें: क्या डालना बाक़ी है, कहाँ से उतरेगा।'], { to: '/my-business', btn: '💼 क्या बाक़ी है, देखें' });
+    if (wait.length) add('book', 3, 'bookwait', '📥', `GST, ITR या बैंक के काग़ज़ डालने बाक़ी`, `${wait.slice(0, 3).map(x => x.t).join('। ')}${wait.length > 3 ? ` और ${wait.length - 3}` : ''}।`, ['"मेरा पूरा हिसाब" में table देखें: क्या डालना बाक़ी है, कहाँ से उतरेगा।'], { to: '/my-business?tab=home', btn: '💼 क्या बाक़ी है, देखें' });
     if (!bad.length) ok('book', wait.length ? 'जो काग़ज़ डाले हैं, वे आपस में मिलते हैं' : 'बिल, GST, ITR, बैंक और लोन सब आपस में मिलते हैं');
   });
 
