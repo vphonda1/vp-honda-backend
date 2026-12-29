@@ -131,11 +131,10 @@ router.post('/session', wrap(async (req, res) => {
     if (b.mode !== 'admin' && !b.staffId) return sendErr(res, 400, 'अपना नाम चुनें।');
     const w = b.mode === 'admin' ? await ACC.byUid(ACC.OWNER_UID) : await ACC.byStaffId(b.staffId);
     if (!w) return sendErr(res, 403, 'आपका नाम स्टाफ़ सूची में नहीं मिला।');
-    await ACC.verify(w, b.mode === 'admin' ? b.password : b.pin, { dev: b.dev });
-    await ACC.needKnownPhone(w, String(b.dev || ''));             // 🆕 OTP वाला login छूटे नहीं
-    res.json(ACC.sessionOf(w));
+    const { via } = await ACC.verify(w, b.mode === 'admin' ? b.password : b.pin, { dev: b.dev });
+    res.json(ACC.sessionOf(w, {}, await ACC.winHere(w, via, String(b.dev || ''))));             // 🆕 OTP वाला login छूटे नहीं, 6 घंटे भी न बढ़ें
   } catch (e) {
-    if (e.http) return sendErr(res, e.http, e.message.replace('username या ', ''));
+    if (e.http) return res.status(e.http).json({ error: e.message.replace('username या ', ''), ...e.extra });
     throw e;
   }
 }));

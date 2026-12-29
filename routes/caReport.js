@@ -117,7 +117,8 @@ router.get('/filed', wrap(async (req, res) => { if (!isQ(req.query.q)) throw fai
 router.post('/filed', wrap(async (req, res) => {
   const b = req.body || {}, fp = String(b.fp || '').replace(/\D/g, '').slice(0, b.kind === 'bank' ? 8 : 6); if (!isQ(b.q) || !KINDS.includes(b.kind) || !b.data || typeof b.data !== 'object' || Array.isArray(b.data)) throw fail(400, 'file का हिसाब अधूरा है।');
   if (JSON.stringify(b.data).length > 900000) throw fail(413, 'इस file में बहुत ज़्यादा पंक्तियाँ हैं।');
-  if (b.kind === 'bank' && fp.length === 8) await Filing.deleteMany({ key: [b.q, 'bank', fp.slice(0, 6)].join('|'), 'data.from': { $lte: String(b.data.to || '') }, 'data.to': { $gte: String(b.data.from || '') } });      // पहले चाबी में सिर्फ़ महीना था: उसी file की पुरानी copy हटाओ, दो बार न गिने
+  // पहले चाबी में सिर्फ़ महीना (6 अंक) था, और कुछ PDF ग़लत पढ़ी गई थीं. वही file दोबारा आए तो पुरानी copy हटाओ, हिसाब दो बार न गिने
+  if (b.kind === 'bank' && fp.length === 8) for (const x of await Filing.find({ kind: 'bank' }).select('q fp name data.from data.to').lean()) if (String(x.fp || '').length <= 6 && ((b.name && x.name === String(b.name).slice(0, 120)) || (x.q === b.q && x.fp === fp.slice(0, 6) && String(x.data?.from) <= String(b.data.to || '') && String(x.data?.to) >= String(b.data.from || '')))) { await Filing.deleteOne({ _id: x._id }); await require('../utils/ownerFiles').dropOf(x._id).catch(() => {}); }
   const key = [b.q, b.kind, fp].join('|'); await Filing.updateOne({ key }, { $set: { key, q: b.q, kind: b.kind, fp, name: String(b.name || '').slice(0, 120), data: b.data } }, { upsert: true });
   res.json(show(await Filing.findOne({ key }).lean()));
 }));
