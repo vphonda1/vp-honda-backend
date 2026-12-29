@@ -37,7 +37,14 @@ function signToken(payload, days = 30) {
 const REVOKED = new Map();
 const revoke = (uid, ts) => REVOKED.set(String(uid), Number(ts) || 0);
 
-function verifyToken(token) {
+// 🆕 ⏳ OTP की खिड़की: token में ou = OTP कब तक माना जाए (utils/accounts.js डालता है). बीत गया → token बेकार, दोबारा password + OTP.
+//    जिन पुराने token में ou नहीं है वे पहले की तरह चलते हैं. raw = सिर्फ़ यह देखने के लिए कि token किसका था.
+//    Render → LOGIN_OTP_TRUST_HOURS: कितने घंटे (न लिखें तो 6; 0 = यह नियम बंद, सब पहले जैसा)
+const otpHours = () => { const v = String(process.env.LOGIN_OTP_TRUST_HOURS ?? '').trim(), n = Number(v); return v && n >= 0 ? Math.min(168, n) : 6; };
+const otpMsg = () => `सुरक्षा के लिए दोबारा OTP से लॉगिन करें — पिछले OTP का समय${otpHours() ? ` (${otpHours()} घंटे)` : ''} पूरा हो गया`;
+const otpOver = token => { const p = verifyToken(token, true); return !!p?.ou && p.ou <= Date.now(); };
+
+function verifyToken(token, raw = false) {
   if (!token || typeof token !== 'string' || token.length > 2000) return null;
   const [body, sig] = token.split('.');
   if (!body || !sig) return null;
@@ -48,6 +55,7 @@ function verifyToken(token) {
     const p = JSON.parse(unb64(body));
     if (!p || !p.exp || p.exp < Date.now()) return null;
     if ((p.iat || p.exp - 30 * DAY) < (REVOKED.get(String(p.uid)) || 0)) return null;
+    if (!raw && p.ou && p.ou <= Date.now()) return null;
     return p;
   } catch { return null; }
 }
@@ -462,7 +470,7 @@ const isFin = c => { const f = String(c?.financerName || c?.financeCompany || ''
 
 module.exports = {
   isFin,
-  DAY, IST, secret, signToken, verifyToken, revoke, safeEqual,
+  DAY, IST, secret, signToken, verifyToken, otpHours, otpMsg, otpOver, revoke, safeEqual,
   tierOf, ALL_TYPES, ALLOWED, CARD_PARTS, TIER_LABEL,
   istDay, istParts, istMonthStart, isoDay, rangeBounds, inRange, parseD, daysFrom, fmtD, dueText,
   phone10, maskPhone, rs, last, escRe,

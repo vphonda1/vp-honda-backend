@@ -48,6 +48,8 @@ async function report(ver = '') {
     const st = await A.mailState().catch(e => ({ ok: false, why: e.message }));
     if (!st.ok) { add('app', 2, 'mail', '📧', 'OTP ईमेल पर नहीं जा रही', st.why || 'Render में Brevo की key या भेजने वाला ईमेल नहीं मिला। तब तक OTP सिर्फ़ आपके फ़ोन पर आती है।', ['Render → vp-honda-backend → Environment खोलें।', 'BREVO_API_KEY (xkeysib- से शुरू) और EMAIL_FROM भरें, फिर Save करें।', 'यहाँ वापस आकर 🔄 दबाएँ।']); }
     else ok('app', 'OTP ईमेल पर जा सकती है');
+    // 🆕 ⏳ मालिक के अपने login पर भी OTP: उनका ईमेल भरा हो तभी जा सकती है
+    const own = await A.owner().catch(() => null); if (own && st.ok && !own.email && await A.otpMode({ acc: own }).catch(() => '') === 'always') add('app', 1, 'ownmail', '🔐', 'आपके अपने login पर OTP नहीं लग रही', '"मेरा login" में OTP का ईमेल नहीं भरा है। इसलिए सिर्फ़ password से login हो रहा है और फिंगरप्रिंट भी चालू नहीं हो सकता।', ['ऊपर अपने नाम पर दबाएँ (फ़ोन में मेनू ☰ के सबसे नीचे "login, password")।', '"OTP का ईमेल" भरें, नीचे मौजूदा password लिखकर "सेव करें"।', '"🧪 OTP की जाँच करें" दबाकर देख लें कि ईमेल आ रहा है।']);
     // 🆕 📨 ग्राहक संदेश: चालू है पर रास्ता बंद
     const E = require('./msgEngine'), mc = await require('./contacts').conf(); if (mc.on) {
       const L = E.LAST, day = 864e5, sm = E.smsState(mc), bad = [L.email && Date.now() - L.email.at < day && `ईमेल: ${L.email.why}`, L.sms && Date.now() - L.sms.at < day && `SMS: ${L.sms.why}`].filter(Boolean);

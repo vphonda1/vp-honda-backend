@@ -13,6 +13,11 @@
 //                              भूल गए और OTP भी न आए → इसे बदल दें, वही नया password है.
 //   BREVO_API_KEY — OTP ईमेल पर (भेजने वाला पता EMAIL_FROM / OTP_FROM_EMAIL से, न हो तो Brevo के verified sender से ख़ुद). डलते ही स्टाफ़ के हर login और password बदलने पर OTP ज़रूरी (मालिक "मेरा login" से बदल सकते हैं)
 //   FAST2SMS_API_KEY               — (मर्ज़ी) OTP SMS पर
+//   LOGIN_OTP_TRUST_HOURS          — 🆕 (मर्ज़ी) एक OTP कितने घंटे चले. न लिखें तो 6. 0 = यह नियम बंद, सब पहले जैसा
+//
+// 🆕 ⏳ 6 घंटे वाला नियम (मालिक और स्टाफ़ दोनों): OTP डाला → उसी फ़ोन पर 6 घंटे तक दोबारा OTP नहीं, सिर्फ़ फिंगरप्रिंट / चेहरा
+//    (या password). 6 घंटे पूरे → login ख़ुद बंद, फिर password + OTP. फिंगरप्रिंट से समय कभी नहीं बढ़ता.
+//    फ़ोन पर trustToken रहता है, यहाँ सिर्फ़ उसका hash (devices[].th) और समय (devices[].ou). password बदलते ही बाक़ी सब फ़ोन के मिट जाते हैं.
 // ════════════════════════════════════════════════════════════════════════════
 const crypto   = require('crypto');
 const mongoose = require('mongoose');
@@ -33,13 +38,17 @@ const Account = mongoose.models.AuthAccount || mongoose.model('AuthAccount', new
   email:      { type: String, default: '' },           // मालिक का — OTP के लिए
   phone:      { type: String, default: '' },
   otpNew:     { type: Boolean, default: false },       // नए फ़ोन पर OTP भी (मालिक का स्विच, सब पर)
-  otpStaff:   { type: String, default: '' },           // 🆕 स्टाफ़ का login: always | new | off. '' = ईमेल (Brevo) जुड़ा हो तो always
+  otpStaff:   { type: String, default: '' },           // 🆕 स्टाफ़ का login: always | new | off. '' = ईमेल (Brevo) जुड़ा हो तो always. "w:…" = 6 घंटे वाला नियम आने के बाद चुना
+  otpOwn:     { type: String, default: '' },           // 🆕 मालिक का अपना login: always | new | off. '' = always
+  passkeys:   { type: [Object], default: [], select: false },     // 🆕 👆 {id, pk, alg, count, name, at, last} — pk सिर्फ़ public key. ज़्यादा से ज़्यादा 5 फ़ोन
+  pkChal:     { type: Object, default: null, select: false },     // 🆕 अभी की पहेली {h, kind, exp, rpId, origin} — 3 मिनट, एक बार
+  pkLog:      { type: [Object], default: [], select: false },     // 🆕 कब चालू किया, कब हटाया — पिछले 20
   otpOkAt:    { type: Number, default: 0 },            // 🆕 इस फ़ोन पर OTP अभी-अभी सही डाला — password बदलने में दोबारा न माँगो
   otpOkDev:   { type: String, default: '' },
   fails:      { type: Number, default: 0 },
   lockUntil:  { type: Number, default: 0 },
   minIat:     { type: Number, default: 0 },            // इससे पहले के सब login रद्द
-  devices:    { type: [Object], default: [] },         // {k, ep, ua, at} — k, ep = sha256
+  devices:    { type: [Object], default: [] },         // {k, ep, ua, at, th, ou} — k, ep, th = sha256; 🆕 th/ou = इस फ़ोन पर OTP कब तक माना जाए
   otp:        { type: Object, default: null },
   lastLogin:  Date,
 }, { timestamps: true }));
@@ -196,16 +205,25 @@ async function verify(who, pw, { dev } = {}) {
     throw fail(503, 'मालिक का password अभी सेट नहीं है। Render → Environment में ASSISTANT_OWNER_PASSWORD डालें, फिर 1 मिनट बाद login करें।');
   }
   if (staff && !acc.passHash && staff.pin != null && !String(staff.pin)) throw fail(403, 'आपका password अभी नहीं बना — मालिक से पहला password लें।');
-  const trusted = isTrusted(acc, dev), now = Date.now();
-  if (trusted) {
+  notLocked(acc, dev);
+  const ok = await match(who, pw);
+  if (ok) { if (acc.fails) await Account.updateOne({ uid: acc.uid }, { $set: { fails: 0, lockUntil: 0 } }); return ok; }
+  await strike(who, dev);
+  throw fail(403, '❌ username या password ग़लत है।');
+}
+/** ताला लगा है, या इसी फ़ोन से बहुत बार कोशिश हुई? */
+function notLocked(acc, dev) {
+  const now = Date.now();
+  if (isTrusted(acc, dev)) {
     if (!C.rateOk(`pw:${acc.uid}:${sha(dev)}`, 10, 15 * MIN)) throw fail(429, 'बहुत बार कोशिश हुई — 15 मिनट बाद करें।');
   } else if ((acc.lockUntil || 0) > now) {
     throw fail(429, `🔒 ग़लत कोशिशों के कारण ताला लगा है — ${Math.ceil((acc.lockUntil - now) / MIN)} मिनट बाद करें, या "पासवर्ड भूल गए" दबाएँ।`);
   }
-  const ok = await match(who, pw);
-  if (ok) { if (acc.fails) await Account.updateOne({ uid: acc.uid }, { $set: { fails: 0, lockUntil: 0 } }); return ok; }
-  if (trusted) throw fail(403, '❌ username या password ग़लत है।');
-  const a = await Account.findOneAndUpdate({ uid: acc.uid }, { $inc: { fails: 1 } }, { new: true }).lean();
+}
+/** ग़लत password (या ग़लत चाबी) की गिनती; 5 पर ताला. जुड़े हुए फ़ोन की गिनती अलग है (notLocked) */
+async function strike({ acc, staff }, dev) {
+  if (isTrusted(acc, dev)) return;
+  const now = Date.now(), a = await Account.findOneAndUpdate({ uid: acc.uid }, { $inc: { fails: 1 } }, { new: true }).lean();
   const left = RULE.fails - (a?.fails || 0);
   if (left <= 0) {
     await Account.updateOne({ uid: acc.uid }, { $set: { fails: 0, lockUntil: now + RULE.lock } });
@@ -242,24 +260,78 @@ const uaName = ua => {
   const br = /Edg\//.test(s) ? 'Edge' : /SamsungBrowser/.test(s) ? 'Samsung' : /Firefox/.test(s) ? 'Firefox' : /Chrome|CriOS/.test(s) ? 'Chrome' : /Safari/.test(s) ? 'Safari' : '';
   return [os, br].filter(Boolean).join(' · ');
 };
-async function trust(acc, { dev, endpoint, ua }) {
+/** win = {th, ou}: 🆕 इसी फ़ोन पर OTP अभी सही डाला — कब तक माना जाए, वह भी साथ लिखो */
+async function trust(acc, { dev, endpoint, ua }, win) {
   if (!dev) return acc.devices || [];
   const k = sha(dev), ep = endpoint ? sha(endpoint) : '', list = acc.devices || [];
   const old = list.find(d => d.k === k);
-  if (old && (!ep || old.ep === ep) && Date.now() - (old.at || 0) < C.DAY) return list;      // बेवजह लिखना नहीं
-  const devices = [{ k, ep: ep || old?.ep || '', ua: uaName(ua), at: Date.now() }, ...list.filter(d => d.k !== k && !(ep && d.ep === ep))].slice(0, RULE.devices);
+  if (!win && old && (!ep || old.ep === ep) && Date.now() - (old.at || 0) < C.DAY) return list;      // बेवजह लिखना नहीं
+  const keep = win || (old?.ou > Date.now() ? { th: old.th, ou: old.ou } : {});
+  const devices = [{ k, ep: ep || old?.ep || '', ua: uaName(ua), at: Date.now(), ...keep }, ...list.filter(d => d.k !== k && !(ep && d.ep === ep))].slice(0, RULE.devices);
   await Account.updateOne({ uid: acc.uid }, { $set: { devices } });
   return devices;
 }
 
-/** login का जवाब — token (सहायक, SOP सब इसी से), और फ़ोन पर रखने लायक पहचान */
-function sessionOf({ acc, staff }, extra = {}) {
+// ── ⏳ 6 घंटे वाला नियम 🆕 ─────────────────────────────────────────────────────
+/** किसका login कैसे: always = हर 6 घंटे में OTP · new = सिर्फ़ नए फ़ोन पर · off. (6 घंटे वाला नियम Render से बंद हो तो सब पहले जैसा) */
+async function otpMode({ acc, staff }) {
+  if (staff) return staffOtp(await owner());
+  if (!C.otpHours()) return acc.otpNew ? 'new' : 'off';
+  return ['new', 'off'].includes(acc.otpOwn) ? acc.otpOwn : 'always';
+}
+/** नई खिड़की. via: otp | otp-skipped (OTP जा ही न सका, या मालिक Render वाले password से आए) */
+const newWin = via => (C.otpHours() ? { ou: Date.now() + Math.round(C.otpHours() * 60 * MIN), via } : null);
+/** इस फ़ोन पर OTP की खिड़की अभी खुली है? tokens = फ़ोन के trustToken → {ou, via} | null (समय वही रहता है, बढ़ता नहीं) */
+function openWin(acc, tokens, via = 'trusted') {
+  if (!C.otpHours()) return null;
+  const hs = [].concat(tokens || []).filter(t => typeof t === 'string' && t.length > 20 && t.length < 100).slice(0, 8).map(sha);
+  const d = (acc.devices || []).find(x => x.th && x.ou > Date.now() && hs.some(h => C.safeEqual(h, x.th)));
+  return d ? { ou: d.ou, via } : null;
+}
+/** अभी वाले token की खिड़की नए token में: न समय बढ़े, न OTP छूटे */
+const sameWin = t => (t ? { ou: t.ou || 0, via: t.via || '', exp: t.exp } : null);
+/** जहाँ login पन्ने के बाहर सिर्फ़ password से पहचान होती है: खिड़की इसी फ़ोन पर खुली हो तभी */
+async function winHere(who, via, dev) {
+  await needKnownPhone(who, dev);
+  if (await otpMode(who) !== 'always') return null;
+  if (via === 'env') return newWin('otp-skipped');
+  const d = (who.acc.devices || []).find(x => dev && x.k === sha(dev) && x.ou > Date.now());
+  if (!d) throw fail(401, C.otpMsg(), { code: 'OTP_REQUIRED' });
+  return { ou: d.ou, via: 'trusted' };
+}
+/** पन्ने के ताले वाली पहचान (मालिक का password स्टाफ़ के फ़ोन पर): 31 मिनट, इससे आगे का login नहीं बनता */
+const TMP = { tmp: 1, days: 31 / 1440 };
+
+// ── 👆 फिंगरप्रिंट की चाबियाँ 🆕 (जाँच utils/webauthn.js में) ────────────────────────
+const MAX_KEYS = 5;
+const keysOf = async uid => (await Account.findOne({ uid }).select('+passkeys').lean())?.passkeys || [];
+const pkNote = (t, name) => ({ $each: [{ t, name, at: Date.now() }], $slice: -20 });
+/** नई चाबी. वही चाबी दोबारा आए तो बदलो; 6वाँ फ़ोन आए तो सबसे पुराना हटे */
+async function addKey(uid, key) {
+  const list = [...(await keysOf(uid)).filter(k => k.id !== key.id), { ...key, at: Date.now(), last: Date.now() }].slice(-MAX_KEYS);
+  await Account.updateOne({ uid }, { $set: { passkeys: list }, $push: { pkLog: pkNote('PASSKEY_ADDED', key.name) } });
+  return list;
+}
+async function dropKey(uid, id) {
+  const list = await keysOf(uid), gone = list.find(k => k.id === id);
+  if (gone) await Account.updateOne({ uid }, { $set: { passkeys: list.filter(k => k !== gone) }, $push: { pkLog: pkNote('PASSKEY_REMOVED', gone.name) } });
+  return list.filter(k => k !== gone);
+}
+const usedKey = (uid, { id, count }) => Account.updateOne({ uid, 'passkeys.id': id }, { $set: { 'passkeys.$.count': count, 'passkeys.$.last': Date.now() } });
+const setChal = (uid, rec) => Account.updateOne({ uid }, { $set: { pkChal: rec } });
+/** पहेली निकालो और उसी पल मिटाओ — एक ही जवाब दो बार नहीं चल सकता */
+const takeChal = async (uid, h) => (await Account.findOneAndUpdate({ uid, 'pkChal.h': String(h) }, { $set: { pkChal: null } }, { new: false }).select('+pkChal').lean())?.pkChal || null;
+const pkLogOf = async uid => ((await Account.findOne({ uid }).select('+pkLog').lean())?.pkLog || []).slice(-6).reverse();
+
+/** login का जवाब — token (सहायक, SOP सब इसी से), और फ़ोन पर रखने लायक पहचान. win = OTP की खिड़की (न हो तो पहले जैसा 30 दिन) */
+function sessionOf({ acc, staff }, extra = {}, win = null) {
   const user = staff
     ? { uid: acc.uid, name: staff.name, role: 'staff', position: staff.position || '', staffId: staff.staffId ?? String(staff._id) }
     : { uid: OWNER_UID, name: 'मालिक', role: 'admin', position: 'Owner', staffId: null };
   const tier = C.tierOf(user);
   return {
-    token: C.signToken(user), tier, name: user.name, allowed: C.ALLOWED[tier], username: acc.username,
+    token: C.signToken({ ...user, ...(win?.ou ? { ou: win.ou, via: win.via } : {}), ...(win?.tmp ? { tmp: 1 } : {}) }, win?.days || (win?.exp ? (win.exp - Date.now()) / C.DAY : 30)),
+    ...(win?.ou ? { otpUntil: win.ou, via: win.via, now: Date.now() } : { otpUntil: 0 }), otpHours: C.otpHours(), tier, name: user.name, allowed: C.ALLOWED[tier], username: acc.username,
     user: staff
       ? { id: acc.uid, email: staff.email || '', name: staff.name, role: 'staff', staffId: user.staffId, position: user.position, phone: staff.phone || '', username: acc.username }
       : { id: OWNER_UID, email: acc.email || 'admin@vphonda.com', name: 'Admin User', role: 'admin', staffId: null, username: acc.username },
@@ -468,7 +540,8 @@ const NO_WAY = who => (who.staff
 const staffOtp = own => {
   const on = senders();
   if (!on.email && !on.sms) return own.otpNew ? 'new' : 'off';            // भेजने का पक्का रास्ता नहीं → किसी को बाहर मत करो
-  return ['always', 'new', 'off'].includes(own.otpStaff) ? own.otpStaff : 'always';
+  const w = /^w:/.test(own.otpStaff || ''), v = String(own.otpStaff || '').replace('w:', '');
+  return ['always', 'new', 'off'].includes(v) && (w || !C.otpHours()) ? v : 'always';      // 🆕 6 घंटे वाला नियम आने से पहले चुना हुआ अब नहीं माना जाता — सब पर यही नियम, जब तक मालिक दोबारा न चुनें
 };
 /** login के अलावा जहाँ सिर्फ़ password से पहचान होती है — वहाँ से OTP न छूटे: वह फ़ोन पहले OTP वाले login से जुड़ा हो */
 async function needKnownPhone(who, dev) {
@@ -540,5 +613,5 @@ if (mongoose.connection?.once) mongoose.connection.once('open', loadRevoked);
 module.exports = {
   Account, OWNER_UID, RULE, fail, sha, ph10, envPw, sidOf, hashPw, checkPw, weakPw, badUsername, normId, freeName, latin,
   owner, ownerReady, envChanged, staffAccounts, lookup, byStaffId, byUid, verify, setPassword, usernameTaken, isTrusted, trust, uaName, sessionOf,
-  staffOtp, needKnownPhone, otpFresh, maskMail, captcha, captchaOk, senders, sendSms, mailState, sendMail, sendCustom, ownerMail, pendingOtps, startOtp, resendOtp, useOtp, useTicket, deliver, newCode, loadRevoked,
+  staffOtp, needKnownPhone, otpFresh, otpMode, newWin, openWin, sameWin, winHere, TMP, notLocked, strike, keysOf, addKey, dropKey, usedKey, setChal, takeChal, pkLogOf, MAX_KEYS, maskMail, captcha, captchaOk, senders, sendSms, mailState, sendMail, sendCustom, ownerMail, pendingOtps, startOtp, resendOtp, useOtp, useTicket, deliver, newCode, loadRevoked,
 };

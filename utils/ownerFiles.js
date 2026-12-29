@@ -45,6 +45,8 @@ async function save(b) {
   const z = await gzip(buf, { level: 9 }), gz = z.length < buf.length * 0.95, data = gz ? z : buf, ref = String(b.ref || '').replace(/\W/g, '').slice(0, 24), q = /^(20\d\d-[1-4]|FY20\d\d)$/.test(b.q || '') ? b.q : '';
   const key = fids.length ? ['f', kind, fids[0], ext, ...(/^\w{1,8}$/.test(b.tag || '') ? [b.tag] : [])].join('|') : ['n', fys[0], kind, q, ref, name.toLowerCase(), ...(kind === 'pbill' ? [buf.length, buf.subarray(-24).toString('hex')] : [])].join('|');      // कैमरे की हर फ़ोटो का नाम एक जैसा होता है
   await Doc.updateOne({ key }, { $set: { key, fys, fids, q, kind, ref, name, type: TYPES[ext], size: buf.length, kept: data.length, gz, data } }, { upsert: true });
+  // 🆕 वही file पहले "दूसरा काग़ज़" में या बिना पहचान रखी थी: अब सही जगह आ गई, पुरानी copy हटाओ
+  if (kind !== 'pbill' && (kind !== 'misc' || ref)) for (const x of await Doc.find({ name, size: buf.length }).lean()) if (x.key !== key && ((x.kind === 'misc' && !x.ref) || (fids.length && x.key === ['f', kind, fids[0], ext].join('|')))) await Doc.deleteOne({ _id: x._id });
   return show(await Doc.findOne({ key }).lean());
 }
 async function read(id) {

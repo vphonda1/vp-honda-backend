@@ -88,8 +88,9 @@ async function liveIds() {
 }
 
 async function whoIs(req) {
-  const h = req.headers.authorization || '';
-  const t = C.verifyToken(h.startsWith('Bearer ') ? h.slice(7) : '');
+  const h = req.headers.authorization || '', tok = h.startsWith('Bearer ') ? h.slice(7) : '';
+  const t = C.verifyToken(tok);
+  if (!t) req.otpOver = C.otpOver(tok);                             // 🆕 ⏳ login असली है पर OTP के 6 घंटे पूरे
   if (!t || !['admin', 'staff'].includes(t.role)) return null;      // 🆕 और कोई भूमिका यहाँ चलती ही नहीं
   if (t.role !== 'admin') {
     const ids = await liveIds();
@@ -102,7 +103,7 @@ async function gate(req, res, next) {
   if (req.method === 'OPTIONS') return next();
   try { req.auth = await whoIs(req); } catch { req.auth = null; }
   if (req.auth || isOff() || hit(OPEN, methodOf(req), pathOf(req))) return next();
-  res.status(401).json({ error: '🔒 पहले login करें।', needLogin: true });
+  res.status(401).json(req.otpOver ? { code: 'OTP_REQUIRED', error: C.otpMsg(), needLogin: true } : { error: '🔒 पहले login करें।', needLogin: true });
 }
 
 // ── स्टाफ़ को क्या दिखे ─────────────────────────────────────────────────────────
