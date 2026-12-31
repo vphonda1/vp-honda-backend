@@ -8,13 +8,13 @@
 // ⚠️ log में नंबर या code कभी नहीं.
 // ════════════════════════════════════════════════════════════════════════════
 const express = require('express'), router = express.Router(), mongoose = require('mongoose');
-const U = require('../utils/custAuth'), X = require('../utils/custApp'), A = require('../utils/accounts'), C = require('../utils/assistantCore'), CT = require('../utils/contacts'), RD = require('../utils/reminderData'), { Acc, Thread, Code } = require('../models/CustApp');
+const U = require('../utils/custAuth'), X = require('../utils/custApp'), A = require('../utils/accounts'), C = require('../utils/assistantCore'), CT = require('../utils/contacts'), RD = require('../utils/reminderData'), G = require('../utils/loginGate'), { Acc, Thread, Code } = require('../models/CustApp');
 
 router.use(express.json({ limit: '40kb' }));                       // यहाँ छोटी बात ही आती है
 const MIN = 60000, ipOf = req => String(req.headers['x-forwarded-for'] || '').split(',')[0].trim() || req.ip || '', fail = (http, m) => { throw Object.assign(new Error(m), { http }); };
 const txt = (v, n) => String(v ?? '').replace(/[\u0000-\u0008\u000b-\u001f]/g, '').replace(/\r/g, '').trim().slice(0, n), isDay = s => /^\d{4}-\d\d-\d\d$/.test(String(s || '')) && !Number.isNaN(Date.parse(s));
 const wrap = fn => async (req, res) => { res.set('Cache-Control', 'no-store'); try { if (mongoose.connection.readyState !== 1) fail(503, 'सर्वर चालू हो रहा है, आधा मिनट बाद देखें।'); await fn(req, res, req.body && typeof req.body === 'object' ? req.body : {}); } catch (e) { if (!e.http) console.error('[my]', req.path.replace(/[0-9a-f]{24}/, ':id'), e.message); res.status(e.http || 500).json({ error: e.http ? e.message : 'अभी नहीं हो पाया। थोड़ी देर बाद फिर करें।' }); } };
-const limit = (name, max, ms) => (req, res, next) => (C.rateOk(`my:${name}:${req.cust?.p || ipOf(req)}`, max, ms) ? next() : res.status(429).json({ error: 'बहुत बार हो गया। थोड़ी देर बाद करें।' }));
+const limit = (name, max, ms) => (req, res, next) => { const k = `my:${name}:${req.cust?.p || ipOf(req)}`; if (C.rateOk(k, max, ms)) return next(); const left = C.rateLeft(k, max, ms); if (!req.cust && ['start', 'verify', 'open'].includes(name)) G.ipFull(ipOf(req), String(req.body?.p || '').replace(/\D/g, '').slice(-10), left); return res.status(429).json({ error: `बहुत बार हो गया। ${G.mins(left)} बाद करें, या showroom पर फ़ोन करें, वे ताला तुरंत हटा देंगे।`, call: true }); };
 const phone = v => { const p = String(v || '').replace(/\D/g, '').slice(-10); if (!/^[6-9]\d{9}$/.test(p)) fail(400, 'अपना 10 अंकों का मोबाइल नंबर भरें।'); return p; };
 const cap = b => { if (!A.captchaOk(b.capId, b.cap)) throw Object.assign(new Error('तस्वीर वाले अंक ग़लत हैं। नई तस्वीर देखकर भरें।'), { http: 400 }); };
 const uaOf = req => A.uaName(req.headers['user-agent'] || '');
@@ -23,8 +23,11 @@ router.get('/shop', limit('shop', 60, 10 * MIN), wrap(async (_q, res) => res.jso
 router.post('/captcha', limit('cap', 40, 10 * MIN), wrap(async (_q, res) => res.json(A.captcha())));
 
 // ── code ─────────────────────────────────────────────────────────────────────
-router.post('/start', limit('start', 20, 60 * MIN), wrap(async (_req, res, b) => {
-  const p = phone(b.p); cap(b); if (!C.rateOk(`my:code:${p}`, 4, 60 * MIN) || !C.rateOk('my:codes', 60, 60 * MIN)) fail(429, 'इस नंबर पर बहुत बार code माँगा गया। एक घंटे बाद करें, या showroom पर फ़ोन करें।');
+router.post('/start', limit('start', 20, 60 * MIN), wrap(async (req, res, b) => {
+  const p = phone(b.p); cap(b); const g = G.ask(p, ipOf(req), txt(b.name, 40));      // 🆕 1 घंटे की जगह 1 मिनट का अंतर; पूरा ताला 10 बार पर. मालिक उसी समय हटा सकते हैं (routes/cust.js /unlock)
+  if (g.first) X.lockNote(p).catch(() => {});
+  if (!g.ok) return res.status(429).json({ error: g.full ? `इस नंबर पर बहुत बार code माँगा गया। ${G.mins(g.wait)} बाद करें, या showroom पर फ़ोन करें, वे ताला तुरंत हटा देंगे।` : `अभी-अभी code माँगा है। ${G.mins(g.wait)} बाद दोबारा माँगें।`, wait: Math.ceil(g.wait / 1000), call: g.full });
+  if (!C.rateOk('my:codes', 60, 60 * MIN)) fail(429, 'अभी बहुत लोग code माँग रहे हैं। थोड़ी देर बाद करें, या showroom पर फ़ोन करें।');
   const a = await Acc.findOne({ p }).select('on').lean(), rid0 = { rid: require('crypto').randomBytes(9).toString('base64url') };
   if (a?.on === false) return res.json({ ...rid0, sms: false });      // बंद खाते को भी वही जवाब
   await Code.updateMany({ p, why: 'login', used: 0 }, { $set: { used: 1 } }); const c = await U.newCode(p, 'login', { name: txt(b.name, 40) }), code = U.digitsOf(c); let sms = false;

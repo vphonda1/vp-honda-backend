@@ -81,6 +81,12 @@ router.get('/sms', wrap(async (req, res) => res.json(await OS.state(!!req.query.
 router.put('/sms', wrap(async (_q, res, b) => { await OS.choose(b); res.json(await OS.state()); }));
 router.post('/sms/test', wrap(async (_q, res, b) => { const p = ph(b.p); if (!require('../utils/assistantCore').rateOk('smstest', 10, 3600000)) fail(429, 'एक घंटे में 10 जाँच हो चुकीं। थोड़ी देर बाद करें।'); const r = await OS.send(p, '123456', 10); res.json({ ...(await OS.state()), test: { ok: r.ok, why: r.why || '' } }); }));
 
+// ── 🔓 ताला हटाना: ग्राहक का या स्टाफ़ का (सिर्फ़ मालिक: utils/apiLock.js) 🆕 ──────────────────────
+const G = require('../utils/loginGate'), AC = require('../utils/accounts');
+const locks = async () => { const who = new Map(((await CT.all().catch(() => null))?.list || []).map(x => [x.p, x.n])); return { cust: G.locked().map(x => ({ ...x, name: who.get(x.p) || x.name || '' })), staff: await AC.lockedStaff() }; };
+router.get('/locks', wrap(async (_q, res) => res.json(await locks())));
+router.post('/unlock', wrap(async (_q, res, b) => { let who = ''; if (b.uid) who = await AC.unlockStaff(String(b.uid)); else { const p = ph(b.p); G.unlock(p); who = p; } res.json({ ...(await locks()), done: who }); }));
+
 // ── 👑 मालिक ───────────────────────────────────────────────────────────────────
 router.get('/set', wrap(async (_q, res) => { const c = await X.conf(); res.json({ ...c, std: X.STD, kinds: Object.fromEntries(Object.entries(X.KINDS).map(([k, [i, t]]) => [k, [i, t]])), acc: await Acc.countDocuments({}), sms: require('../utils/otpSms').good(), link: X.APP }); }));
 router.put('/set', wrap(async (_q, res, b) => {
