@@ -289,7 +289,20 @@ function openWin(acc, tokens, via = 'trusted') {
   return d ? { ou: d.ou, via } : null;
 }
 /** अभी वाले token की खिड़की नए token में: न समय बढ़े, न OTP छूटे */
-const sameWin = t => (t ? { ou: t.ou || 0, via: t.via || '', exp: t.exp } : null);
+const sameWin = t => (t ? { ou: t.ou || 0, via: t.via || '', exp: t.exp, k: t.k } : null);
+// 🆕 👆 इस फ़ोन पर फिंगरप्रिंट चालू है → 6 घंटे वाली सीमा नहीं, logout करने तक (मालिक का नियम, 31 दिसंबर 2026).
+//    चाबी OTP वाले login से ही बनती है. हर बार उँगली से खोलने पर 30 दिन आगे बढ़ता है. token में चाबी की मोहर (k) रहती है:
+//    चाबी हटी (फ़ोन खोया) या password बदला → वह login 1 मिनट के अंदर बेकार.
+const kTag = id => sha(`pk:${id}`).slice(0, 16);
+const pkWin = id => (C.otpHours() ? { ou: Date.now() + 30 * C.DAY - MIN, via: 'pk', k: kTag(id), days: 45 } : null);
+const KEYS = new Map();                                      // uid → { at, s: Set(मोहरें) }: 1 मिनट याद, हर request पर database नहीं
+async function keyLive(uid, k) {
+  let m = KEYS.get(uid);
+  if (!m || Date.now() - m.at > MIN) { try { m = { at: Date.now(), s: new Set((await keysOf(uid)).map(x => kTag(x.id))) }; } catch (e) { if (!m) throw e; } if (KEYS.size > 500) KEYS.clear(); KEYS.set(uid, m); }
+  return m.s.has(k);
+}
+/** password / OTP से login हुआ और इस फ़ोन की चाबी पहले से है (ids = फ़ोन पर लिखी चाबियाँ) → वही logout तक वाला login */
+async function pkHere(uid, ids) { const want = (Array.isArray(ids) ? ids : []).slice(0, 8).map(String), k = want.length ? (await keysOf(uid)).find(x => want.includes(x.id)) : null; return k ? pkWin(k.id) : null; }
 /** जहाँ login पन्ने के बाहर सिर्फ़ password से पहचान होती है: खिड़की इसी फ़ोन पर खुली हो तभी */
 async function winHere(who, via, dev) {
   await needKnownPhone(who, dev);
@@ -309,12 +322,12 @@ const pkNote = (t, name) => ({ $each: [{ t, name, at: Date.now() }], $slice: -20
 /** नई चाबी. वही चाबी दोबारा आए तो बदलो; 6वाँ फ़ोन आए तो सबसे पुराना हटे */
 async function addKey(uid, key) {
   const list = [...(await keysOf(uid)).filter(k => k.id !== key.id), { ...key, at: Date.now(), last: Date.now() }].slice(-MAX_KEYS);
-  await Account.updateOne({ uid }, { $set: { passkeys: list }, $push: { pkLog: pkNote('PASSKEY_ADDED', key.name) } });
+  await Account.updateOne({ uid }, { $set: { passkeys: list }, $push: { pkLog: pkNote('PASSKEY_ADDED', key.name) } }); KEYS.delete(uid);
   return list;
 }
 async function dropKey(uid, id) {
   const list = await keysOf(uid), gone = list.find(k => k.id === id);
-  if (gone) await Account.updateOne({ uid }, { $set: { passkeys: list.filter(k => k !== gone) }, $push: { pkLog: pkNote('PASSKEY_REMOVED', gone.name) } });
+  if (gone) await Account.updateOne({ uid }, { $set: { passkeys: list.filter(k => k !== gone) }, $push: { pkLog: pkNote('PASSKEY_REMOVED', gone.name) } }); KEYS.delete(uid);
   return list.filter(k => k !== gone);
 }
 const usedKey = (uid, { id, count }) => Account.updateOne({ uid, 'passkeys.id': id }, { $set: { 'passkeys.$.count': count, 'passkeys.$.last': Date.now() } });
@@ -330,8 +343,8 @@ function sessionOf({ acc, staff }, extra = {}, win = null) {
     : { uid: OWNER_UID, name: 'मालिक', role: 'admin', position: 'Owner', staffId: null };
   const tier = C.tierOf(user);
   return {
-    token: C.signToken({ ...user, ...(win?.ou ? { ou: win.ou, via: win.via } : {}), ...(win?.tmp ? { tmp: 1 } : {}) }, win?.days || (win?.exp ? (win.exp - Date.now()) / C.DAY : 30)),
-    ...(win?.ou ? { otpUntil: win.ou, via: win.via, now: Date.now() } : { otpUntil: 0 }), otpHours: C.otpHours(), tier, name: user.name, allowed: C.ALLOWED[tier], username: acc.username,
+    token: C.signToken({ ...user, ...(win?.ou ? { ou: win.ou, via: win.via, ...(win.k ? { k: win.k } : {}) } : {}), ...(win?.tmp ? { tmp: 1 } : {}) }, win?.days || (win?.exp ? (win.exp - Date.now()) / C.DAY : 30)),
+    ...(win?.ou ? { otpUntil: win.ou, via: win.via, now: Date.now(), ...(win.via === 'pk' ? { keep: true } : {}) } : { otpUntil: 0 }), otpHours: C.otpHours(), tier, name: user.name, allowed: C.ALLOWED[tier], username: acc.username,
     user: staff
       ? { id: acc.uid, email: staff.email || '', name: staff.name, role: 'staff', staffId: user.staffId, position: user.position, phone: staff.phone || '', username: acc.username }
       : { id: OWNER_UID, email: acc.email || 'admin@vphonda.com', name: 'Admin User', role: 'admin', staffId: null, username: acc.username },
@@ -619,5 +632,5 @@ if (mongoose.connection?.once) mongoose.connection.once('open', loadRevoked);
 module.exports = {
   Account, OWNER_UID, RULE, fail, sha, ph10, envPw, sidOf, hashPw, checkPw, weakPw, badUsername, normId, freeName, latin,
   owner, ownerReady, envChanged, staffAccounts, lookup, byStaffId, byUid, verify, setPassword, usernameTaken, isTrusted, trust, uaName, sessionOf,
-  staffOtp, needKnownPhone, otpFresh, otpMode, newWin, openWin, sameWin, winHere, TMP, notLocked, strike, keysOf, addKey, dropKey, usedKey, setChal, takeChal, pkLogOf, MAX_KEYS, maskMail, captcha, captchaOk, senders, sendSms, pushDevices, lockedStaff, unlockStaff, mailState, sendMail, sendCustom, ownerMail, pendingOtps, startOtp, resendOtp, useOtp, useTicket, deliver, newCode, loadRevoked,
+  staffOtp, needKnownPhone, otpFresh, otpMode, newWin, openWin, sameWin, pkWin, pkHere, keyLive, kTag, winHere, TMP, notLocked, strike, keysOf, addKey, dropKey, usedKey, setChal, takeChal, pkLogOf, MAX_KEYS, maskMail, captcha, captchaOk, senders, sendSms, pushDevices, lockedStaff, unlockStaff, mailState, sendMail, sendCustom, ownerMail, pendingOtps, startOtp, resendOtp, useOtp, useTicket, deliver, newCode, loadRevoked,
 };

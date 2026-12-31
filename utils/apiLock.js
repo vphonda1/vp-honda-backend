@@ -43,7 +43,7 @@ const OWNER = [
   ['GET',            /^\/pnl\/(costs|true)$/],                                   // 🆕 🧾 वेतन, किराया, घर का ख़र्च
   ['*',              /^\/msg\/(all|camp|set|tpl|log|ai|test|check|people)(\/|$)/],      // 🆕 📨 सबको भेजना, अपने-आप, template बदलना
   ['*',              /^\/home\/(health|settings|fix|goal|errors)$/],      // 🆕 🩺 Reports पेज और ⚙️ सेटिंग्स
-  ['*',              /^\/cust\/(set|news|block|people|sms|locks|unlock)(\/|$)/],                 // 🆕 📱 ग्राहक ऐप की सेटिंग, सबको सूचना, किसी का ऐप बंद करना
+  ['*',              /^\/cust\/(set|news|block|people|sms|locks|unlock)(\/|$)|^\/cust\/thread\/[^/]+\/show$/],                 // 🆕 📱 ग्राहक ऐप की सेटिंग, सबको सूचना, किसी का ऐप बंद करना
   [W,                /^\/(staff|salaries|salary-entities|staff-modules|pnl)(\/|$)/],
   ['GET',            /^\/salary-entities\/(dues|overview)$/],
   ['GET',            /^\/salaries\/(overview$|summary\/)/],
@@ -91,6 +91,7 @@ async function whoIs(req) {
   const h = req.headers.authorization || '', tok = h.startsWith('Bearer ') ? h.slice(7) : '';
   const t = C.verifyToken(tok);
   if (!t) req.otpOver = C.otpOver(tok);                             // 🆕 ⏳ login असली है पर OTP के 6 घंटे पूरे
+  if (t?.k && !(await require('./accounts').keyLive(t.uid, t.k))) { req.otpOver = 'gone'; return null; }      // 🆕 👆 फिंगरप्रिंट वाला login, पर उस फ़ोन की चाबी हटा दी गई
   if (!t || !['admin', 'staff'].includes(t.role)) return null;      // 🆕 और कोई भूमिका यहाँ चलती ही नहीं
   if (t.role !== 'admin') {
     const ids = await liveIds();
@@ -103,7 +104,7 @@ async function gate(req, res, next) {
   if (req.method === 'OPTIONS') return next();
   try { req.auth = await whoIs(req); } catch { req.auth = null; }
   if (req.auth || isOff() || hit(OPEN, methodOf(req), pathOf(req))) return next();
-  res.status(401).json(req.otpOver ? { code: 'OTP_REQUIRED', error: C.otpMsg(), needLogin: true } : { error: '🔒 पहले login करें।', needLogin: true });
+  res.status(401).json(req.otpOver ? { code: 'OTP_REQUIRED', error: req.otpOver === 'gone' ? 'इस फ़ोन की चाबी हटा दी गई है — पासवर्ड से लॉगिन करें' : C.otpMsg(), needLogin: true, ...(req.otpOver === 'gone' ? { gone: true } : {}) } : { error: '🔒 पहले login करें।', needLogin: true });
 }
 
 // ── स्टाफ़ को क्या दिखे ─────────────────────────────────────────────────────────

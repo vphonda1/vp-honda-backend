@@ -6,7 +6,7 @@
 // 💳 बाक़ी पैसा हो तो गाड़ी नंबर और बीमा नंबर की जगह "छिपा है" (मालिक की सेटिंग hold). यह सर्वर पर ही हटता है, ग्राहक के फ़ोन तक जाता ही नहीं.
 // ════════════════════════════════════════════════════════════════════════════
 const mongoose = require('mongoose');
-const H = require('./homeData'), PD = require('./pageData'), RD = require('./reminderData'), C = require('./assistantCore'), CT = require('./contacts'), N = require('./notify'), Shop = require('../models/ShopSettings'), { Acc, Thread, News } = require('../models/CustApp');
+const H = require('./homeData'), PD = require('./pageData'), RD = require('./reminderData'), C = require('./assistantCore'), CT = require('./contacts'), N = require('./notify'), R = require('./custRoute'), Shop = require('../models/ShopSettings'), { Acc, Thread, News } = require('../models/CustApp');
 const M = n => mongoose.models[n], APP = 'https://vp-honda-frontend.vercel.app/my/', n0 = v => Number(v) || 0, r0 = v => Math.round(n0(v));
 
 /** ग्राहक क्या-क्या कर सकता है: चाबी → [निशान, नाम, दुकान में किस नाम से] */
@@ -21,12 +21,27 @@ const KINDS = {
   paper:     ['📄', 'काग़ज़ माँगें', 'काग़ज़ माँगा'],
   chat:      ['💬', 'बातचीत', 'चैट'],
 };
+const OLD_ABOUT = 'V P HONDA भोपाल में नरसिंहगढ़ रोड, परवलिया सड़क पर Honda two-wheeler की अधिकृत dealership है। सितंबर 2024 से हम नई गाड़ी, सर्विस, असली parts, बीमा और RTO का काम एक ही जगह करते हैं।';
 const STD = {
-  about: 'V P HONDA भोपाल में नरसिंहगढ़ रोड, परवलिया सड़क पर Honda two-wheeler की अधिकृत dealership है। सितंबर 2024 से हम नई गाड़ी, सर्विस, असली parts, बीमा और RTO का काम एक ही जगह करते हैं।',
+  // 🆕 सारे शब्द मालिक ऐप से बदल सकते हैं: Reports → सेटिंग्स → ग्राहक ऐप
+  title: 'आपका अपना Honda showroom, घर के पास',
+  about: 'नरसिंहगढ़ रोड, परवलिया सड़क, भोपाल पर Honda two-wheeler की अधिकृत dealership। सितंबर 2024 से नई गाड़ी, सर्विस, असली parts, बीमा और RTO, सब एक ही छत के नीचे।',
+  letter: 'नमस्ते जी 🙏\n\nदोपहिया सिर्फ़ गाड़ी नहीं होती। बच्चों का स्कूल, खेत, दुकान, नौकरी, सब उसी पर चलता है। इसलिए उसे ऐसी जगह से लीजिए जहाँ लोग आपको नाम से जानें और बाद में भी पहचानें।\n\nमैंने फ़ौज में सीखा कि ज़बान दी है तो निभानी है। यहाँ भी यही नियम है: पूरा हिसाब पहले बताएँगे, और कोई कमी रह जाए तो आप सीधे मुझसे कहिए।\n\nएक बार आइए, चाय पर बात करते हैं। गाड़ी लेना ज़रूरी नहीं।',
+  sign: 'विष्णु प्रसाद डांगी\nपूर्व सैनिक, V P HONDA',
+  cards: [
+    { i: '🏡', t: 'घर के पास', d: 'शहर के चक्कर नहीं। समय भी बचेगा, पेट्रोल भी।' },
+    { i: '💰', t: 'जेब पर हल्का', d: 'पूरा on-road हिसाब पहले। किस्त, exchange और चालू ऑफ़र भी यहीं।' },
+    { i: '⏱️', t: 'एक जगह, सारा काम', d: 'गाड़ी, बीमा, RTO और सर्विस के लिए अलग-अलग नहीं भागना।' },
+    { i: '🔩', t: 'असली Honda parts', d: 'सही part लगेगा तो गाड़ी लंबी चलेगी, बार-बार ख़र्च नहीं होगा।' },
+    { i: '🔔', t: 'याद हम रखेंगे', d: 'सर्विस और बीमा की तारीख़ आने से पहले आपको बता देंगे।' },
+    { i: '🤝', t: 'बाद में भी साथ', d: 'दिक्कत हो तो ऐप में लिखें, बात सीधे सही आदमी तक पहुँचती है।' },
+  ],
+  photos: [], review: '', route: {},
   why: ['Honda की अधिकृत dealership: असली गाड़ी, असली parts', 'नई गाड़ी, सर्विस, बीमा और RTO एक ही जगह', 'अगली सर्विस और बीमा की तारीख़ हम याद दिलाते हैं', 'आपकी गाड़ी का पूरा हिसाब इसी ऐप में', 'कोई भी शिकायत सीधे मालिक तक पहुँचती है'],
   hours: '', address: 'नरसिंहगढ़ रोड, परवलिया सड़क, भोपाल', map: '', phones: [{ n: 'Showroom', p: '9713394738' }], group: '', price: false, off: [], hold: { on: true, reg: true, ins: true }, welcome: '',
 };
-const conf = () => RD.keep('custconf', async () => { const c = (await Shop.findOne({ key: 'cust' }).select('cust').lean().catch(() => null))?.cust || {}; return { ...STD, ...c, hold: { ...STD.hold, ...(c.hold || {}) }, phones: Array.isArray(c.phones) && c.phones.length ? c.phones : STD.phones, why: Array.isArray(c.why) ? c.why : STD.why, off: Array.isArray(c.off) ? c.off : [] }; });
+const conf = () => RD.keep('custconf', async () => { const c = { ...((await Shop.findOne({ key: 'cust' }).select('cust').lean().catch(() => null))?.cust || {}) }; if (c.about === OLD_ABOUT) delete c.about;      // मालिक ने अपना नहीं लिखा था, तैयार वाला ही सेव हो गया था → नया तैयार वाला दिखे
+  return { ...STD, ...c, cards: Array.isArray(c.cards) && c.cards.length ? c.cards : STD.cards, photos: Array.isArray(c.photos) ? c.photos : [], route: c.route && typeof c.route === 'object' ? c.route : {}, hold: { ...STD.hold, ...(c.hold || {}) }, phones: Array.isArray(c.phones) && c.phones.length ? c.phones : STD.phones, why: Array.isArray(c.why) ? c.why : STD.why, off: Array.isArray(c.off) ? c.off : [] }; });
 const saveConf = async set => { await Shop.updateOne({ key: 'cust' }, { $set: Object.fromEntries(Object.entries(set).map(([k, v]) => [`cust.${k}`, v])) }, { upsert: true }); RD.clear(); };
 
 /** 🏪 बिना login वाला हिस्सा: showroom का परिचय */
@@ -34,7 +49,9 @@ async function shopOut(inside = false) {
   const c = await conf(), main = await Shop.findOne({ key: 'main' }).select('shopLat shopLng workStartTime workEndTime').lean().catch(() => null) || {};
   const map = c.map || (main.shopLat && main.shopLng ? `https://maps.google.com/?q=${main.shopLat},${main.shopLng}` : `https://maps.google.com/?q=${encodeURIComponent('V P HONDA Narsinghgarh Road Parwaliya Sadak Bhopal')}`);
   const hm = t => { const [h, m] = String(t || '').split(':').map(Number); return Number.isFinite(h) ? `${h < 12 ? 'सुबह' : h < 16 ? 'दोपहर' : 'शाम'} ${h % 12 || 12}${m ? `:${String(m).padStart(2, '0')}` : ''}` : ''; };
-  return { about: c.about, why: c.why, address: c.address, hours: c.hours || (main.workStartTime ? `${hm(main.workStartTime)} से ${hm(main.workEndTime || '19:00')} बजे तक` : ''), map, phones: c.phones, group: inside ? c.group : '', kinds: Object.entries(KINDS).filter(([k]) => !c.off.includes(k)).map(([k, [i, t]]) => ({ k, i, t })), price: c.price };
+  // ⭐ ग्राहकों की असली राय: सिर्फ़ वही जिनके ग्राहक ने "दिखा सकते हैं" कहा और मालिक ने चुनी. औसत सबकी राय का, चुनी हुई का नहीं
+  const fb = await RD.keep('custstars', async () => { const l = (await Thread.find({ kind: 'feedback' }).select('name data createdAt').sort({ createdAt: -1 }).limit(500).lean().catch(() => [])).filter(t => t.data?.stars); return { n: l.length, avg: l.length ? Math.round(l.reduce((s, t) => s + t.data.stars, 0) / l.length * 10) / 10 : 0, list: l.filter(t => t.data.ok && t.data.show && t.data.say).slice(0, 8).map(t => ({ n: CT.nice(t.name).split(' ')[0].slice(0, 20), s: t.data.stars, t: String(t.data.say).slice(0, 220), at: t.createdAt })) }; });
+  return { title: c.title, letter: c.letter, sign: c.sign, cards: c.cards, photos: c.photos, review: c.review, stars: fb.n >= 5 ? { n: fb.n, avg: fb.avg } : null, says: fb.list, at: main.shopLat && main.shopLng ? [Number(main.shopLat), Number(main.shopLng)] : null, about: c.about, why: c.why, address: c.address, hours: c.hours || (main.workStartTime ? `${hm(main.workStartTime)} से ${hm(main.workEndTime || '19:00')} बजे तक` : ''), map, phones: c.phones, group: inside ? c.group : '', kinds: Object.entries(KINDS).filter(([k]) => !c.off.includes(k)).map(([k, [i, t]]) => ({ k, i, t })), price: c.price };
 }
 /** 🏷️ सिर्फ़ मॉडल और on-road दाम (मालिक ने चालू किया हो तो) */
 async function prices() { const l = M('PriceList') ? await M('PriceList').findOne().sort({ createdAt: -1 }).lean() : null; return (l?.rows || []).filter(r => r.type === 'model' && r.model).map(r => ({ m: String(r.model), ex: r0(r.exShowroom), on: r0(r.offerPrice) || r0(r.grandTotal) })).filter(r => r.ex || r.on); }
@@ -89,17 +106,19 @@ async function pushCust(ps, title, body, url = '/my/', tag = '', extra = {}) {
     return { sent, people: got.size };
   } catch (e) { console.error('[my] सूचना', e.message); return { sent: 0, people: 0 }; }
 }
-/** दुकान में किसे: जिनके फ़ोन पर एक-एक रिमाइंडर जाते हैं और "ग्राहक ऐप" का हक़ है. शिकायत, वीडियो कॉल: मालिक और मैनेजर को भी */
-async function pushShop(kind, title, body, url) {
+/** 🆕 🧭 दुकान में किसे: जिसका काम है वही (utils/custRoute.js), और हर बात मालिक को भी. dept न दो तो kind से.  → { n, dept, names } */
+const staffAll = async () => { const T = await require('./perms').table(); return [...new Map([...T.by.values()].map(x => [x.id, x])).values()]; };
+async function pushShop(kind, title, body, url, dept) {
   try {
-    const T = await require('./perms').table(), shop = await Shop.findOne({ key: 'main' }).select('remind').lean().catch(() => null), all = [...new Map([...T.by.values()].map(x => [x.id, x])).values()], can = all.filter(x => x.keys.has('capp')), one = require('./reminderSender').singleIds(all.map(x => ({ staffId: x.id, name: x.name, position: x.position, active: true })), shop || {}), ids = can.filter(x => one.includes(x.id) || x.role === 'reception').map(x => x.id);
-    if (['complaint', 'video'].includes(kind) || !ids.length || one.includes('admin-1')) ids.push('admin-1'); if (['complaint', 'issue', 'service'].includes(kind)) can.filter(x => ['manager', 'service'].includes(x.role)).forEach(x => ids.push(x.id)); if (kind === 'part') all.filter(x => x.role === 'parts' && x.keys.has('parts')).forEach(x => ids.push(x.id));
-    return await N.push(ids, title, body, url, `vph-cust-${Date.now()}`, kind === 'video' ? { requireInteraction: true } : {});
-  } catch (e) { console.error('[my] दुकान को सूचना', e.message); return 0; }
+    const D = R.DEPT[dept] ? dept : kind === 'code' ? 'front' : R.deptOf(kind, body), cf = await conf(), who = R.people(D, await staffAll(), cf.route, kind === 'part' ? 'parts' : 'capp'), tag = `vph-cust-${Date.now()}`, extra = kind === 'video' ? { requireInteraction: true } : {}, names = who.map(x => x.name.split(' ')[0]);
+    const list = kind === 'complaint' ? [...who, ...(await staffAll()).filter(x => x.role === 'manager' && x.keys.has('capp'))] : who;      // शिकायत मैनेजर को भी
+    const [a, b] = await Promise.all([N.push([...new Set(list.map(x => x.id))], title, body, url, tag, extra), N.push(['admin-1'], title, `${body}${names.length ? `\n→ ${names.join(', ')} को भी गया` : ''}`, url, tag, extra)]);
+    return { n: a + b, dept: D, names };
+  } catch (e) { console.error('[my] दुकान को सूचना', e.message); return { n: 0, dept: '', names: [] }; }
 }
 /** 🆕 🔒 किसी ग्राहक पर ताला लगा → मालिक के फ़ोन पर, ताकि वह फ़ोन करे तो उसी समय हटा सकें */
 async function lockNote(p) { const k = (await CT.all().catch(() => null))?.list.find(x => x.p === p); return N.push(['admin-1'], `🔒 ${k?.n || p} पर login का ताला लगा`, 'बहुत बार code माँगा। फ़ोन करके आएँ तो यहाँ से हटा दें।', '/cust-app?tab=code', `vph-lock-${p}`); }
 /** Dashboard और popup: कितनों का जवाब बाक़ी */
 const brief = () => RD.keep('custbrief', async () => { const l = await Thread.find({ newS: { $gt: 0 } }).select('kind name last').sort({ last: -1 }).limit(100).lean(), codes = await require('../models/CustApp').Code.countDocuments({ why: 'login', used: 0, sent: '', exp: { $gt: new Date() } }); return { n: l.length, bad: l.filter(x => ['complaint', 'issue', 'video'].includes(x.kind)).length, codes, top: l.slice(0, 5).map(x => ({ name: x.name || 'ग्राहक', what: (KINDS[x.kind] || KINDS.chat)[2] })) }; });
 
-module.exports = { KINDS, STD, APP, HID, conf, saveConf, shopOut, prices, carsOf, dueOf, carOut, home, pushCust, pushShop, lockNote, brief };
+module.exports = { KINDS, STD, APP, HID, conf, saveConf, shopOut, prices, carsOf, dueOf, carOut, home, pushCust, pushShop, staffAll, lockNote, brief };

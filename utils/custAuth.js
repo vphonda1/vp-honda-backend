@@ -29,7 +29,7 @@ const forget = p => (p ? mem.delete(p) : mem.clear());
 async function who(req) {
   const h = String(req.headers.authorization || ''), t = verify(h.startsWith('Bearer ') ? h.slice(7) : ''); if (!t) return null;
   let m = mem.get(t.p); if (!m || Date.now() - m.at > 60000) { if (mem.size > 3000) mem.clear(); m = { at: Date.now(), a: await Acc.findOne({ p: t.p }).select('p name on minIat').lean() }; mem.set(t.p, m); }
-  return m.a && m.a.on !== false && t.iat >= (m.a.minIat || 0) ? { p: t.p, name: m.a.name || '' } : null;
+  return m.a && m.a.on !== false && t.iat >= (m.a.minIat || 0) ? { p: t.p, name: m.a.name || '', iat: t.iat } : null;
 }
 const need = async (req, res, next) => { try { req.cust = await who(req); } catch (e) { console.error('[my]', e.message); return res.status(503).json({ error: 'सर्वर अभी तैयार नहीं, 1 मिनट बाद देखें।' }); } if (!req.cust) return res.status(401).json({ error: 'दोबारा login करें।', needLogin: true }); next(); };
 

@@ -67,7 +67,7 @@ async function pick(c, fresh) {
 let LAST = null;                                             // { ok, via, why, at, to }: मालिक को दिखाने के लिए
 const VIA = { dlt: 'DLT template', own: 'ऐप का DLT template', q: 'Quick रास्ता' };
 /** to पर code भेजो → { ok, via, why }. कभी throw नहीं करता */
-async function send(to, code, mins = 10) {
+async function send(to, code, mins = 10, quickOk = () => true) {
   const done = r => { LAST = { ...r, at: Date.now(), to: `••••••${String(to).slice(-4)}` }; if (!r.ok) console.error('[otp-sms]', r.code || '', r.why); return r; };
   if (!key()) return done({ ok: false, why: 'Render में FAST2SMS_API_KEY नहीं है।' });
   const c = await CT.conf(), first = []; let t = await pick(c);
@@ -77,15 +77,34 @@ async function send(to, code, mins = 10) {
   }
   const E = require('./msgEngine'), ot = /^\d{10,25}$/.test(E.entity(c)) ? (await E.templates(c).catch(() => [])).find(x => x.own && x.dlt && OTP.test(x.sms) && (x.sms.match(/\{[^{}\n]{1,24}\}/g) || []).length === 1) : null;
   if (ot) { try { await post({ route: 'dlt_manual', sender_id: senderOf(), entity_id: E.entity(c), template_id: ot.dlt, message: ot.sms.replace(/\{[^{}\n]{1,24}\}/, code), flash: 0, numbers: to }); return done({ ok: true, via: 'own' }); } catch (e) { const b = bad(e); first.push(b); if (!b.sure || STOP.has(b.code)) return done({ ok: false, via: 'own', ...b }); } }
+  if (!quickOk()) return done({ ok: false, via: 'q', ...(first[0] || { why: 'DLT में OTP वाला template नहीं है, और महँगे Quick SMS की हद (एक नंबर पर घंटे में 1, दिन में 15) पूरी हो गई।' }) });      // 🆕 💰
   try { await post({ route: 'q', language: 'english', flash: 0, numbers: to, message: `VP Honda login OTP: ${code}. Valid ${mins >= 60 ? '1 hour' : `${mins} minutes`}. Do not share.` }); return done({ ok: true, via: 'q' }); }
   catch (e) { const b = bad(e); return done({ ok: false, via: 'q', ...(first[0] && [428, 998, 999, 996].includes(b.code) ? first[0] : b) }); }      // DLT वाला था तो उसी की वजह काम की है
+}
+
+// ── 💬 WhatsApp पर OTP (Fast2SMS में WhatsApp Business नंबर जुड़ा और OTP वाला template Meta से मंज़ूर हो तो) 🆕 ─────────
+// ऐप ख़ुद ढूँढता है; कुछ भरना नहीं पड़ता. SMS से अलग रास्ता है, इसलिए दोनों साथ जाते हैं.
+let WA = { at: 0, t: null, why: '' };
+async function waPick(fresh) {
+  if (!key()) return null; if (!fresh && Date.now() - WA.at < (WA.t ? 60 : 15) * 60000) return WA.t;
+  try {
+    const { data } = await axios().get(`${URL}dlt_manager/whatsapp`, { params: { type: 'template' }, headers: head(), timeout: 9000 }), l = (Array.isArray(data?.data) ? data.data : []).flatMap(n => (n.templates || []).map(t => ({ ...t, ph: t.phone_number_id || n.phone_number_id, from: t.sender_number || n.number || '' }))), ok = l.filter(t => t.message_id && t.ph && /approved/i.test(t.status || '') && (/auth/i.test(t.category || '') || OTP.test(JSON.stringify(t.components || t.template_name || ''))) && Number(t.var_count ?? 1) <= 1);
+    const t = ok.find(x => /auth/i.test(x.category || '')) || ok[0]; WA = { at: Date.now(), t: t ? { mid: t.message_id, ph: String(t.ph), from: String(t.from), name: t.template_name || '' } : null, why: t ? '' : l.length ? 'OTP वाला मंज़ूर template नहीं मिला' : 'WhatsApp Business नंबर नहीं जुड़ा' };
+  } catch (e) { WA = { at: Date.now(), t: null, why: e.response ? 'WhatsApp Business नंबर नहीं जुड़ा' : 'Fast2SMS तक नहीं पहुँचे' }; }
+  return WA.t;
+}
+async function sendWa(to, code) {
+  const t = await waPick(); if (!t) return false;
+  try { const { data } = await axios().get(`${URL}whatsapp`, { params: { message_id: t.mid, phone_number_id: t.ph, numbers: to, variables_values: code }, headers: head(), timeout: 12000 }); if (data?.return === false || data?.success === false) throw Object.assign(new Error('x'), { data }); WA.last = { ok: true, at: Date.now() }; return true; }
+  catch (e) { WA.last = { ok: false, at: Date.now(), why: bad(e).why }; console.error('[otp-wa]', WA.last.why); return false; }
 }
 
 // ── मालिक का पन्ना ─────────────────────────────────────────────────────────────
 async function state(fresh) {
   if (!key()) return { key: false, last: LAST, ask: ASK, list: [] };
   const c = await CT.conf(); let err = ''; const l = await list(fresh).catch(e => { err = bad(e).why; return []; }), w = await axios().post(`${URL}wallet`, {}, { headers: head(), timeout: 9000 }).then(r => Number(r.data?.wallet), () => NaN), p = await pick(c).catch(() => null);
-  return { key: true, sender: senderOf(), last: LAST && { ...LAST, by: VIA[LAST.via] || '' }, wallet: Number.isFinite(w) ? w : null, err, odd: !!LIST.odd, ask: ASK, pick: p, list: l.map(t => ({ ...t, fit: fits(t) })) };
+  const wt = await waPick(fresh);
+  return { key: true, wa: { ok: !!wt, from: wt?.from || '', why: WA.why, last: WA.last || null }, sender: senderOf(), last: LAST && { ...LAST, by: VIA[LAST.via] || '' }, wallet: Number.isFinite(w) ? w : null, err, odd: !!LIST.odd, ask: ASK, pick: p, list: l.map(t => ({ ...t, fit: fits(t) })) };
 }
 /** मालिक ने Message ID भरा या सूची से चुना. ख़ाली = फिर अपने-आप */
 async function choose(b) {
@@ -95,5 +114,5 @@ async function choose(b) {
   await save({ mid, sender: t?.sender || String(b.sender || '').trim().slice(0, 8) || senderOf(), text: t?.text || '', by: 'me' });
 }
 /** अभी SMS चालू माना जाए? key है और पिछला SMS अटका नहीं */
-const good = () => !!key() && LAST?.ok !== false;
-module.exports = { send, state, choose, good, readList, values, fits, bad, ASK, last: () => LAST };
+const on = () => !!key(), good = () => !!key() && LAST?.ok !== false;
+module.exports = { send, sendWa, on, state, choose, good, readList, values, fits, bad, ASK, last: () => LAST };
