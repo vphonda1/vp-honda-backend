@@ -8,7 +8,7 @@
 // ⚠️ log में नंबर या code कभी नहीं.
 // ════════════════════════════════════════════════════════════════════════════
 const express = require('express'), router = express.Router(), mongoose = require('mongoose');
-const U = require('../utils/custAuth'), X = require('../utils/custApp'), A = require('../utils/accounts'), C = require('../utils/assistantCore'), CT = require('../utils/contacts'), RD = require('../utils/reminderData'), G = require('../utils/loginGate'), { Acc, Thread, Code } = require('../models/CustApp');
+const U = require('../utils/custAuth'), X = require('../utils/custApp'), A = require('../utils/accounts'), C = require('../utils/assistantCore'), CT = require('../utils/contacts'), RD = require('../utils/reminderData'), G = require('../utils/loginGate'), RT = require('../utils/custRoute'), { Acc, Thread, Code } = require('../models/CustApp');
 
 router.use(express.json({ limit: '40kb' }));                       // यहाँ छोटी बात ही आती है
 const MIN = 60000, ipOf = req => String(req.headers['x-forwarded-for'] || '').split(',')[0].trim() || req.ip || '', fail = (http, m) => { throw Object.assign(new Error(m), { http }); };
@@ -29,9 +29,14 @@ router.post('/start', limit('start', 20, 60 * MIN), wrap(async (req, res, b) => 
   if (!g.ok) return res.status(429).json({ error: g.full ? `इस नंबर पर बहुत बार code माँगा गया। ${G.mins(g.wait)} बाद करें, या showroom पर फ़ोन करें, वे ताला तुरंत हटा देंगे।` : `अभी-अभी code माँगा है। ${G.mins(g.wait)} बाद दोबारा माँगें।`, wait: Math.ceil(g.wait / 1000), call: g.full });
   if (!C.rateOk('my:codes', 60, 60 * MIN)) fail(429, 'अभी बहुत लोग code माँग रहे हैं। थोड़ी देर बाद करें, या showroom पर फ़ोन करें।');
   const a = await Acc.findOne({ p }).select('on').lean(), rid0 = { rid: require('crypto').randomBytes(9).toString('base64url') };
-  if (a?.on === false) return res.json({ ...rid0, sms: false });      // बंद खाते को भी वही जवाब
-  await Code.updateMany({ p, why: 'login', used: 0 }, { $set: { used: 1 } }); const c = await U.newCode(p, 'login', { name: txt(b.name, 40) }), code = U.digitsOf(c); let sms = false;
-  if (A.senders().sms && C.rateOk('my:sms', 40, 24 * 60 * MIN)) sms = await A.sendSms(p, code, 60).catch(e => { console.error('[my] sms', e.response?.status || e.message); return false; });
+  if (a?.on === false) return res.json({ ...rid0, sms: false, wa: false });      // बंद खाते को भी वही जवाब
+  // 🆕 💰 आधे घंटे के अंदर दोबारा माँगा तो वही code: पहले वाला SMS भी काम आए, और हर बार नया पैसा न लगे
+  const old = (await Code.find({ p, why: 'login', used: 0, exp: { $gt: new Date(Date.now() + 30 * MIN) } }).lean()).filter(x => (x.tries || 0) < 5).pop(); let c = old;
+  if (!c) { await Code.updateMany({ p, why: 'login', used: 0 }, { $set: { used: 1 } }); c = await U.newCode(p, 'login', { name: txt(b.name, 40) }); }
+  const code = U.digitsOf(c), OS = require('../utils/otpSms'); let sms = false, wa = false;
+  // WhatsApp (Fast2SMS से जुड़ा हो तो) और SMS साथ-साथ. एक नंबर पर घंटे में SMS 3, महँगा Quick 1; दिन में कुल 40 / 15
+  if (OS.on()) [wa, sms] = await Promise.all([C.rateOk(`my:wa:${p}`, 3, 60 * MIN) ? OS.sendWa(p, code).catch(() => false) : false, C.rateOk(`my:smsp:${p}`, 3, 60 * MIN) && C.rateOk('my:sms', 40, 24 * 60 * MIN) ? OS.send(p, code, 60, () => C.rateOk(`my:q:${p}`, 1, 60 * MIN) && C.rateOk('my:quick', 15, 24 * 60 * MIN)).then(r => r.ok, () => false) : false]);
+  if (!sms && old?.sent === 'sms') sms = true; if (!wa && old?.sent === 'waapi') wa = true;      // पहले वाला अभी भी चलता है
   const known = (await CT.all().catch(() => null))?.list.find(x => x.p === p);
   if (known?.e && A.senders().email) A.sendCustom({ to: known.e, name: known.n, subject: `V P HONDA ऐप का code: ${code}`, html: `<div style="font-family:Arial,sans-serif;font-size:16px"><p>V P HONDA ऐप में आने का आपका code:</p><p style="font-size:30px;font-weight:bold;letter-spacing:4px">${code}</p><p>1 घंटे चलेगा। किसी को न बताएँ।</p></div>`, text: `V P HONDA ऐप का code: ${code} (1 घंटा)` }).catch(() => {});
   // 🆕 यही नंबर हमारे स्टाफ़ या मालिक का है → उनके जुड़े फ़ोन पर दुकान वाले ऐप की सूचना और उनका ईमेल. जिसके फ़ोन में ग्राहक ऐप पहले से चालू है उसे वहीं.
@@ -42,9 +47,9 @@ router.post('/start', limit('start', 20, 60 * MIN), wrap(async (req, res, b) => 
     if (mail && mail !== known?.e && A.senders().email) await A.sendMail(mail, w.staff?.name || known?.n, `V P HONDA ऐप का code: ${code}`, [`ग्राहक ऐप में आने का आपका code: ${code}`, line]);
   }).catch(e => console.error('[my] code', e.message));
   X.pushCust([p], `V P HONDA का code: ${code}`, line, '/my/', 'vpc-code').catch(() => {});
-  if (sms) await Code.updateOne({ _id: c._id }, { $set: { sent: 'sms' } });
+  if (sms || wa) await Code.updateOne({ _id: c._id }, { $set: { sent: sms ? 'sms' : 'waapi' } });
   else { RD.clear(); X.pushShop('code', `📲 ${known?.n || c.name || 'एक ग्राहक'} को ऐप का code भेजें`, 'एक बटन में WhatsApp पर जाएगा', '/cust-app?tab=code'); }
-  res.json({ rid: c._id, sms: !!sms });
+  res.json({ rid: c._id, sms: !!sms, wa: !!wa });
 }));
 router.post('/verify', limit('verify', 20, 60 * MIN), wrap(async (req, res, b) => {
   const c = await U.checkCode(b.rid, b.code, 'login'); if (!c) fail(403, 'code ग़लत है या पुराना हो गया। दोबारा माँगें।');
@@ -58,10 +63,20 @@ router.post('/open', limit('open', 20, 60 * MIN), wrap(async (req, res, b) => {
 
 // ── इसके नीचे सब login के बाद ─────────────────────────────────────────────────────
 router.use(U.need, limit('all', 240, 10 * MIN));
-router.get('/home', wrap(async (req, res) => { const d = await X.home(req.cust); Acc.updateOne({ p: req.cust.p }, { $set: { seen: new Date(), ...(d.name && !req.cust.name ? { name: d.name } : {}) } }).catch(() => {}); res.json(d); }));
+router.get('/home', wrap(async (req, res) => { const d = await X.home(req.cust); if (Date.now() - req.cust.iat > 30 * 24 * 60 * MIN) d.token = U.sign(req.cust.p);      // 🆕 रोज़ चलाने वाले का login ख़ुद न टूटे
+  Acc.updateOne({ p: req.cust.p }, { $set: { seen: new Date(), ...(d.name && !req.cust.name ? { name: d.name } : {}) } }).catch(() => {}); res.json(d); }));
+// ── 👆 फिंगरप्रिंट / Face ID का ताला 🆕 ─────────────────────────────────────────────
+// ग्राहक OTP (code) से अंदर आ चुका है, तभी यहाँ पहुँचता है. ताला सिर्फ़ उसी के फ़ोन की स्क्रीन का. नियम वही: utils/webauthn.js
+const W = require('../utils/webauthn'), keysOf = async p => (await Acc.findOne({ p }).select('+keys').lean())?.keys || [];
+const pose = (p, rec) => Acc.updateOne({ p }, { $set: { chal: rec } }), solve = async (p, cred, check) => check((await Acc.findOneAndUpdate({ p, 'chal.h': W.chalOf(cred) }, { $set: { chal: null } }, { new: false }).select('+chal').lean())?.chal || null);
+router.post('/lock/new', wrap(async (req, res) => { const { p } = req.cust, at = W.place(req.headers.origin), ch = W.challenge('reg', at); await pose(p, ch.rec); res.json(W.options.reg(ch.text, at, { id: `cust-${p}`, username: `ग्राहक ${p.slice(-4)}`, name: 'V P HONDA ग्राहक सेवा' }, await keysOf(p))); }));
+router.post('/lock/add', wrap(async (req, res, b) => { const { p } = req.cust; W.place(req.headers.origin); const k = await solve(p, b, rec => W.made(b, rec)), keys = [...(await keysOf(p)).filter(x => x.id !== k.id), { ...k, name: uaOf(req), at: Date.now(), last: Date.now() }].slice(-5); await Acc.updateOne({ p }, { $set: { keys } }); res.json({ ok: true, id: k.id }); }));
+router.post('/lock/ask', wrap(async (req, res) => { const { p } = req.cust, keys = await keysOf(p); if (!keys.length) fail(410, 'इस फ़ोन का फिंगरप्रिंट हटा दिया गया है।'); const at = W.place(req.headers.origin), ch = W.challenge('auth', at); await pose(p, ch.rec); res.json(W.options.get(ch.text, at, keys)); }));
+router.post('/lock/open', wrap(async (req, res, b) => { const { p } = req.cust, keys = await keysOf(p), w = await solve(p, b, rec => W.opened(b, rec, keys, 'auth')); await Acc.updateOne({ p, 'keys.id': w.id }, { $set: { 'keys.$.count': w.count, 'keys.$.last': Date.now() } }); res.json({ ok: true, id: w.id, token: U.sign(p) }); }));      // पहचान भी आगे बढ़ी: logout करने तक code नहीं
+router.post('/lock/off', wrap(async (req, res, b) => { const { p } = req.cust; await Acc.updateOne({ p }, { $set: { keys: (await keysOf(p)).filter(x => x.id !== String(b.id || '')) } }); res.json({ ok: true }); }));
 router.get('/prices', wrap(async (_q, res) => res.json((await X.conf()).price ? await X.prices() : [])));
 
-const out = t => ({ id: String(t._id), kind: t.kind, title: t.title, st: t.st, new: t.newC || 0, last: t.last, day: t.data?.day || '', slot: t.data?.slot || '', stars: t.data?.stars || 0, link: t.st === 'done' ? '' : t.data?.link || '' });
+const out = t => ({ id: String(t._id), kind: t.kind, title: t.title, st: t.st, new: t.newC || 0, last: t.last, day: t.data?.day || '', slot: t.data?.slot || '', stars: t.data?.stars || 0, link: t.st === 'done' ? '' : t.data?.link || '', team: RT.DEPT[t.data?.dept]?.[2] || '' });
 const full = t => ({ ...out(t), msgs: (t.msgs || []).slice(-200).map(m => ({ w: m.w, n: m.w === 's' ? 'V P HONDA' : '', t: m.t, at: m.at })) });
 const mineT = async req => { const t = mongoose.isValidObjectId(req.params.id) ? await Thread.findOne({ _id: req.params.id, p: req.cust.p }).lean() : null; if (!t) fail(404, 'यह बात नहीं मिली।'); return t; };
 router.get('/threads', wrap(async (req, res) => res.json((await Thread.find({ p: req.cust.p }).select('-msgs').sort({ last: -1 }).limit(60).lean()).map(out))));
@@ -72,11 +87,12 @@ router.post('/thread', limit('new', 15, 60 * MIN), wrap(async (req, res, b) => {
   if (['service', 'ride'].includes(kind)) { if (!isDay(b.day) || b.day < today || b.day > new Date(Date.parse(today) + 60 * 864e5).toISOString().slice(0, 10)) fail(400, 'आने का दिन चुनें।'); d.day = b.day; d.slot = ['सुबह', 'दोपहर', 'शाम'].includes(b.slot) ? b.slot : 'सुबह'; d.pick = !!b.pick; }
   if (kind === 'feedback') { d.stars = Math.round(Number(b.stars)); if (!(d.stars >= 1 && d.stars <= 5)) fail(400, 'कितने तारे देंगे, चुनें।'); }
   if (['issue', 'complaint', 'chat', 'paper', 'part'].includes(kind) && text.length < 2) fail(400, 'थोड़ा लिखकर बताएँ।'); if (b.topic) d.topic = txt(b.topic, 60); if (car) d.car = [car.model, car.regHid ? '' : car.reg].filter(Boolean).join(' · ');
+  d.dept = kind === 'feedback' ? 'front' : RT.deptOf(kind, text, d.topic); if (kind === 'feedback') { d.show = !!b.show && text.length > 2; d.say = text; }      // 🆕 🧭 किसका काम · ⭐ राय दिखाने की इजाज़त
   const say = [d.topic, d.day && `${d.day.split('-').reverse().join('-')}, ${d.slot}${d.pick ? ', गाड़ी घर से ले जाएँ' : ''}`, d.stars && '⭐'.repeat(d.stars), text].filter(Boolean).join('\n') || X.KINDS[kind][1];
   // चैट एक ही रहती है; बाक़ी हर बात अलग. वही बात 20 सेकंड में दोबारा = एक ही
   const same = await Thread.findOne(kind === 'chat' ? { p, kind: 'chat' } : { p, kind, createdAt: { $gte: new Date(+now - 20000) } }).lean(); let id;
   if (same && kind !== 'chat') return res.json({ id: String(same._id), again: true });
-  if (same) { await Thread.updateOne({ _id: same._id }, { $push: { msgs: { $each: [{ w: 'c', n: name, t: say, at: now }], $slice: -400 } }, $inc: { newS: 1 }, $set: { last: now, st: 'new', name } }); id = String(same._id); }
+  if (same) { await Thread.updateOne({ _id: same._id }, { $push: { msgs: { $each: [{ w: 'c', n: name, t: say, at: now }], $slice: -400 } }, $inc: { newS: 1 }, $set: { last: now, st: 'new', name, 'data.dept': d.dept } }); id = String(same._id); }
   else {
     const title = kind === 'chat' ? 'बातचीत' : [X.KINDS[kind][2], d.topic].filter(Boolean).join(': '); const t = await Thread.create({ p, name, kind, title, st: 'new', data: d, msgs: [{ w: 'c', n: name, t: say, at: now }], newS: 1, newC: 0, last: now }); id = String(t._id);
     if (kind === 'part') {      // 🔩 दुकान की डिमांड सूची में. Part No दुकान वाले चुनेंगे
@@ -85,12 +101,13 @@ router.post('/thread', limit('new', 15, 60 * MIN), wrap(async (req, res, b) => {
     }
     if (d.day) { const Ap = mongoose.models.Appointment; if (Ap) { const a = await Ap.create({ localId: `cust-${id}`, title: `📱 ${X.KINDS[kind][2]}`, customerName: name, customerPhone: p, type: kind === 'service' ? 'Service' : 'Test Drive', date: d.day, time: { 'सुबह': '10:30', 'दोपहर': '13:00', 'शाम': '16:30' }[d.slot], notes: [d.car, text, d.pick && 'गाड़ी घर से लानी है'].filter(Boolean).join(' · ').slice(0, 300), status: 'scheduled', source: 'cust-app' }).catch(() => null); if (a) await Thread.updateOne({ _id: id }, { $set: { 'data.appt': String(a._id) } }); } }
   }
-  RD.clear(); const [ic, , t2] = X.KINDS[kind]; X.pushShop(kind, `${ic} ${name}: ${t2}`, say.replace(/\n/g, ' · ').slice(0, 140), kind === 'part' ? '/parts?tab=demand' : `/cust-app?id=${id}`); res.status(201).json({ id });
+  RD.clear(); const [ic, , t2] = X.KINDS[kind]; X.pushShop(kind, `${ic} ${name}: ${t2}`, say.replace(/\n/g, ' · ').slice(0, 140), kind === 'part' ? '/parts?tab=demand' : `/cust-app?id=${id}`, d.dept); res.status(201).json({ id });
 }));
 router.post('/thread/:id', limit('say', 60, 60 * MIN), wrap(async (req, res, b) => {
   const t = await mineT(req), text = txt(b.text, 800); if (!text) fail(400, 'कुछ लिखें।'); const now = new Date();
-  await Thread.updateOne({ _id: t._id }, { $push: { msgs: { $each: [{ w: 'c', n: t.name, t: text, at: now }], $slice: -400 } }, $inc: { newS: 1 }, $set: { last: now, ...(t.st === 'done' ? { st: 'new' } : {}) } }); RD.clear();
-  X.pushShop(t.kind === 'complaint' ? 'complaint' : 'chat', `💬 ${t.name}`, text.slice(0, 140), `/cust-app?id=${t._id}`); res.json(full(await mineT(req)));
+  const dept = (['chat', 'video'].includes(t.kind) && RT.guess(text)) || t.data?.dept || RT.deptOf(t.kind, text);
+  await Thread.updateOne({ _id: t._id }, { $push: { msgs: { $each: [{ w: 'c', n: t.name, t: text, at: now }], $slice: -400 } }, $inc: { newS: 1 }, $set: { last: now, 'data.dept': dept, ...(t.st === 'done' ? { st: 'new' } : {}) } }); RD.clear();
+  X.pushShop(t.kind === 'complaint' ? 'complaint' : 'chat', `💬 ${t.name}`, text.slice(0, 140), `/cust-app?id=${t._id}`, dept); res.json(full(await mineT(req)));
 }));
 
 router.post('/me', limit('me', 20, 60 * MIN), wrap(async (req, res, b) => {

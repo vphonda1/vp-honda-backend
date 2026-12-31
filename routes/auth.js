@@ -48,7 +48,8 @@ async function finish(req, b, who, via, win = null) {
   const { acc } = who, d = devOf(req, b), trustToken = win?.via === 'otp' && d.dev ? crypto.randomBytes(32).toString('base64url') : '';
   await A.trust(acc, d, trustToken ? { th: A.sha(trustToken), ou: win.ou } : null);
   await A.Account.updateOne({ uid: acc.uid }, { $set: { lastLogin: new Date() } });
-  return A.sessionOf(who, { must: via === 'pin' || !!acc.mustChange, first: via === 'env', ...(trustToken ? { trustToken } : {}), ...(await permsOf(who)) }, win);
+  const long = win && ['otp', 'trusted'].includes(win.via) && !acc.mustChange && via === 'pass' ? await A.pkHere(acc.uid, b.pks) : null;      // 🆕 👆 इस फ़ोन पर फिंगरप्रिंट पहले से चालू → logout तक
+  return A.sessionOf(who, { must: via === 'pin' || !!acc.mustChange, first: via === 'env', ...(trustToken ? { trustToken } : {}), ...(await permsOf(who)) }, long || win);
 }
 
 router.post('/captcha', limit('cap', 60, 10 * MIN), (req, res) => res.json(A.captcha()));
@@ -108,11 +109,14 @@ router.post('/reset', limit('reset', 20, 60 * MIN), wrap(async (req, res, b) => 
 const bearer = req => { const h = String(req.headers.authorization || ''); return h.startsWith('Bearer ') ? h.slice(7) : ''; };
 async function me(req) {
   const t = C.verifyToken(bearer(req));
+  if (t?.k && !(await A.keyLive(t.uid, t.k))) { req.keyGone = true; return null; }      // 🆕 उस फ़ोन की चाबी हटा दी गई
   const who = t && await A.byUid(t.uid);
   return who && (t.iat || t.exp - 30 * C.DAY) >= (who.acc.minIat || 0) ? { t, who } : null;
 }
+const KEY_GONE = 'इस फ़ोन की चाबी हटा दी गई है — पासवर्ड से लॉगिन करें';
 const needMe = async (req, role) => {
   const m = await me(req);
+  if (!m && req.keyGone) throw A.fail(401, KEY_GONE, { code: 'OTP_REQUIRED', gone: true });
   if (!m) throw C.otpOver(bearer(req)) ? A.fail(401, C.otpMsg(), { code: 'OTP_REQUIRED' }) : A.fail(401, 'login पुराना हो गया — logout करके दोबारा login करें।');
   if (m.t.tmp && role !== 'admin') throw A.fail(403, 'यह काम अपने login से करें।');      // 🆕 पन्ने के ताले वाली 31 मिनट की पहचान
   if (role && m.who.acc.role !== role) throw A.fail(403, '🔒 यह सिर्फ़ मालिक के लिए है।');
@@ -126,14 +130,14 @@ router.post('/me', limit('me', 120, 10 * MIN), wrap(async (req, res, b) => {
     // closed: token असली है पर कर्मचारी अब चालू सूची में नहीं → फ़ोन पर रखा data भी मिटा दो
     const t = C.verifyToken(bearer(req), true);
     const closed = !!t && t.role === 'staff' && !(await A.byUid(t.uid));
-    return res.json({ ok: false, closed, canLogin: b.role === 'admin' ? await A.ownerReady() : true, ...(!closed && C.otpOver(bearer(req)) ? { code: 'OTP_REQUIRED', error: C.otpMsg() } : {}) });
+    return res.json({ ok: false, closed, canLogin: b.role === 'admin' ? await A.ownerReady() : true, ...(!closed && (req.keyGone || C.otpOver(bearer(req))) ? { code: 'OTP_REQUIRED', error: req.keyGone ? KEY_GONE : C.otpMsg(), ...(req.keyGone ? { gone: true } : {}) } : {}) });
   }
   await A.trust(m.who.acc, devOf(req, b));
   // रोज़ चलाने वाले का login न टूटे. 🆕 पर 6 घंटे वाला नियम चालू हो तो पुराना login आगे नहीं बढ़ता (30 दिन में ख़ुद ख़त्म), और खिड़की वाला कभी नहीं
   const mode = await A.otpMode(m.who), old = m.t.exp - Date.now() < 23 * C.DAY && !m.t.ou && !m.t.tmp && mode !== 'always';
   const otp = m.who.acc.role === 'admin' ? A.pendingOtps(m.who).length : 0;      // 🆕 स्टाफ़ का OTP मालिक के पास रुका है → ऐप खुलते ही दिखे
   res.json({ ok: true, role: m.who.acc.role, username: m.who.acc.username, ...(await permsOf(m.who)), ...(otp ? { otp } : {}), ...(old ? { renew: A.sessionOf(m.who) } : {}),
-    otpUntil: m.t.ou || 0, via: m.t.via || '', otpHours: C.otpHours(), otpMode: mode });
+    otpUntil: m.t.ou || 0, via: m.t.via || '', keep: m.t.via === 'pk', otpHours: C.otpHours(), otpMode: mode });
 }));
 
 const info = async ({ acc, staff }, dev) => ({
@@ -271,7 +275,7 @@ const otpMe = async req => {
 
 router.post('/passkey', limit('pk', 240, 10 * MIN), wrap(async (req, res) => {
   const { who, t } = await needMe(req), uid = who.acc.uid;
-  res.json({ list: pubKeys(await A.keysOf(uid)), log: await A.pkLogOf(uid), otpUntil: t.ou || 0, via: t.via || '', otpHours: C.otpHours(), otpMode: await A.otpMode(who) });
+  res.json({ list: pubKeys(await A.keysOf(uid)), log: await A.pkLogOf(uid), otpUntil: t.ou || 0, via: t.via || '', keep: t.via === 'pk', otpHours: C.otpHours(), otpMode: await A.otpMode(who) });
 }));
 router.post('/passkey/register/options', limit('pkr', 60, 10 * MIN), wrap(async (req, res) => {
   const { who } = await otpMe(req), at = W.place(req.headers.origin), ch = W.challenge('reg', at), { acc, staff } = who;
@@ -283,14 +287,15 @@ router.post('/passkey/register', limit('pkr', 60, 10 * MIN), wrap(async (req, re
   W.place(req.headers.origin);
   const key = { ...(await solve(uid, b, rec => W.made(b, rec))), name: pkName(req) };
   const list = await A.addKey(uid, key);
-  res.json({ ok: true, id: key.id, name: key.name, list: pubKeys(list) });
+  res.json({ ok: true, id: key.id, name: key.name, list: pubKeys(list), session: A.sessionOf(who, await permsOf(who), A.pkWin(key.id)) });      // 🆕 यहीं से logout तक
 }));
 router.post('/passkey/remove', limit('pkr', 60, 10 * MIN), wrap(async (req, res, b) => {
-  const { who } = await needMe(req);
-  res.json({ ok: true, list: pubKeys(await A.dropKey(who.acc.uid, String(b.id || ''))) });
+  const { who, t } = await needMe(req), id = String(b.id || ''), mine = t.k && t.k === A.kTag(id);
+  const list = await A.dropKey(who.acc.uid, id);
+  res.json({ ok: true, list: pubKeys(list), ...(mine ? { session: A.sessionOf(who, await permsOf(who), A.newWin('trusted')) } : {}) });      // 🆕 इसी फ़ोन से बंद किया → फिर वही 6 घंटे वाला नियम
 }));
 
-// ऐप का ताला (login चालू है, बस पक्का करना है कि वही आदमी है) — नया login नहीं बनता, समय नहीं बढ़ता
+// ऐप का ताला (login चालू है, बस पक्का करना है कि वही आदमी है). 🆕 सही उँगली → यह login 30 दिन और, यानी रोज़ चलाने वाले को logout करने तक OTP नहीं
 router.post('/passkey/unlock/options', limit('pku', 400, 10 * MIN), wrap(async (req, res) => {
   const { who } = await needMe(req), at = W.place(req.headers.origin), keys = await A.keysOf(who.acc.uid);
   if (!keys.length) throw NONE();
@@ -300,8 +305,8 @@ router.post('/passkey/unlock/options', limit('pku', 400, 10 * MIN), wrap(async (
 }));
 router.post('/passkey/unlock', limit('pku', 400, 10 * MIN), wrap(async (req, res, b) => {
   const { who, t } = await needMe(req), uid = who.acc.uid, keys = await A.keysOf(uid);
-  await A.usedKey(uid, await solve(uid, b, rec => W.opened(b, rec, keys, 'auth')));
-  res.json({ ok: true, otpUntil: t.ou || 0 });
+  const won = await solve(uid, b, rec => W.opened(b, rec, keys, 'auth')); await A.usedKey(uid, won);
+  res.json({ ok: true, id: won.id, otpUntil: t.ou || 0, ...(t.ou && !t.tmp && t.via !== 'otp-skipped' ? { session: A.sessionOf(who, await permsOf(who), A.pkWin(won.id)) } : {}) });
 }));
 
 /** login पन्ने से: trustToken सही और 6 घंटे के अंदर हो तभी — वरना password + OTP */
@@ -320,12 +325,13 @@ router.post('/passkey/login/options', limit('pkl', 80, 15 * MIN), wrap(async (re
 router.post('/passkey/login', limit('pkl', 80, 15 * MIN), wrap(async (req, res, b) => {
   const { who, win, keys } = await byTrust(b), { uid } = who.acc, dev = String(b.dev || '');
   A.notLocked(who.acc, dev);
-  try { await A.usedKey(uid, await solve(uid, b.credential, rec => W.opened(b.credential, rec, keys, 'login'))); }
+  let won;
+  try { won = await solve(uid, b.credential, rec => W.opened(b.credential, rec, keys, 'login')); await A.usedKey(uid, won); }
   catch (e) {      // ग़लत चाबी = ग़लत password जैसी गिनती (पहेली का समय निकला हो तो नहीं)
     if (!e.stale && e.extra?.code === 'PASSKEY_INVALID') await A.strike(who, dev).catch(x => { if (x.http === 429) throw x; });
     throw e;
   }
-  res.json(await finish(req, b, who, 'pass', win));      // via 'passkey', समय वही जो OTP पर मिला था
+  res.json(await finish(req, b, who, 'pass', A.pkWin(won.id) || win));      // 🆕 logout के बाद 6 घंटे के अंदर उँगली से लौटे → फिर logout तक
 }));
 
 module.exports = router;

@@ -18,12 +18,16 @@ const wrap = fn => async (req, res) => { try { const me = await H.meOf(req.auth 
 const by = me => (me.owner ? 'मालिक' : me.name || 'स्टाफ़'), ph = v => { const p = CT.mobs(v)[0]; if (!p) fail(400, 'मोबाइल नंबर 10 अंकों का सही भरें।'); return p; };
 const first = n => CT.nice(n).toLowerCase().replace(/(^|\s)([a-z])/g, (_, a, b) => a + b.toUpperCase());
 
+const RT = require('../utils/custRoute');      // 🆕 🧭 किसका काम
+/** हर हिस्से में अभी कौन-कौन, और उनमें यह login किसमें है */
+const depts = async (route, id) => { const all = await X.staffAll(), o = {}; for (const [k, [i, n]] of Object.entries(RT.DEPT)) { const w = RT.people(k, all, route); o[k] = { i, n, who: w.map(x => x.name.split(' ')[0]), ids: w.map(x => x.id), me: w.some(x => x.id === id) }; } return o; };
 // ── 💬 बातें ──────────────────────────────────────────────────────────────────
-const row = t => ({ id: String(t._id), p: t.p, n: t.name, k: t.kind, t: t.title, st: t.st, new: t.newS || 0, last: t.last, say: String(t.msgs?.at(-1)?.t || '').slice(0, 90), w: t.msgs?.at(-1)?.w || 'c', stars: t.data?.stars || 0, day: t.data?.day || '', slot: t.data?.slot || '', car: t.data?.car || '' });
-router.get('/desk', wrap(async (_q, res, _b, me) => {
+const row = t => ({ id: String(t._id), p: t.p, n: t.name, k: t.kind, t: t.title, st: t.st, new: t.newS || 0, last: t.last, dept: t.data?.dept || (t.kind === 'feedback' ? 'front' : RT.deptOf(t.kind, t.title)), show: t.data?.show ? (t.data.ok ? 2 : 1) : 0, say: String(t.msgs?.at(-1)?.t || '').slice(0, 90), w: t.msgs?.at(-1)?.w || 'c', stars: t.data?.stars || 0, day: t.data?.day || '', slot: t.data?.slot || '', car: t.data?.car || '' });
+router.get('/desk', wrap(async (req, res, _b, me) => {
   const [l, codes, acc, push, ct] = await Promise.all([Thread.find({}).select({ p: 1, name: 1, kind: 1, title: 1, st: 1, newS: 1, last: 1, data: 1, msgs: { $slice: -1 } }).sort({ last: -1 }).limit(200).lean(), Code.find({ why: 'login', used: 0, sent: '', exp: { $gt: new Date() } }).sort({ createdAt: -1 }).limit(30).lean(), Acc.countDocuments({}), Acc.countDocuments({ 'devices.push.endpoint': { $exists: true } }), CT.all().catch(() => ({ list: [] }))]);
   const who = new Map(ct.list.map(x => [x.p, x])), stars = l.filter(t => t.kind === 'feedback' && t.data?.stars).map(t => t.data.stars);
-  res.json({ owner: me.owner, kinds: Object.fromEntries(Object.entries(X.KINDS).map(([k, [i, , t]]) => [k, [i, t]])), rows: l.map(row), acc, push, avg: stars.length ? Math.round(stars.reduce((a, b) => a + b, 0) / stars.length * 10) / 10 : 0, nStars: stars.length,
+  const dp = await depts((await X.conf()).route, String(req.auth?.staffId || '')).catch(() => ({}));
+  res.json({ owner: me.owner, depts: Object.fromEntries(Object.entries(dp).map(([k, { ids, ...x }]) => [k, x])), kinds: Object.fromEntries(Object.entries(X.KINDS).map(([k, [i, , t]]) => [k, [i, t]])), rows: l.map(row), acc, push, avg: stars.length ? Math.round(stars.reduce((a, b) => a + b, 0) / stars.length * 10) / 10 : 0, nStars: stars.length,
     codes: codes.map(c => { const w = who.get(c.p); return { id: c._id, p: c.p, n: w?.n || c.name || '', known: !!w, veh: w?.veh || '', at: c.createdAt, code: U.digitsOf(c) }; }) });
 }));
 const get = async id => { const t = mongoose.isValidObjectId(id) ? await Thread.findById(id).lean() : null; if (!t) fail(404, 'यह बात नहीं मिली, शायद हट गई।'); return t; };
@@ -34,6 +38,13 @@ router.post('/thread/:id', wrap(async (req, res, b, me) => {
   const t = await get(req.params.id), text = txt(b.text, 1200); if (!text) fail(400, 'जवाब लिखें।'); await say(t, me, text);
   const r = await X.pushCust([t.p], '💬 V P HONDA का जवाब आया', text.slice(0, 140), `/my/?t=${t._id}`, `vpc-${t._id}`); res.json({ ...(await full(await get(t._id))), sent: r.sent });
 }));
+// 🧭 यह काम किसी और का है → उसके पास भेजो
+router.post('/thread/:id/to', wrap(async (req, res, b, me) => {
+  const t = await get(req.params.id), d = String(b.dept || ''); if (!RT.DEPT[d]) fail(400, 'किसके पास भेजना है, चुनें।'); await Thread.updateOne({ _id: t._id }, { $set: { 'data.dept': d } }); RD.clear();
+  const r = await X.pushShop(t.kind, `➡️ ${t.name}: ${t.title || 'बातचीत'}`, `${by(me)} ने आपके पास भेजा। ${String(t.msgs?.at(-1)?.t || '').replace(/\n/g, ' · ').slice(0, 100)}`, `/cust-app?id=${t._id}`, d); res.json({ ...(await full(await get(t._id))), sentTo: r.names });
+}));
+// ⭐ राय showroom वाले पन्ने पर दिखाना (सिर्फ़ मालिक, और तभी जब ग्राहक ने हाँ कहा हो)
+router.post('/thread/:id/show', wrap(async (req, res, b) => { const t = await get(req.params.id); if (t.kind !== 'feedback' || !t.data?.show) fail(400, 'ग्राहक ने यह राय दिखाने की इजाज़त नहीं दी है।'); await Thread.updateOne({ _id: t._id }, { $set: { 'data.ok': !!b.on } }); RD.clear(); res.json(await full(await get(t._id))); }));
 router.post('/thread/:id/st', wrap(async (req, res, b, me) => { const t = await get(req.params.id), st = ['new', 'doing', 'done'].includes(b.st) ? b.st : fail(400, 'क्या करना है, नहीं समझा।'); if (st === 'done' && t.st !== 'done') { await say(t, me, '✅ यह काम पूरा हुआ। कुछ और हो तो यहीं लिखें।', { st }); X.pushCust([t.p], `✅ ${t.title || 'आपका काम'} पूरा हुआ`, 'कुछ और हो तो ऐप में लिखें', `/my/?t=${t._id}`, `vpc-${t._id}`); if (t.data?.appt) await mongoose.models.Appointment?.updateOne({ _id: t.data.appt }, { $set: { status: 'done' } }).catch(() => {}); } else await Thread.updateOne({ _id: t._id }, { $set: { st, newS: 0 } }); RD.clear(); res.json(await full(await get(t._id))); }));
 // 📹 हर कॉल का नया link. दुकान का पक्का Meet link ग्राहक को कभी नहीं जाता, वरना वह हमारी मीटिंग में आ सकता है
 router.post('/thread/:id/call', wrap(async (req, res, b, me) => {
@@ -88,12 +99,18 @@ router.get('/locks', wrap(async (_q, res) => res.json(await locks())));
 router.post('/unlock', wrap(async (_q, res, b) => { let who = ''; if (b.uid) who = await AC.unlockStaff(String(b.uid)); else { const p = ph(b.p); G.unlock(p); who = p; } res.json({ ...(await locks()), done: who }); }));
 
 // ── 👑 मालिक ───────────────────────────────────────────────────────────────────
-router.get('/set', wrap(async (_q, res) => { const c = await X.conf(); res.json({ ...c, std: X.STD, kinds: Object.fromEntries(Object.entries(X.KINDS).map(([k, [i, t]]) => [k, [i, t]])), acc: await Acc.countDocuments({}), sms: require('../utils/otpSms').good(), link: X.APP }); }));
+router.get('/set', wrap(async (_q, res) => { const c = await X.conf(), all = await X.staffAll().catch(() => []); res.json({ ...c, depts: await depts(c.route, '').catch(() => ({})), people: all.filter(x => x.keys.has('capp')).map(x => ({ id: x.id, name: x.name, pos: x.position })), std: X.STD, kinds: Object.fromEntries(Object.entries(X.KINDS).map(([k, [i, t]]) => [k, [i, t]])), acc: await Acc.countDocuments({}), sms: require('../utils/otpSms').good(), link: X.APP }); }));
 router.put('/set', wrap(async (_q, res, b) => {
   const s = {}, url = (v, re, m) => { const u = txt(v, 300); if (u && !re.test(u)) fail(400, m); return u; };
   if (b.about !== undefined) s.about = txt(b.about, 900); if (b.why !== undefined) s.why = (Array.isArray(b.why) ? b.why : []).map(x => txt(x, 120)).filter(Boolean).slice(0, 10); if (b.hours !== undefined) s.hours = txt(b.hours, 60); if (b.address !== undefined) s.address = txt(b.address, 160); if (b.welcome !== undefined) s.welcome = txt(b.welcome, 400);
   if (b.map !== undefined) s.map = url(b.map, /^https:\/\/(maps\.app\.goo\.gl|goo\.gl|maps\.google\.com|www\.google\.com\/maps|g\.co|g\.page)\S*/i, 'Google Maps का link डालें।'); if (b.group !== undefined) s.group = url(b.group, /^https:\/\/(chat\.whatsapp\.com|(www\.)?whatsapp\.com\/channel)\/\S+$/i, 'WhatsApp group (chat.whatsapp.com/…) या channel (whatsapp.com/channel/…) का link डालें।');
   if (b.phones !== undefined) { s.phones = (Array.isArray(b.phones) ? b.phones : []).filter(x => txt(x.p, 20)).slice(0, 5).map(x => ({ n: txt(x.n, 30) || 'Showroom', p: ph(x.p) })); if (!s.phones.length) fail(400, 'कम से कम एक फ़ोन नंबर रखें।'); }
+  // 🆕 सजावट वाले शब्द, फ़ोटो, Google review, और किसकी बात किसके पास
+  if (b.title !== undefined) s.title = txt(b.title, 90) || X.STD.title; if (b.letter !== undefined) s.letter = txt(b.letter, 1500); if (b.sign !== undefined) s.sign = txt(b.sign, 120);
+  if (b.cards !== undefined) s.cards = (Array.isArray(b.cards) ? b.cards : []).map(x => ({ i: txt(x.i, 8), t: txt(x.t, 40), d: txt(x.d, 140) })).filter(x => x.t).slice(0, 8);
+  if (b.photos !== undefined) s.photos = (Array.isArray(b.photos) ? b.photos : []).filter(u => /^https:\/\/res\.cloudinary\.com\/[\w\-./%,:]+$/.test(String(u))).slice(0, 6);
+  if (b.review !== undefined) s.review = url(b.review, /^https:\/\/(g\.page|g\.co|maps\.app\.goo\.gl|goo\.gl|search\.google\.com|www\.google\.com|maps\.google\.com)\/\S+$/i, 'Google review का link डालें (Google Business Profile → "Ask for reviews")।');
+  if (b.route !== undefined) s.route = Object.fromEntries(Object.keys(RT.DEPT).map(k => [k, (Array.isArray(b.route?.[k]) ? b.route[k] : []).map(x => txt(x, 30)).slice(0, 6)]));
   if (b.price !== undefined) s.price = !!b.price; if (b.off !== undefined) s.off = (Array.isArray(b.off) ? b.off : []).filter(k => X.KINDS[k]); if (b.hold !== undefined) s.hold = { on: !!b.hold.on, reg: !!b.hold.reg, ins: !!b.hold.ins };
   if (!Object.keys(s).length) fail(400, 'कुछ बदला नहीं।'); await X.saveConf(s); res.json({ ok: true, ...(await X.conf()) });
 }));
