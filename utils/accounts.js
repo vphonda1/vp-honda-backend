@@ -476,12 +476,8 @@ const mailWhy = e => {
   if (s === 402 || s === 429 || /limit|quota|credit/i.test(m)) return 'Brevo की आज की सीमा पूरी हो गई';
   return s ? `Brevo का जवाब ${s}: ${m.slice(0, 90)}` : 'Brevo तक पहुँचे नहीं — थोड़ी देर बाद';
 };
-async function sendSms(to, code) {
-  const { data } = await require('axios').post('https://www.fast2sms.com/dev/bulkV2', {
-    route: 'q', language: 'english', flash: 0, numbers: to, message: `VP Honda login OTP: ${code}. Valid 10 minutes. Do not share.`,
-  }, { headers: { authorization: process.env.FAST2SMS_API_KEY }, timeout: 12000 });
-  return data?.return === true;
-}
+/** 🆕 रास्ता (DLT / Quick) और न जाने की वजह: utils/otpSms.js */
+const sendSms = async (to, code, mins = 10) => (await require('./otpSms').send(to, code, mins)).ok;
 // 🆕 जो OTP मालिक के पास गया (ईमेल नहीं जा पाया) वह ऐप खोलने पर भी दिखे. सिर्फ़ memory में, 10 मिनट — database में खुला OTP नहीं
 const PEND = new Map();                                      // uid → { name, code, exp, purpose, why, own, boss, test }
 const PURPOSE = { login: 'login', reset: 'नया password बनाने', change: 'password बदलने' };
@@ -613,5 +609,5 @@ if (mongoose.connection?.once) mongoose.connection.once('open', loadRevoked);
 module.exports = {
   Account, OWNER_UID, RULE, fail, sha, ph10, envPw, sidOf, hashPw, checkPw, weakPw, badUsername, normId, freeName, latin,
   owner, ownerReady, envChanged, staffAccounts, lookup, byStaffId, byUid, verify, setPassword, usernameTaken, isTrusted, trust, uaName, sessionOf,
-  staffOtp, needKnownPhone, otpFresh, otpMode, newWin, openWin, sameWin, winHere, TMP, notLocked, strike, keysOf, addKey, dropKey, usedKey, setChal, takeChal, pkLogOf, MAX_KEYS, maskMail, captcha, captchaOk, senders, sendSms, mailState, sendMail, sendCustom, ownerMail, pendingOtps, startOtp, resendOtp, useOtp, useTicket, deliver, newCode, loadRevoked,
+  staffOtp, needKnownPhone, otpFresh, otpMode, newWin, openWin, sameWin, winHere, TMP, notLocked, strike, keysOf, addKey, dropKey, usedKey, setChal, takeChal, pkLogOf, MAX_KEYS, maskMail, captcha, captchaOk, senders, sendSms, pushDevices, mailState, sendMail, sendCustom, ownerMail, pendingOtps, startOtp, resendOtp, useOtp, useTicket, deliver, newCode, loadRevoked,
 };

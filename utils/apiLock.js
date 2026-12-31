@@ -43,7 +43,7 @@ const OWNER = [
   ['GET',            /^\/pnl\/(costs|true)$/],                                   // 🆕 🧾 वेतन, किराया, घर का ख़र्च
   ['*',              /^\/msg\/(all|camp|set|tpl|log|ai|test|check|people)(\/|$)/],      // 🆕 📨 सबको भेजना, अपने-आप, template बदलना
   ['*',              /^\/home\/(health|settings|fix|goal|errors)$/],      // 🆕 🩺 Reports पेज और ⚙️ सेटिंग्स
-  ['*',              /^\/cust\/(set|news|block|people)(\/|$)/],                 // 🆕 📱 ग्राहक ऐप की सेटिंग, सबको सूचना, किसी का ऐप बंद करना
+  ['*',              /^\/cust\/(set|news|block|people|sms)(\/|$)/],                 // 🆕 📱 ग्राहक ऐप की सेटिंग, सबको सूचना, किसी का ऐप बंद करना
   [W,                /^\/(staff|salaries|salary-entities|staff-modules|pnl)(\/|$)/],
   ['GET',            /^\/salary-entities\/(dues|overview)$/],
   ['GET',            /^\/salaries\/(overview$|summary\/)/],
