@@ -28,9 +28,17 @@ router.post('/start', limit('start', 20, 60 * MIN), wrap(async (_req, res, b) =>
   const a = await Acc.findOne({ p }).select('on').lean(), rid0 = { rid: require('crypto').randomBytes(9).toString('base64url') };
   if (a?.on === false) return res.json({ ...rid0, sms: false });      // बंद खाते को भी वही जवाब
   await Code.updateMany({ p, why: 'login', used: 0 }, { $set: { used: 1 } }); const c = await U.newCode(p, 'login', { name: txt(b.name, 40) }), code = U.digitsOf(c); let sms = false;
-  if (A.senders().sms && C.rateOk('my:sms', 40, 24 * 60 * MIN)) sms = await A.sendSms(p, code).catch(e => { console.error('[my] sms', e.response?.status || e.message); return false; });
+  if (A.senders().sms && C.rateOk('my:sms', 40, 24 * 60 * MIN)) sms = await A.sendSms(p, code, 60).catch(e => { console.error('[my] sms', e.response?.status || e.message); return false; });
   const known = (await CT.all().catch(() => null))?.list.find(x => x.p === p);
   if (known?.e && A.senders().email) A.sendCustom({ to: known.e, name: known.n, subject: `V P HONDA ऐप का code: ${code}`, html: `<div style="font-family:Arial,sans-serif;font-size:16px"><p>V P HONDA ऐप में आने का आपका code:</p><p style="font-size:30px;font-weight:bold;letter-spacing:4px">${code}</p><p>1 घंटे चलेगा। किसी को न बताएँ।</p></div>`, text: `V P HONDA ऐप का code: ${code} (1 घंटा)` }).catch(() => {});
+  // 🆕 यही नंबर हमारे स्टाफ़ या मालिक का है → उनके जुड़े फ़ोन पर दुकान वाले ऐप की सूचना और उनका ईमेल. जिसके फ़ोन में ग्राहक ऐप पहले से चालू है उसे वहीं.
+  //    (जवाब में यह नहीं बताते कि नंबर किसका है, इसलिए रुककर इंतज़ार भी नहीं)
+  const line = '1 घंटे चलेगा। किसी को न बताएँ।';
+  A.lookup(p).catch(() => null).then(async w => {
+    if (!w) return; const mail = w.staff ? w.staff.email : w.acc.email; await A.pushDevices(w.acc, `🏍️ ग्राहक ऐप का code: ${code}`, line, '/').catch(() => 0);
+    if (mail && mail !== known?.e && A.senders().email) await A.sendMail(mail, w.staff?.name || known?.n, `V P HONDA ऐप का code: ${code}`, [`ग्राहक ऐप में आने का आपका code: ${code}`, line]);
+  }).catch(e => console.error('[my] code', e.message));
+  X.pushCust([p], `V P HONDA का code: ${code}`, line, '/my/', 'vpc-code').catch(() => {});
   if (sms) await Code.updateOne({ _id: c._id }, { $set: { sent: 'sms' } });
   else { RD.clear(); X.pushShop('code', `📲 ${known?.n || c.name || 'एक ग्राहक'} को ऐप का code भेजें`, 'एक बटन में WhatsApp पर जाएगा', '/cust-app?tab=code'); }
   res.json({ rid: c._id, sms: !!sms });

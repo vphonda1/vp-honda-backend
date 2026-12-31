@@ -75,8 +75,14 @@ router.post('/visit/ok', wrap(async (_q, res, b) => {
   await V.updateOne({ _id: v._id }, { $set: i < 0 ? { phoneOk: true } : { [`party.${i}.ok`]: true } }); await Info.updateOne({ p: at.phone }, { $set: { ok: true } }, { upsert: true }); RD.clear(); res.json({ ok: true });
 }));
 
+// ── 📱 code का SMS (सिर्फ़ मालिक: utils/apiLock.js) 🆕 ─────────────────────────────────────
+const OS = require('../utils/otpSms');
+router.get('/sms', wrap(async (req, res) => res.json(await OS.state(!!req.query.new))));
+router.put('/sms', wrap(async (_q, res, b) => { await OS.choose(b); res.json(await OS.state()); }));
+router.post('/sms/test', wrap(async (_q, res, b) => { const p = ph(b.p); if (!require('../utils/assistantCore').rateOk('smstest', 10, 3600000)) fail(429, 'एक घंटे में 10 जाँच हो चुकीं। थोड़ी देर बाद करें।'); const r = await OS.send(p, '123456', 10); res.json({ ...(await OS.state()), test: { ok: r.ok, why: r.why || '' } }); }));
+
 // ── 👑 मालिक ───────────────────────────────────────────────────────────────────
-router.get('/set', wrap(async (_q, res) => { const c = await X.conf(); res.json({ ...c, std: X.STD, kinds: Object.fromEntries(Object.entries(X.KINDS).map(([k, [i, t]]) => [k, [i, t]])), acc: await Acc.countDocuments({}), sms: require('../utils/accounts').senders().sms, link: X.APP }); }));
+router.get('/set', wrap(async (_q, res) => { const c = await X.conf(); res.json({ ...c, std: X.STD, kinds: Object.fromEntries(Object.entries(X.KINDS).map(([k, [i, t]]) => [k, [i, t]])), acc: await Acc.countDocuments({}), sms: require('../utils/otpSms').good(), link: X.APP }); }));
 router.put('/set', wrap(async (_q, res, b) => {
   const s = {}, url = (v, re, m) => { const u = txt(v, 300); if (u && !re.test(u)) fail(400, m); return u; };
   if (b.about !== undefined) s.about = txt(b.about, 900); if (b.why !== undefined) s.why = (Array.isArray(b.why) ? b.why : []).map(x => txt(x, 120)).filter(Boolean).slice(0, 10); if (b.hours !== undefined) s.hours = txt(b.hours, 60); if (b.address !== undefined) s.address = txt(b.address, 160); if (b.welcome !== undefined) s.welcome = txt(b.welcome, 400);
