@@ -97,7 +97,9 @@ async function pushShop(kind, title, body, url) {
     return await N.push(ids, title, body, url, `vph-cust-${Date.now()}`, kind === 'video' ? { requireInteraction: true } : {});
   } catch (e) { console.error('[my] दुकान को सूचना', e.message); return 0; }
 }
+/** 🆕 🔒 किसी ग्राहक पर ताला लगा → मालिक के फ़ोन पर, ताकि वह फ़ोन करे तो उसी समय हटा सकें */
+async function lockNote(p) { const k = (await CT.all().catch(() => null))?.list.find(x => x.p === p); return N.push(['admin-1'], `🔒 ${k?.n || p} पर login का ताला लगा`, 'बहुत बार code माँगा। फ़ोन करके आएँ तो यहाँ से हटा दें।', '/cust-app?tab=code', `vph-lock-${p}`); }
 /** Dashboard और popup: कितनों का जवाब बाक़ी */
 const brief = () => RD.keep('custbrief', async () => { const l = await Thread.find({ newS: { $gt: 0 } }).select('kind name last').sort({ last: -1 }).limit(100).lean(), codes = await require('../models/CustApp').Code.countDocuments({ why: 'login', used: 0, sent: '', exp: { $gt: new Date() } }); return { n: l.length, bad: l.filter(x => ['complaint', 'issue', 'video'].includes(x.kind)).length, codes, top: l.slice(0, 5).map(x => ({ name: x.name || 'ग्राहक', what: (KINDS[x.kind] || KINDS.chat)[2] })) }; });
 
-module.exports = { KINDS, STD, APP, HID, conf, saveConf, shopOut, prices, carsOf, dueOf, carOut, home, pushCust, pushShop, brief };
+module.exports = { KINDS, STD, APP, HID, conf, saveConf, shopOut, prices, carsOf, dueOf, carOut, home, pushCust, pushShop, lockNote, brief };

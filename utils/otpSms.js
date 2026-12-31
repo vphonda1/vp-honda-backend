@@ -20,7 +20,7 @@ const WHY = {
   416: 'Fast2SMS के wallet में पैसे नहीं हैं। recharge करें।',
   412: 'FAST2SMS_API_KEY ग़लत है। Fast2SMS → Dev API से नई key लेकर Render में डालें।', 413: 'Fast2SMS में यह API key बंद है। Dev API में चालू करें।', 430: 'Fast2SMS में यह API key बंद है। Dev API से नई key लें।', 431: 'Fast2SMS की API key का समय पूरा हो गया। नई key लेकर Render में डालें।',
   432: 'Fast2SMS ने हमारे सर्वर का पता (IP) रोका है। Dev API में उस key पर IP की रोक हटाएँ।', 433: 'इस API key को SMS भेजने की इजाज़त नहीं है। Fast2SMS → Dev API में इजाज़त दें।', 414: 'Fast2SMS ने हमारे सर्वर का पता (IP) रोका है।', 415: 'Fast2SMS का खाता बंद है। उनसे बात करें।',
-  428: 'Fast2SMS में "Quick API Access" बंद है और DLT में OTP वाला template नहीं मिला।', 998: 'Fast2SMS ने Quick रास्ता बंद रखा है। DLT में OTP वाला template चाहिए।', 999: 'Fast2SMS में कम से कम ₹100 का एक recharge पूरा होना चाहिए।', 996: 'Fast2SMS में website की जाँच (verification) बाक़ी है।',
+  428: 'Fast2SMS में "Quick API Access" बंद है और DLT में OTP वाला template नहीं मिला। अभी चालू करने को: Fast2SMS → Account Setting → API Key → "Quick API Access" का बटन चालू करें।', 998: 'Fast2SMS ने Quick रास्ता बंद रखा है। DLT में OTP वाला template चाहिए।', 999: 'Fast2SMS में कम से कम ₹100 का एक recharge पूरा होना चाहिए।', 996: 'Fast2SMS में website की जाँच (verification) बाक़ी है।',
   406: 'Sender ID नहीं मिला। Fast2SMS के DLT Manager वाला ही, उन्हीं बड़े अक्षरों में चाहिए।', 424: 'Message ID नहीं मिला। Fast2SMS के DLT Manager में template के साथ लिखा छोटा नंबर चाहिए, 19 अंकों वाला नहीं।', 425: 'template Fast2SMS से नहीं मिला।', 434: 'template की ख़ाली जगह में अंक नहीं चलते। DLT पर उसका प्रकार बदलें।', 500: 'यह template या Sender ID DLT पर रुका हुआ है।',
   427: 'यह नंबर DND पर है, इसलिए Quick रास्ते का SMS नहीं जाता। DLT template से जाएगा।', 995: 'इसी नंबर पर बार-बार SMS गया, इसलिए Fast2SMS ने रोका। कुछ देर बाद करें।', 411: 'Fast2SMS ने मोबाइल नंबर नहीं माना।',
 };
@@ -53,7 +53,7 @@ const fits = t => !t.off && OTP.test(t.text) && !!values(t.text, '123456', 10);
 let LIST = { at: 0, l: null };
 async function list(fresh) {
   if (!key()) return []; if (!fresh && LIST.l && Date.now() - LIST.at < 10 * 60000) return LIST.l;
-  const { data } = await axios().get(`${URL}dlt_manager`, { params: { type: 'template' }, headers: head(), timeout: 9000 }), l = [...new Map(readList(data).map(t => [t.mid, t])).values()].slice(0, 200); LIST = { at: Date.now(), l }; return l;
+  const { data } = await axios().get(`${URL}dlt_manager`, { params: { type: 'template' }, headers: head(), timeout: 9000 }), l = [...new Map(readList(data).map(t => [t.mid, t])).values()].slice(0, 200); LIST = { at: Date.now(), l, odd: !l.length && JSON.stringify(data?.data ?? data ?? '').length > 160 }; return l;
 }
 const save = async o => { await Shop.updateOne({ key: 'msg' }, o ? { $set: { 'msg.otpSms': o } } : { $unset: { 'msg.otpSms': 1 } }, { upsert: true, strict: false }); RD.clear(); };
 /** कौन सा template: मालिक का चुना → पिछली बार मिला → अभी की सूची से */
@@ -85,7 +85,7 @@ async function send(to, code, mins = 10) {
 async function state(fresh) {
   if (!key()) return { key: false, last: LAST, ask: ASK, list: [] };
   const c = await CT.conf(); let err = ''; const l = await list(fresh).catch(e => { err = bad(e).why; return []; }), w = await axios().post(`${URL}wallet`, {}, { headers: head(), timeout: 9000 }).then(r => Number(r.data?.wallet), () => NaN), p = await pick(c).catch(() => null);
-  return { key: true, sender: senderOf(), last: LAST && { ...LAST, by: VIA[LAST.via] || '' }, wallet: Number.isFinite(w) ? w : null, err, ask: ASK, pick: p, list: l.map(t => ({ ...t, fit: fits(t) })) };
+  return { key: true, sender: senderOf(), last: LAST && { ...LAST, by: VIA[LAST.via] || '' }, wallet: Number.isFinite(w) ? w : null, err, odd: !!LIST.odd, ask: ASK, pick: p, list: l.map(t => ({ ...t, fit: fits(t) })) };
 }
 /** मालिक ने Message ID भरा या सूची से चुना. ख़ाली = फिर अपने-आप */
 async function choose(b) {

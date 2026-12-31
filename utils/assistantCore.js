@@ -439,6 +439,9 @@ function rateOk(key, max, windowMs) {
   if (HITS.size > 2000) for (const [k, v] of HITS) if (!v.length || now - v[v.length - 1] > windowMs) HITS.delete(k);
   return true;
 }
+/** 🆕 गिनती मिटाओ (मालिक ने ताला हटाया) · कितना रुकना बाक़ी है (0 = नहीं) */
+const rateDrop = key => HITS.delete(key);
+function rateLeft(key, max, windowMs) { const now = Date.now(), a = (HITS.get(key) || []).filter(t => now - t < windowMs); return a.length >= max ? a[a.length - max] + windowMs - now : 0; }
 
 // ════════════════════════════════════════════════════════════════════════════
 // 8) बाहरी AI — सवाल साफ़ करना और उसका JSON जाँचना
@@ -476,5 +479,5 @@ module.exports = {
   phone10, maskPhone, rs, last, escRe,
   translit, skel, skelWord, nameScore, firstLetterRegex,
   nextService, lastServiceDate, insuranceExpiry, rtoPending, closedState, trackerDue,
-  cacheGet, cacheSet, cacheDrop, rateOk, scrub, cleanAi, AI_INTENTS, partMatcher,
+  cacheGet, cacheSet, cacheDrop, rateOk, rateDrop, rateLeft, scrub, cleanAi, AI_INTENTS, partMatcher,
 };

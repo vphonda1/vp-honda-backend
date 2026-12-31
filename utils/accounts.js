@@ -520,9 +520,19 @@ async function deliver({ acc, staff }, code, { again = false, ask = false, test 
   if (on.sms && ph && ((!own && !em) || again) && await safe(sendSms(ph, code))) to.push({ type: 'sms', to: `SMS ${maskPh(ph)}` });
   return to;
 }
+/** 🆕 🔓 किस कर्मचारी के login पर ताला है: 5 ग़लत password, या एक घंटे में 6 बार OTP */
+async function lockedStaff() {
+  const now = Date.now();
+  return (await staffAccounts()).map(({ acc, staff }) => { const a = (acc.lockUntil || 0) - now, b = C.rateLeft(`otp:${acc.uid}`, 6, 60 * MIN); return { uid: acc.uid, name: staff.name, p: ph10(staff.phone) || '', left: Math.max(a, b, 0), why: a > 0 ? '5 बार ग़लत password' : 'बहुत बार OTP माँगा' }; }).filter(x => x.left > 0);
+}
+/** मालिक ने हटाया. password वही रहता है */
+async function unlockStaff(uid) {
+  const who = await byUid(uid); if (!who?.staff) throw fail(404, 'यह कर्मचारी चालू सूची में नहीं है।');
+  await Account.updateOne({ uid: who.acc.uid }, { $set: { fails: 0, lockUntil: 0 } }); C.rateDrop(`otp:${who.acc.uid}`); C.rateDrop(`warn:${who.acc.uid}`); return who.staff.name;
+}
 async function warnOwner(acc, staff) {
   if (!C.rateOk(`warn:${acc.uid}`, 1, 60 * MIN)) return;
-  await pushDevices(await owner(), '⚠️ 5 बार ग़लत password', `${staff ? staff.name : 'मालिक'} के खाते में किसी ने 5 बार ग़लत password डाला। 15 मिनट का ताला लगा दिया है।`);
+  await pushDevices(await owner(), '⚠️ 5 बार ग़लत password', `${staff ? staff.name : 'मालिक'} के खाते में किसी ने 5 बार ग़लत password डाला। 15 मिनट का ताला लगा दिया है।${staff ? ' वही हों तो यहाँ से हटा सकते हैं।' : ''}`, staff ? '/staff-management' : '/');
 }
 
 const otpSig = (rid, code) => crypto.createHmac('sha256', C.secret()).update(`otp|${rid}|${code}`).digest('base64url');
@@ -609,5 +619,5 @@ if (mongoose.connection?.once) mongoose.connection.once('open', loadRevoked);
 module.exports = {
   Account, OWNER_UID, RULE, fail, sha, ph10, envPw, sidOf, hashPw, checkPw, weakPw, badUsername, normId, freeName, latin,
   owner, ownerReady, envChanged, staffAccounts, lookup, byStaffId, byUid, verify, setPassword, usernameTaken, isTrusted, trust, uaName, sessionOf,
-  staffOtp, needKnownPhone, otpFresh, otpMode, newWin, openWin, sameWin, winHere, TMP, notLocked, strike, keysOf, addKey, dropKey, usedKey, setChal, takeChal, pkLogOf, MAX_KEYS, maskMail, captcha, captchaOk, senders, sendSms, pushDevices, mailState, sendMail, sendCustom, ownerMail, pendingOtps, startOtp, resendOtp, useOtp, useTicket, deliver, newCode, loadRevoked,
+  staffOtp, needKnownPhone, otpFresh, otpMode, newWin, openWin, sameWin, winHere, TMP, notLocked, strike, keysOf, addKey, dropKey, usedKey, setChal, takeChal, pkLogOf, MAX_KEYS, maskMail, captcha, captchaOk, senders, sendSms, pushDevices, lockedStaff, unlockStaff, mailState, sendMail, sendCustom, ownerMail, pendingOtps, startOtp, resendOtp, useOtp, useTicket, deliver, newCode, loadRevoked,
 };
