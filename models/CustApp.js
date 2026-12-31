@@ -12,6 +12,8 @@ const Acc = new mongoose.Schema({
   devices: [{ _id: false, k: String, ua: String, at: Date, push: mongoose.Schema.Types.Mixed }],      // push = { endpoint, keys } — सिर्फ़ ग्राहक की सूचना के लिए
   via:    { type: String, default: '' },                  // link | code
   seen:   { type: Date, default: null },
+  keys:   { type: [{ _id: false, id: String, pk: String, alg: Number, count: Number, name: String, at: Number, last: Number }], select: false, default: undefined },      // 🆕 👆 फिंगरप्रिंट की सार्वजनिक चाबियाँ (उँगली का निशान नहीं)
+  chal:   { type: mongoose.Schema.Types.Mixed, select: false },
 }, { timestamps: true });
 
 /** एक बात: चैट, बुकिंग, शिकायत, feedback, वीडियो कॉल… */
