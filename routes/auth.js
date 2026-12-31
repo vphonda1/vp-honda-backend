@@ -59,6 +59,9 @@ router.post('/login', limit('login', 30, 15 * MIN), wrap(async (req, res, b) => 
   const who = await A.lookup(b.username);
   if (!who) { await A.hashPw('x'); throw A.fail(403, '❌ username या password ग़लत है।'); }
   const { via } = await A.verify(who, b.password, { dev: String(b.dev || '') });
+  // 🆕 login पन्ने पर Admin / स्टाफ़ अलग-अलग: दूसरे वाले से आए तो अंदर नहीं. जाँच password सही होने के बाद ही, ताकि बाहर वाले को पता न चले कि खाता किसका है.
+  const role = who.acc.role === 'admin' ? 'admin' : 'staff';
+  if (['admin', 'staff'].includes(b.as) && b.as !== role) throw A.fail(403, role === 'admin' ? 'यह मालिक का खाता है। ऊपर "Admin" चुनकर login करें।' : 'यह स्टाफ़ का खाता है। ऊपर "स्टाफ़" चुनकर login करें।', { as: role });
   // 🆕 मालिक और स्टाफ़ दोनों: password के बाद OTP, फिर 6 घंटे तक इसी फ़ोन पर दोबारा OTP नहीं (LOGIN_OTP_TRUST_HOURS).
   // मालिक "मेरा login" से "सिर्फ़ नए फ़ोन पर" या "बंद" कर सकते हैं. Render वाला password = मालिक का बचाव का रास्ता, उस पर OTP नहीं.
   const mode = await A.otpMode(who);
