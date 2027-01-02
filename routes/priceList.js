@@ -81,18 +81,18 @@ router.get('/:id', async (req, res) => {
 });
 
 // ── ⭐ नई price list सेव (Excel import) ──────────────────────────────────────
-router.post('/', async (req, res) => {
-  try {
-    const b = req.body || {};
+/** सेव का सारा काम एक जगह: ऐप का Price List पेज और website का बटन, दोनों यही चलाते हैं 🆕 */
+async function saveList(b = {}) {
+    const bad = m => { throw Object.assign(new Error(m), { http: 400 }); };
     if (!Array.isArray(b.rows) || !b.rows.length) {
-      return res.status(400).json({ error: 'price list में कोई model नहीं मिला' });
+      bad('price list में कोई model नहीं मिला');
     }
     if (b.rows.length > 300) {
-      return res.status(400).json({ error: 'बहुत ज़्यादा rows — क्या सही sheet चुनी है?' });
+      bad('बहुत ज़्यादा rows — क्या सही sheet चुनी है?');
     }
     const rows = cleanRows(b.rows);
     const modelCount = rows.filter(r => r.type === 'model').length;
-    if (!modelCount) return res.status(400).json({ error: 'price list में कोई model नहीं मिला' });
+    if (!modelCount) bad('price list में कोई model नहीं मिला');
 
     const headers = {};
     if (b.headers && typeof b.headers === 'object') {
@@ -118,9 +118,10 @@ router.post('/', async (req, res) => {
     const old = await PriceList.find().sort({ createdAt: -1 }).skip(KEEP_VERSIONS).select('_id').lean();
     if (old.length) await PriceList.deleteMany({ _id: { $in: old.map(o => o._id) } });
 
-    res.status(201).json({ ok: true, id: doc._id, modelCount, createdAt: doc.createdAt });
-  } catch (err) { res.status(400).json({ error: err.message }); }
-});
+    return { ok: true, id: doc._id, modelCount, createdAt: doc.createdAt };
+}
+router.post('/', async (req, res) => { try { res.status(201).json(await saveList(req.body)); } catch (err) { res.status(400).json({ error: err.message }); } });
+router.saveList = saveList;
 
 // ── गलत import हटाओ ──────────────────────────────────────────────────────────
 router.delete('/:id', async (req, res) => {
