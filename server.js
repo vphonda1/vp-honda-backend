@@ -255,6 +255,7 @@ app.get('/api/push/health', async (req, res) => {
 });
 
 // ── ALL OTHER ROUTES ───────────────────────────────────────────────────────────
+app.use('/api/web',              require('./routes/web'));            // 🆕 🌐 website
 app.use('/api/auth',             require('./routes/auth'));           // 🆕 🔐 login: username, password, captcha, OTP
 app.use('/api/customers',        require('./routes/customers'));
 app.use('/api/parts',            require('./routes/parts'));
