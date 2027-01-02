@@ -12,6 +12,7 @@ const app = express();
 app.use(cors({ origin:'*', methods:['GET','POST','PUT','PATCH','DELETE','OPTIONS'], allowedHeaders:['Content-Type','Authorization'], maxAge: 86400 }));   // 🆕 maxAge: browser हर बार पहले "पूछने" न आए — ऐप तेज़
 // 🆕 🔒 बिना login कोई data नहीं — नियम utils/apiLock.js में
 const lock = require('./utils/apiLock');
+app.use('/api', require('./utils/dbReady').gate);             // 🆕 ⏳ सर्वर अभी जागा है तो database खुलने तक रुको
 app.use('/api', lock.gate);
 // 🆕 📱 ग्राहक ऐप: अपना अलग ताला और छोटी सीमा, इसलिए बाक़ी सबसे पहले
 app.use('/api/my', require('./routes/my'));
@@ -27,9 +28,7 @@ app.use(express.static(path.join(__dirname, 'public')));
 // MongoDB
 const mongoUri = process.env.MONGODB_URI || process.env.MONGO_URI;
 if (!mongoUri) { console.error('MongoDB URI not defined'); process.exit(1); }
-mongoose.connect(mongoUri, { serverSelectionTimeoutMS:5000, socketTimeoutMS:45000 })
-  .then(() => console.log('✅ MongoDB Connected'))
-  .catch(err => { console.error('MongoDB Error:', err.message); process.exit(1); });
+require('./utils/dbReady').connect(mongoUri, { serverSelectionTimeoutMS:5000, socketTimeoutMS:45000 });      // 🆕 न खुले तो फिर कोशिश
 
 // VAPID
 const VAPID_PUBLIC  = process.env.VAPID_PUBLIC_KEY  || 'BKwecIw_aOdebFYVONRm-ZF3au68bNWU1uHPSXkwr1LvV7dIS-b-v614SMT6UgjHbcqigskmSAhFBWHxV9a__TM';
