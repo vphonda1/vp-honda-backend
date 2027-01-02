@@ -32,6 +32,8 @@ const wrap = fn => (req, res) => fn(req, res).catch(err => {
 const limit = (name, max, ms) => (req, res, next) =>
   C.rateOk(`sop:${name}:${req.user?.uid || req.ip}`, max, ms) ? next() : sendErr(res, 429, 'बहुत जल्दी-जल्दी — एक मिनट रुकें।');
 
+const Score = require('../utils/staffScore');      // 🆕 🏆 टारगेट, अंक, चेतावनी, इंसेंटिव
+
 // ── पहचान (login वाला token) ─────────────────────────────────────────────────
 router.use((req, res, next) => {
   const h = req.headers.authorization || '';
@@ -137,7 +139,7 @@ router.put('/config', ownerOnly, wrap(async (req, res) => {
     targets[f] = {};
     for (const [k, v] of Object.entries(items || {})) { const n = numOf(v); if (n !== null && n >= 0) targets[f][String(k).slice(0, 40)] = n; }
   }
-  await Sop.findOneAndUpdate({ key: 'config' }, { key: 'config', kind: 'config', data: { roles, targets } }, { upsert: true });
+  await Sop.findOneAndUpdate({ key: 'config' }, { $set: { kind: 'config', 'data.roles': roles, 'data.targets': targets } }, { upsert: true });      // 🆕 बाक़ी सेटिंग (इंसेंटिव, माफ़ी) न मिटे
   res.json({ ok: true });
 }));
 
@@ -174,7 +176,7 @@ router.post('/report', limit('report', 40, 60000), wrap(async (req, res) => {
     sid = String(b.staffId);
     name = (await staffList()).find(s => s.id === sid)?.name || String(b.staffName || '');
   } else if (req.owner) return sendErr(res, 400, 'किस कर्मचारी की रिपोर्ट है — चुनें।');
-  if (!req.owner && date < addDays(t, -1)) return sendErr(res, 403, 'सिर्फ़ आज या कल की रिपोर्ट भर/बदल सकते हैं — पुरानी के लिए मालिक से कहें।');
+  if (!req.owner && date < addDays(t, -1) && (await Score.gate(req.sid))?.date !== date) return sendErr(res, 403, 'सिर्फ़ आज या कल की रिपोर्ट भर/बदल सकते हैं — पुरानी के लिए मालिक से कहें।');      // 🆕 छुट्टी से लौटा हो तो पिछले काम वाले दिन की भी
 
   const key = `report:${date}:${sid}:${b.formKey}`;
   const old = await Sop.findOne({ key }).select('review status submittedAt').lean();
@@ -191,14 +193,20 @@ router.post('/report', limit('report', 40, 60000), wrap(async (req, res) => {
   const extra = {};
   for (const [k, v] of Object.entries(clean(b.data?.extra, 20))) extra[String(k).slice(0, 40)] = String(v ?? '').slice(0, 600);
 
+  // 🆕 ख़ुद के जोड़े काम और "आज का दिन" के जवाब: हाँ / ठीक-ठाक / नहीं
+  const YN = ['yes', 'ok', 'no'], free = (Array.isArray(b.data?.free) ? b.data.free : []).slice(0, 12).map(x => ({ l: String(x?.l ?? '').trim().slice(0, 160), v: String(x?.v ?? '').trim().slice(0, 300), st: YN.includes(x?.st) ? x.st : '' })).filter(x => x.l || x.v);
+  const feel = {}; for (const [k, v] of Object.entries(clean(b.data?.feel, 12))) if (YN.includes(v)) feel[String(k).slice(0, 20)] = v;
+  if (b.submit && !req.owner && !free.length && !extra.work?.trim() && !Object.values(items).some(x => x.v.trim())) return sendErr(res, 400, 'फ़ॉर्म ख़ाली है। आज क्या-क्या किया, कम से कम एक बात भरें।');
+
   const submit = !!b.submit || old?.status === 'submitted';
   const set = {
     key, kind: 'report', date, staffId: sid, staffName: name, formKey: b.formKey,
-    data: { items, checks, extra }, status: submit ? 'submitted' : 'draft', updatedBy: req.user.name,
+    data: { items, checks, extra, free, feel }, status: submit ? 'submitted' : 'draft', updatedBy: req.user.name,
     submittedAt: submit ? (old?.submittedAt || new Date().toISOString()) : '',
   };
   const r = await Sop.findOneAndUpdate({ key }, set, { upsert: true, new: true }).lean();
   if (!req.owner && submit && old?.status !== 'submitted') require('../utils/sopDay').late(date, sid, name);      // 🆕 7 बजे के बाद जमा हुई → मालिक को बताओ
+  if (submit) Score.cheer(sid, date.slice(0, 7));      // 🆕 🎉 टारगेट पूरा हुआ तो बधाई
   res.json({ ok: true, report: reportOut(r) });
 }));
 
@@ -233,6 +241,24 @@ router.post('/smcheck/:id', wrap(async (req, res) => {
   if (!r) return sendErr(res, 404, 'रिपोर्ट नहीं मिली');
   res.json({ ok: true, report: reportOut(r) });
 }));
+
+// ════════════════════════════════════════════════════════════════════════════
+// 🆕 🏆 महीने का टारगेट और रिज़ल्ट (utils/staffScore.js). कर्मचारी सिर्फ़ अपना, मालिक सबका
+// ════════════════════════════════════════════════════════════════════════════
+const safe = fn => wrap(async (req, res) => { try { await fn(req, res); } catch (e) { if (!e.http) throw e; sendErr(res, e.http, e.message); } });
+const whose = req => (req.owner ? String(req.query.staffId || req.body?.staffId || '') : req.sid);
+router.get('/score', safe(async (req, res) => res.json(req.owner ? await Score.board(req.query.month) : await Score.one(req.sid, req.query.month) || {})));
+router.get('/score/one', safe(async (req, res) => { const x = await Score.one(whose(req), req.query.month); if (!x) return sendErr(res, 404, 'कर्मचारी नहीं मिला'); return res.json(x); }));
+router.get('/gate', safe(async (req, res) => { const g = req.owner ? null : await Score.gate(req.sid); res.json({ gate: g && { ...g, text: Score.gateText(g) } }); }));
+router.get('/app', limit('app', 30, 60000), safe(async (req, res) => {
+  const range = isDay(req.query.date) ? req.query.date : isMonth(req.query.month) ? req.query.month : today(), sid = whose(req) || req.sid, role = await roleOf(sid, await getConfig());
+  res.json({ range, role, v: await Score.inApp(role, range).catch(e => { console.error('[sop] ऐप की गिनती', e.message); return {}; }) });
+}));
+router.post('/score/target', limit('tgt', 20, 60000), safe(async (req, res) => { const b = req.body || {}; await Score.setTarget({ sid: whose(req), m: b.month, body: b, owner: req.owner, by: req.user.name }); res.json(await Score.one(whose(req), b.month)); }));
+router.post('/score/beh', ownerOnly, safe(async (req, res) => { const b = req.body || {}; await Score.setBeh(String(b.staffId || ''), b.month, b.v, b.note, req.user.name); res.json(await Score.one(b.staffId, b.month)); }));
+router.post('/score/waive', ownerOnly, safe(async (req, res) => { const b = req.body || {}; await Score.setWaive(String(b.staffId || ''), b.date, b.on !== false, req.user.name); res.json(await Score.one(b.staffId, String(b.date).slice(0, 7))); }));
+router.put('/score/pay', ownerOnly, safe(async (req, res) => res.json({ pay: await Score.setPay(req.body?.pay) })));
+router.post('/score/award', ownerOnly, limit('award', 20, 60000), safe(async (req, res) => { const b = req.body || {}; await Score.award({ sid: String(b.staffId || ''), m: b.month, type: b.type, amount: b.amount, note: b.note, by: req.user.name }); res.json(await Score.one(b.staffId, b.month)); }));
 
 // ════════════════════════════════════════════════════════════════════════════
 // 👥 टीम का दिन (मालिक) — हर कर्मचारी: हाज़िरी · रिपोर्ट · काम · फ़ीडबैक

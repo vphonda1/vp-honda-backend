@@ -327,6 +327,9 @@ router.get('/service/find', wrap(async (req, res) => {
   sc.forEach(x => add({ serviceCustomerId: String(x._id), name: x.customerName || '', phone: x.phone, model: x.vehicleModel || x.vehicleName || '', color: x.vehicleColor || '', regNo: x.registrationNo || x.regNo, chassisNo: x.chassisNo || '', engineNo: x.engineNo || '', saleDate: x.purchaseDate || x.sellingDate || '' }));
   sd.forEach(x => add({ name: x.customerName || '', phone: x.phone, model: x.vehicle || '', regNo: x.regNo, chassisNo: '', saleDate: x.purchaseDate || '' }));
   inv.forEach(x => add({ name: x.customerName || '', phone: x.customerPhone, model: x.vehicle || '', regNo: x.regNo, chassisNo: x.frameNo || '', engineNo: x.engineNo || '', saleDate: '' }));
+  // 🆕 📱 नया ग्राहक, जिसने ऐप में ख़ुद अपनी गाड़ी लिखी: स्टाफ़ को दोबारा न भरना पड़े
+  const app = mongoose.models.CustAccount ? await mongoose.models.CustAccount.find({ on: { $ne: false }, $or: [{ p: rx }, { 'form.name': rx }, { 'form.cars.reg': loose }] }).select('p form').limit(20).lean().catch(() => []) : [];
+  for (const a of app) for (const x of a.form?.cars || []) add({ name: a.form.name || '', phone: a.p, model: x.model || '', color: x.color || '', regNo: x.reg, chassisNo: x.ch || '', engineNo: x.eng || '', saleDate: x.buy || '', app: true });
   const list = out.filter(o => o.name).slice(0, 12);
   const keys = [...new Set(list.flatMap(o => [o.regNo, S.tail(o.chassisNo) && `TEMP-${S.tail(o.chassisNo)}`]).filter(Boolean))], ids = list.map(o => o.customerId).filter(Boolean);
   const state = M && (keys.length || ids.length) ? await M.find({ $or: [{ regNo: { $in: keys } }, { customerId: { $in: ids } }] }).lean() : [];
@@ -424,6 +427,7 @@ router.post('/service', wrap(async (req, res, b) => {
   });
   // 🆕 अगली सर्विस — Reminders पेज वाले ही हिसाब से (120 दिन या KM)
   if (b.jobId) await require('./jobs').finish(b.jobId, { billId: out.x.billId, billNo: out.x.billNo, total: out.x.total, date, by: by(req) }).catch(e => console.warn('[entry] जॉब कार्ड:', e.message));      // 🆕 🎫 कार्ड पूरा
+  if (!out.again) require('../utils/custLink').afterBills([{ invoiceType: 'service', customerPhone: phone, invoiceDate: date, vehicle: model, regNo: reg, serviceKm: km }]);      // 🆕 📱 ग्राहक के ऐप पर
   const RD = require('../utils/reminderData'); RD.clear();
   const car = await RD.carOf({ regNo: out.r.regNo || reg, chassis, phone }), last = car?.next?.last?.date === date ? car.next : null, nx = last?.date || S.addDays(date, 120);
   res.status(201).json({ ok: true, again: !!out.again, entry: svcOut({ regNo: out.r.regNo || reg, customerName: name, vehicle: model }, out.x), billId: out.x.billId || '', nextDue: nx, nextKm: last?.km || 0, nextN: n + 1 });

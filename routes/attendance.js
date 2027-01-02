@@ -113,6 +113,12 @@ router.post('/check-in', async (req, res) => {
     if (!staffId) return res.status(400).json({ error: 'staffId required' });
     if (lat == null || lng == null) return res.status(400).json({ error: 'GPS location required. Enable location services.' });
 
+    // 🆕 🔒 कल का काम नहीं भरा → पहले वह (मालिक लगाए तो नहीं रोकते). जाँच में गड़बड़ी हो तो हाज़िरी न रुके
+    if (req.auth?.role !== 'admin') {
+      const S = require('../utils/staffScore'), gate = await S.gate(staffId).catch(e => { console.error('[gate]', e.message); return null; });
+      if (gate) { S.tellOwner(String(staffId), staffName || '', gate).catch(() => {}); return res.status(423).json({ error: S.gateText(gate), need: 'report', gate }); }
+    }
+
     // Get shop settings
     const shop = await ShopSettings.findOne({ key: 'main' }) || { shopLat: null, shopLng: null, allowedRadius: 100 };
     if (!shop.shopLat || !shop.shopLng) {

@@ -5,6 +5,7 @@
 //     GET /desk                 बातें, जिनका जवाब बाक़ी है · code भेजने बाक़ी · कौन-कौन जुड़ा
 //     GET /thread/:id           पढ़ना · POST /thread/:id { text } जवाब · POST /thread/:id/st { st } · POST /thread/:id/call { link } वीडियो कॉल
 //     POST /code/:id            login का code WhatsApp से भेज दिया
+//     GET  /joined              🆕 जिन्होंने ऐप में ख़ुद अपनी गाड़ी की जानकारी भरी · POST /joined { p, reg, on } bill पर दूसरा नंबर हो तो गाड़ी जोड़ना (utils/custLink.js)
 //   जो भी ग्राहक से मिलते हैं (customers | sale | enquiry | msg | service | capp):
 //     POST /invite { p, n }     ऐप का link और WhatsApp का संदेश
 //     POST /visit               👁️ showroom विज़िटर: नाम, नंबर, किसलिए, साथ वाले · POST /visit/ok { id, i, code } नंबर पक्का
@@ -53,6 +54,11 @@ router.post('/thread/:id/call', wrap(async (req, res, b, me) => {
   const r = await X.pushCust([t.p], '📹 V P HONDA वीडियो कॉल पर है', 'जुड़ने के लिए दबाएँ', `/my/?t=${t._id}`, `vpc-call-${t._id}`, { call: 1 }); res.json({ link, sent: r.sent, thread: await full(await get(t._id)) });
 }));
 router.post('/code/:id', wrap(async (req, res, _b, me) => { const r = await Code.updateOne({ _id: String(req.params.id).slice(0, 40), why: 'login' }, { $set: { sent: 'wa', by: by(me) } }); if (!r.matchedCount) fail(404, 'यह code पुराना हो गया।'); RD.clear(); res.json({ ok: true }); }));
+
+// ── 🆕 नए ग्राहक ───────────────────────────────────────────────────────────────
+const LK = require('../utils/custLink');
+router.get('/joined', wrap(async (_q, res) => res.json({ rows: await LK.rows() })));
+router.post('/joined', wrap(async (_q, res, b, me) => { await LK.link(ph(b.p), b.reg, b.on !== false, by(me)); res.json({ rows: await LK.rows() }); }));
 
 // ── 📱 ऐप का link ──────────────────────────────────────────────────────────────
 const linkFor = async (p, n, who) => `${X.APP}?k=${(await U.newCode(p, 'link', { name: first(n), by: who }))._id}`;
@@ -111,7 +117,7 @@ router.put('/set', wrap(async (_q, res, b) => {
   if (b.photos !== undefined) s.photos = (Array.isArray(b.photos) ? b.photos : []).filter(u => /^https:\/\/res\.cloudinary\.com\/[\w\-./%,:]+$/.test(String(u))).slice(0, 6);
   if (b.review !== undefined) s.review = url(b.review, /^https:\/\/(g\.page|g\.co|maps\.app\.goo\.gl|goo\.gl|search\.google\.com|www\.google\.com|maps\.google\.com)\/\S+$/i, 'Google review का link डालें (Google Business Profile → "Ask for reviews")।');
   if (b.route !== undefined) s.route = Object.fromEntries(Object.keys(RT.DEPT).map(k => [k, (Array.isArray(b.route?.[k]) ? b.route[k] : []).map(x => txt(x, 30)).slice(0, 6)]));
-  if (b.price !== undefined) s.price = !!b.price; if (b.off !== undefined) s.off = (Array.isArray(b.off) ? b.off : []).filter(k => X.KINDS[k]); if (b.hold !== undefined) s.hold = { on: !!b.hold.on, reg: !!b.hold.reg, ins: !!b.hold.ins };
+  if (b.price !== undefined) s.price = !!b.price; if (b.remind !== undefined) s.remind = !!b.remind; if (b.off !== undefined) s.off = (Array.isArray(b.off) ? b.off : []).filter(k => X.KINDS[k]); if (b.hold !== undefined) s.hold = { on: !!b.hold.on, reg: !!b.hold.reg, ins: !!b.hold.ins };
   if (!Object.keys(s).length) fail(400, 'कुछ बदला नहीं।'); await X.saveConf(s); res.json({ ok: true, ...(await X.conf()) });
 }));
 router.post('/news', wrap(async (_q, res, b, me) => {

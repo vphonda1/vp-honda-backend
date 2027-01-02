@@ -4,11 +4,13 @@
 //   बिना login:  GET /shop (परिचय) · POST /captcha · POST /start (code माँगो) · POST /verify (code) · POST /open (WhatsApp वाला link)
 //   login के बाद: GET /home · GET /prices · GET /threads · GET /thread/:id · POST /thread (नई बात) · POST /thread/:id (जवाब)
 //                POST /me (ईमेल, दूसरा नंबर, संदेश बंद) · POST /push · POST /out
+//                POST /form (🆕 नया ग्राहक: अपनी और गाड़ी की जानकारी. utils/custLink.js)
+//   🆕 गाड़ी नंबर से login: POST /start { v }. code सिर्फ़ उसी मोबाइल पर जाता है जो उस गाड़ी पर दर्ज है. गाड़ी दर्ज है या नहीं, जवाब में कभी नहीं बताते
 // हर जवाब सिर्फ़ उसी मोबाइल नंबर का, जो पहचान (token) में बंद है. नियम: utils/custAuth.js, utils/custApp.js
 // ⚠️ log में नंबर या code कभी नहीं.
 // ════════════════════════════════════════════════════════════════════════════
 const express = require('express'), router = express.Router(), mongoose = require('mongoose');
-const U = require('../utils/custAuth'), X = require('../utils/custApp'), A = require('../utils/accounts'), C = require('../utils/assistantCore'), CT = require('../utils/contacts'), RD = require('../utils/reminderData'), G = require('../utils/loginGate'), RT = require('../utils/custRoute'), { Acc, Thread, Code } = require('../models/CustApp');
+const U = require('../utils/custAuth'), X = require('../utils/custApp'), A = require('../utils/accounts'), C = require('../utils/assistantCore'), CT = require('../utils/contacts'), RD = require('../utils/reminderData'), G = require('../utils/loginGate'), RT = require('../utils/custRoute'), LK = require('../utils/custLink'), { Acc, Thread, Code } = require('../models/CustApp');
 
 router.use(express.json({ limit: '40kb' }));                       // यहाँ छोटी बात ही आती है
 const MIN = 60000, ipOf = req => String(req.headers['x-forwarded-for'] || '').split(',')[0].trim() || req.ip || '', fail = (http, m) => { throw Object.assign(new Error(m), { http }); };
@@ -23,16 +25,26 @@ router.get('/shop', limit('shop', 60, 10 * MIN), wrap(async (_q, res) => res.jso
 router.post('/captcha', limit('cap', 40, 10 * MIN), wrap(async (_q, res) => res.json(A.captcha())));
 
 // ── code ─────────────────────────────────────────────────────────────────────
+const newRid = () => require('crypto').randomBytes(9).toString('base64url');
 router.post('/start', limit('start', 20, 60 * MIN), wrap(async (req, res, b) => {
+  if (b.v !== undefined) {      // 🆕 🏍️ गाड़ी नंबर से: जवाब हमेशा एक जैसा और उतनी ही देर में, भेजने का काम पीछे चलता है
+    const reg = LK.regOf(b.v); if (!reg) fail(400, 'गाड़ी नंबर ऐसे लिखें: MP04AB1234'); cap(b); if (!C.rateOk(`my:veh:${reg}`, 4, 60 * MIN)) fail(429, 'इस गाड़ी के लिए बहुत बार code माँगा गया। एक घंटे बाद करें, या अपने मोबाइल नंबर से आएँ।');
+    const rid = newRid(); res.json({ rid, veh: true });
+    LK.phoneOfReg(reg).then(p => (p && G.ask(p, ipOf(req), '').ok && C.rateOk('my:codes', 60, 60 * MIN) ? sendCode(p, '', rid) : null)).catch(e => console.error('[my] गाड़ी से code', e.message)); return;
+  }
   const p = phone(b.p); cap(b); const g = G.ask(p, ipOf(req), txt(b.name, 40));      // 🆕 1 घंटे की जगह 1 मिनट का अंतर; पूरा ताला 10 बार पर. मालिक उसी समय हटा सकते हैं (routes/cust.js /unlock)
   if (g.first) X.lockNote(p).catch(() => {});
   if (!g.ok) return res.status(429).json({ error: g.full ? `इस नंबर पर बहुत बार code माँगा गया। ${G.mins(g.wait)} बाद करें, या showroom पर फ़ोन करें, वे ताला तुरंत हटा देंगे।` : `अभी-अभी code माँगा है। ${G.mins(g.wait)} बाद दोबारा माँगें।`, wait: Math.ceil(g.wait / 1000), call: g.full });
   if (!C.rateOk('my:codes', 60, 60 * MIN)) fail(429, 'अभी बहुत लोग code माँग रहे हैं। थोड़ी देर बाद करें, या showroom पर फ़ोन करें।');
-  const a = await Acc.findOne({ p }).select('on').lean(), rid0 = { rid: require('crypto').randomBytes(9).toString('base64url') };
-  if (a?.on === false) return res.json({ ...rid0, sms: false, wa: false });      // बंद खाते को भी वही जवाब
+  res.json(await sendCode(p, txt(b.name, 40)));
+}));
+/** code बनाओ और भेजो → { rid, sms, wa }.  rid दिया हो (गाड़ी नंबर से) तो नया code उसी नाम से बने, क्योंकि जवाब पहले जा चुका है */
+async function sendCode(p, name, rid = '') {
+  const a = await Acc.findOne({ p }).select('on').lean();
+  if (a?.on === false) return { rid: newRid(), sms: false, wa: false };      // बंद खाते को भी वही जवाब
   // 🆕 💰 आधे घंटे के अंदर दोबारा माँगा तो वही code: पहले वाला SMS भी काम आए, और हर बार नया पैसा न लगे
-  const old = (await Code.find({ p, why: 'login', used: 0, exp: { $gt: new Date(Date.now() + 30 * MIN) } }).lean()).filter(x => (x.tries || 0) < 5).pop(); let c = old;
-  if (!c) { await Code.updateMany({ p, why: 'login', used: 0 }, { $set: { used: 1 } }); c = await U.newCode(p, 'login', { name: txt(b.name, 40) }); }
+  const old = rid ? null : (await Code.find({ p, why: 'login', used: 0, exp: { $gt: new Date(Date.now() + 30 * MIN) } }).lean()).filter(x => (x.tries || 0) < 5).pop(); let c = old;
+  if (!c) { if (!rid) await Code.updateMany({ p, why: 'login', used: 0 }, { $set: { used: 1 } }); c = await U.newCode(p, 'login', { name, id: rid }); }
   const code = U.digitsOf(c), OS = require('../utils/otpSms'); let sms = false, wa = false;
   // WhatsApp (Fast2SMS से जुड़ा हो तो) और SMS साथ-साथ. एक नंबर पर घंटे में SMS 3, महँगा Quick 1; दिन में कुल 40 / 15
   if (OS.on()) [wa, sms] = await Promise.all([C.rateOk(`my:wa:${p}`, 3, 60 * MIN) ? OS.sendWa(p, code).catch(() => false) : false, C.rateOk(`my:smsp:${p}`, 3, 60 * MIN) && C.rateOk('my:sms', 40, 24 * 60 * MIN) ? OS.send(p, code, 60, () => C.rateOk(`my:q:${p}`, 1, 60 * MIN) && C.rateOk('my:quick', 15, 24 * 60 * MIN)).then(r => r.ok, () => false) : false]);
@@ -49,8 +61,8 @@ router.post('/start', limit('start', 20, 60 * MIN), wrap(async (req, res, b) => 
   X.pushCust([p], `V P HONDA का code: ${code}`, line, '/my/', 'vpc-code').catch(() => {});
   if (sms || wa) await Code.updateOne({ _id: c._id }, { $set: { sent: sms ? 'sms' : 'waapi' } });
   else { RD.clear(); X.pushShop('code', `📲 ${known?.n || c.name || 'एक ग्राहक'} को ऐप का code भेजें`, 'एक बटन में WhatsApp पर जाएगा', '/cust-app?tab=code'); }
-  res.json({ rid: c._id, sms: !!sms, wa: !!wa });
-}));
+  return { rid: c._id, sms: !!sms, wa: !!wa };
+}
 router.post('/verify', limit('verify', 20, 60 * MIN), wrap(async (req, res, b) => {
   const c = await U.checkCode(b.rid, b.code, 'login'); if (!c) fail(403, 'code ग़लत है या पुराना हो गया। दोबारा माँगें।');
   const s = await U.enter(c.p, { via: 'code', name: c.name, dev: txt(b.dev, 80), ua: uaOf(req) }); if (!s) fail(403, 'यह ऐप इस नंबर पर चालू नहीं है। showroom पर फ़ोन करें।'); RD.clear(); res.json(s);
@@ -117,6 +129,13 @@ router.post('/me', limit('me', 20, 60 * MIN), wrap(async (req, res, b) => {
   if (b.stop !== undefined) { await require('../utils/msgEngine').setStop(p, !!b.stop); done.push('stop'); }
   if (b.alt) { const l = (await CT.all()).list.find(x => x.two === p && x.p.slice(-4) === String(b.alt.k)); if (!l) fail(404, 'यह नंबर नहीं मिला।'); await CT.setWho(l.p, { who: String(b.alt.who || ''), name: txt(b.alt.name, 40), by: 'ग्राहक ने' }); done.push('alt'); }
   RD.clear(); res.json({ ok: true, done });
+}));
+/** 🆕 📝 नया ग्राहक: अपनी और गाड़ी की जानकारी. bill चढ़ने पर असली जानकारी अपने-आप इसकी जगह ले लेती है */
+router.post('/form', limit('form', 15, 60 * MIN), wrap(async (req, res, b) => {
+  const { p } = req.cust, f = LK.formIn(b), e = txt(b.email, 90), mail = CT.mailOf(e); if (e && !mail) fail(400, 'ईमेल पता सही लिखें, जैसे ram@gmail.com');
+  const was = (await Acc.findOne({ p }).select('form').lean())?.form; await Acc.updateOne({ p }, { $set: { form: f, name: f.name } }); if (mail) await CT.setMail(p, mail, 'ग्राहक ने'); U.forget(p); RD.clear();
+  const sig = x => JSON.stringify([x?.want, (x?.cars || []).map(c => [c.reg, c.model])]); if (sig(was) !== sig(f)) X.pushShop(f.want === 'new' ? 'ride' : 'service', `🆕 ${f.name} ऐप से जुड़े`, [f.want === 'new' ? 'नई गाड़ी देखनी है' : 'सर्विस के लिए', ...f.cars.map(c => [c.model, c.reg, c.km > 0 && `${c.km.toLocaleString('en-IN')} KM`].filter(Boolean).join(' · '))].join('\n'), '/cust-app?tab=new', f.want === 'new' ? 'sales' : 'service');
+  res.json({ ok: true, first: !was });
 }));
 router.post('/push', wrap(async (req, res, b) => {
   const s = b.sub, ok = s && /^https:\/\/([\w-]+\.)*(googleapis\.com|mozilla\.com|windows\.com|apple\.com)\//.test(String(s.endpoint || '')) && s.keys?.p256dh && s.keys?.auth; if (!b.dev) fail(400, 'फ़ोन नहीं पहचाना।');

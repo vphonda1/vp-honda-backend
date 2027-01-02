@@ -71,7 +71,7 @@ router.get('/health', owner, wrap(async (req, res) => {
   if (req.query.fresh) { sick = null; H.clear(); }
   const ver = String(req.query.ver || '').slice(0, 20);
   if (!sick || sick.ver !== ver || Date.now() - sick.t > 60000) { const mine = { t: Date.now(), ver, p: require('../utils/health').report(ver) }; sick = mine; mine.p.catch(() => { if (sick === mine) sick = null; }); }
-  res.json(await sick.p);
+  res.json({ ...(await sick.p), up: Math.round(process.uptime()) });      // 🆕 up = सर्वर कितनी देर से जागा है (देर का सही कारण इसी से)
 }));
 require('../utils/reminderData').also.push(() => { sick = null; });
 router.post('/fix', owner, wrap(async (req, res) => {

@@ -347,10 +347,13 @@ router.post('/import', async (req, res) => {
   try {
     const out = await serial(() => importOne(req.body.invoice, importCtx()));
     if (out.code) return res.status(out.code).json({ error: out.error });
+    if (out.status === 'added') tellCust([req.body.invoice]);
     res.status(out.status === 'added' ? 201 : 200).json(out);
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
+/** 🆕 📱 अभी का सर्विस bill चढ़ा → ग्राहक के ऐप में जानकारी ताज़ा, और उसके फ़ोन पर सूचना (रक़म नहीं). पुराने bill पर कुछ नहीं जाता */
+const tellCust = l => { setTimeout(() => { require('../utils/reminderData').clear(); require('../utils/custLink').afterBills(l); }, 1500).unref?.(); };
 const runBatch = async (list, ctx) => {
   const out = [];
   for (const inv of list) {
@@ -369,6 +372,7 @@ router.post('/import-batch', async (req, res) => {
       const ctx = importCtx(), healed = req.body.heal ? await healVehicles(ctx) : null;
       return { results: await runBatch(list, ctx), healed, ...(req.body.last ? { stock: await settle() } : {}) };
     });
+    if (list.length) tellCust(list.filter((_, i) => out.results[i]?.status === 'added'));
     res.json(out);
   } catch (err) { res.status(500).json({ error: err.message }); }
 });

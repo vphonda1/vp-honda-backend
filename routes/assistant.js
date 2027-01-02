@@ -131,11 +131,10 @@ router.post('/session', wrap(async (req, res) => {
     if (b.mode !== 'admin' && !b.staffId) return sendErr(res, 400, 'अपना नाम चुनें।');
     const w = b.mode === 'admin' ? await ACC.byUid(ACC.OWNER_UID) : await ACC.byStaffId(b.staffId);
     if (!w) return sendErr(res, 403, 'आपका नाम स्टाफ़ सूची में नहीं मिला।');
-    await ACC.verify(w, b.mode === 'admin' ? b.password : b.pin, { dev: b.dev });
-    await ACC.needKnownPhone(w, String(b.dev || ''));             // 🆕 OTP वाला login छूटे नहीं
-    res.json(ACC.sessionOf(w));
+    const { via } = await ACC.verify(w, b.mode === 'admin' ? b.password : b.pin, { dev: b.dev });
+    res.json(ACC.sessionOf(w, {}, await ACC.winHere(w, via, String(b.dev || ''))));             // 🆕 OTP वाला login छूटे नहीं, 6 घंटे भी न बढ़ें
   } catch (e) {
-    if (e.http) return sendErr(res, e.http, e.message.replace('username या ', ''));
+    if (e.http) return res.status(e.http).json({ error: e.message.replace('username या ', ''), ...e.extra });
     throw e;
   }
 }));
@@ -147,6 +146,18 @@ router.get('/status', (req, res) => res.json({ ai: !!process.env.ANTHROPIC_API_K
 
 // ── इसके नीचे सब token के पीछे ───────────────────────────────────────────────
 router.use(authenticate, stillActive);
+
+// ── 🆕 🔍 छूटे सवाल: कोई भी login लिख सकता है, देखना और हटाना सिर्फ़ मालिक ──────────────────────
+const AskMiss = require('../models/AskMiss');
+const mineOnly = (req, res, next) => (req.user.role === 'admin' ? next() : sendErr(res, 403, '🔒 यह सिर्फ़ मालिक देख सकते हैं।'));
+router.post('/miss', limit('miss', 20, 60 * 1000), wrap(async (req, res) => {
+  const q = String(req.body?.q || '').replace(/\s+/g, ' ').trim().slice(0, 160), kind = req.body?.kind === 'bad' ? 'bad' : 'miss'; if (q.length < 3) return res.json({ ok: true });
+  const key = q.toLowerCase().replace(/[^\p{L}\p{N}\p{M} ]/gu, '').trim() || q;
+  if (!(await AskMiss.exists({ key })) && await AskMiss.countDocuments({}) >= 500) return res.json({ ok: true });      // जगह की हद
+  await AskMiss.updateOne({ key }, { $inc: { n: 1 }, $set: { q, kind, who: String(req.user.name || '').slice(0, 40), last: new Date() } }, { upsert: true }); res.json({ ok: true });
+}));
+router.get('/misses', mineOnly, wrap(async (req, res) => res.json((await AskMiss.find({}).sort({ last: -1 }).limit(200).lean()).map(x => ({ id: String(x._id), q: x.q, kind: x.kind, who: x.who, n: x.n, at: x.last })))));
+router.post('/misses/clear', mineOnly, wrap(async (req, res) => { const id = String(req.body?.id || ''); await AskMiss.deleteMany(/^[0-9a-f]{24}$/i.test(id) ? { _id: id } : req.body?.all === true ? {} : { _id: null }); res.json({ ok: true }); }));
 
 router.get('/access', (req, res) => {
   res.json({
@@ -1542,7 +1553,9 @@ router.get('/brief', limit('brief', 20, 60 * 1000), wrap(async (req, res) => {
     // 🆕 👋 "आज आपके लिए" — पद के हिसाब से (utils/popup.js); मालिक ⚙️ सेटिंग्स से बदल सकते हैं
     const isMgr = req.tier === 'manager' || await require('./leaves').isManager(u.staffId).catch(() => false);
     const mine2 = await require('../utils/popup').cardsFor(u, sopRole, isMgr).catch(e => { console.error('[popup]', e.message); return { cards: [], notice: '' }; });
+    const SC = require('../utils/staffScore'), [perf, gate] = await Promise.all([SC.mini(u.staffId).catch(e => { console.error('[score]', e.message); return null; }), att?.checkInTime ? null : SC.gate(u.staffId).catch(() => null)]);      // 🆕 🎯 टारगेट, अंक; 🔒 कल का फ़ॉर्म
     return res.json({
+      perf, gate: gate && { ...gate, text: SC.gateText(gate) },
       role: 'staff', tier: req.tier, name: u.name, staffId: u.staffId, today,
       attendance: att ? { in: att.checkInTime, out: att.checkOutTime, late: !!att.isLate, status: att.status } : null,
       tasks: list, upcoming, reportSent: mine > 0,
@@ -1592,6 +1605,7 @@ router.get('/brief', limit('brief', 20, 60 * 1000), wrap(async (req, res) => {
     stock: stock ? { inStock: stock.totals.inStock, aged: stock.models.filter(m => m.inStock && m.ageDays > 60).reduce((t, m) => t + m.inStock, 0) } : null,
     // 🆕 SOP — आज कितनी दैनिक रिपोर्ट जमा हुईं
     sop: await require('./sop').todayCount().catch(() => null),
+    team: await require('../utils/staffScore').board().then(b => b.staff).catch(() => null),      // 🆕 🏆 किसका महीना कैसा
     remind: await RD.brief().catch(() => null),                                // 🆕 🔔 सर्विस, बीमा, पैसे, parts
     // 🆕 🚗 RTO की याद (insurance + 3 दिन से रोज़; 7वें दिन के बाद पेनल्टी)
     rto: await require('./rto').dueList(20).catch(() => []),

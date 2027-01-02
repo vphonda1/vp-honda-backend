@@ -17,6 +17,7 @@ const S        = require('../utils/reminderSender');
 const RD       = require('../utils/reminderData');
 const sopDay   = require('../utils/sopDay');                // 🆕 📋 6:45 स्टाफ़ को याद, 7 बजे मालिक को पूरा पन्ना
 
+const { ready } = require('../utils/dbReady');               // 🆕 ⏳
 const db = () => { const d = mongoose.connection.db; if (!d || mongoose.connection.readyState !== 1) throw new Error('database अभी नहीं खुला'); return d; };
 let busy = null;
 function run(opts) {                                // एक साथ दो बार नहीं
@@ -24,10 +25,11 @@ function run(opts) {                                // एक साथ दो �
   return busy;
 }
 const leaves = () => require('./leaves').nudge();       // 🆕 🌴 छुट्टी पर फ़ैसला बाक़ी → जिसके पास रुकी है उसे याद
-const more = () => { require('../utils/birthday').morning(); require('./meetings').nudge(); require('../utils/msgEngine').tick(); sopDay.tick(); require('../utils/ownerBook').morning(); };      // 🆕 🎂 सुबह: आज किसका जन्मदिन · 🎥 मीटिंग से 15 मिनट पहले याद · 💼 मालिक: कल कटने वाली किस्त
+const more = () => { require('../utils/birthday').morning(); require('./meetings').nudge(); require('../utils/msgEngine').tick(); sopDay.tick(); require('../utils/ownerBook').morning(); require('../utils/custLink').tick(); };      // 🆕 🎂 सुबह: आज किसका जन्मदिन · 🎥 मीटिंग से 15 मिनट पहले याद · 💼 मालिक: कल कटने वाली किस्त
 const wrap = fn => async (req, res) => { try { await fn(req, res); } catch (e) { console.error('[reminder-push]', e.message); res.status(503).json({ ok: false, error: 'सर्वर अभी तैयार नहीं — 1 मिनट बाद देखें' }); } };
 
 router.post('/run', wrap(async (req, res) => {
+  await ready(25000);                                       // 🆕 Vercel ने अभी-अभी जगाया है: database खुलने तक रुको
   leaves(); more();
   res.json(await run({ slot: Number(req.query.slot) || null, note: req.query.note === 'vercel-db' ? 'vercel-db' : '' }));
 }));
@@ -59,7 +61,7 @@ router.post('/test', wrap(async (req, res) => {
 
 function start() {
   const tick = async () => {
-    if (mongoose.connection.readyState !== 1) return;
+    if (!(await ready(60000))) return;                      // 🆕 जागते समय देर से खुले तो भी यह बारी न छूटे
     leaves(); more();
     try { const r = await run({}); if (r.mode === 'sent') console.log('[reminders] छूटे हुए भेजे:', r.slots, r.sent); }
     catch (e) { console.error('[reminders]', e.message); }
