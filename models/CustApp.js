@@ -14,6 +14,10 @@ const Acc = new mongoose.Schema({
   seen:   { type: Date, default: null },
   keys:   { type: [{ _id: false, id: String, pk: String, alg: Number, count: Number, name: String, at: Number, last: Number }], select: false, default: undefined },      // 🆕 👆 फिंगरप्रिंट की सार्वजनिक चाबियाँ (उँगली का निशान नहीं)
   chal:   { type: mongoose.Schema.Types.Mixed, select: false },
+  form:   { type: mongoose.Schema.Types.Mixed, default: undefined },      // 🆕 ग्राहक ने ख़ुद भरा: { name, addr, want, cars: [{ reg, model, color, km, ch, eng, buy, from }], at } (utils/custLink.js)
+  links:  { type: [String], default: undefined },                         // 🆕 स्टाफ़ ने जोड़ी गाड़ियाँ (गाड़ी नंबर): bill पर दूसरा मोबाइल लिखा था
+  linkBy: { type: String, default: undefined },
+  told:   { type: [String], default: undefined },                         // 🆕 कौन-सी याद भेजी जा चुकी, ताकि दोबारा न जाए
 }, { timestamps: true });
 
 /** एक बात: चैट, बुकिंग, शिकायत, feedback, वीडियो कॉल… */
