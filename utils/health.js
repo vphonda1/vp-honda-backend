@@ -21,10 +21,10 @@ const AREA = { app: '📱 ऐप और सर्वर', data: '📥 Excel औ�
 async function report(ver = '') {
   const auth = { role: 'admin', staffId: '', name: '' }, B = await H.base(), me = await H.meOf(auth), P = H.period('month'), T = B.today, out = [], good = [], miss = [];
   const add = (a, lv, k, ic, t, why, fix, more = {}) => out.push({ a, lv, k, ic, t, why, fix, ...more }), ok = (a, t) => good.push({ a, t });
-  const part = async (name, f) => { try { await f(); } catch (e) { console.error('[health]', name, e.message); miss.push(name); } };
+  const t0 = Date.now(), jobs = [], part = (name, f) => jobs.push(async () => { try { await f(); } catch (e) { console.error('[health]', name, e.message); miss.push(name); } });      // 🆕 ⚡ तीन-तीन हिस्से साथ: रिपोर्ट जल्दी बने
   const age = d => (d ? Math.round((Date.parse(T) - Date.parse(d)) / 864e5) : null), app = H.SEC.app(B), last = l => app.last.find(x => x.l === l)?.d || '';
 
-  await part('ऐप और सर्वर', async () => {
+  part('ऐप और सर्वर', async () => {
     const errs = await ErrorLog.find({ last: { $gte: new Date(Date.now() - 3 * 864e5) } }).sort({ last: -1 }).limit(12).lean(), over = errs.filter(e => isOver(e, ver)), now = errs.filter(e => !over.includes(e));      // 🆕 पुराने version की गड़बड़ी आज की ख़राबी नहीं
     if (over.length) ok('app', `पुराने version की ${over.length} गड़बड़ी नए version में दोबारा नहीं आई`);
     for (const e of now) { const x = explain(e.msg); add('app', e.kind === 'page' || e.n >= 5 ? 1 : 2, `err:${e._id}`, e.kind === 'page' ? '💥' : '🖥️', e.kind === 'page' ? `"${e.where}" पेज ${some(e.n, 'बार टूटा', 'बार टूटा')}` : `सर्वर पर ${some(e.n, 'बार गड़बड़ी', 'बार गड़बड़ी')}: ${e.where}`, x.why, x.fix, { tech: e.msg, at: e.last, by: e.who }); }
@@ -39,10 +39,13 @@ async function report(ver = '') {
       if (oldApi) add('app', 1, 'apiold', '📁', 'GitHub में 3 फ़ाइलें पुरानी रह गई हैं', 'इसीलिए एक-एक ग्राहक वाले रिमाइंडर अभी भी सबके फ़ोन पर जा रहे हैं, और सुबह 8:30 की PDF तभी जाती है जब कोई ऐप खोले।', ['Chrome में github.com/vphonda1/vp-honda-frontend/upload/main/api खोलें। ZIP के 1_frontend → api से दोनों फ़ाइलें (_reminderSender.js, send-reminders.js) डालें → "Commit changes"।', 'फिर github.com/vphonda1/vp-honda-frontend/upload/main खोलें। ZIP के 1_frontend से vercel.json डालें → "Commit changes"।', 'अगले दिन पहला रिमाइंडर जाने के बाद यह सूचना अपने-आप हट जाएगी।']);
       else if (off.length) add('app', 2, 'slots', '⏰', `आज ${some(off.length, 'बार', 'बार')} रिमाइंडर अपने समय पर नहीं गए`, `${off.map(x => x.at).join(', ')} वाले छूटे। सर्वर सोया हो या cron रुका हो तो ऐसा होता है। अगला समय इनका काम भी कर देता है।`, ['रिमाइंडर पेज → "जाँचें" → "🧪 इस फ़ोन पर जाँच भेजें" दबाकर देखें।', 'रोज़ छूटे तो Vercel → Project → Settings → Cron Jobs चालू है या नहीं देखें।'], { to: '/reminders', btn: 'जाँचें' });
       else ok('app', `रिमाइंडर ${some(B.push, 'फ़ोन', 'फ़ोनों')} पर जा रहे हैं`);
+      // 🆕 🔑 Vercel के पास database का पुराना password: हर बार सोए हुए सर्वर को जगाकर भेजना पड़ता है
+      if (s?.vercelDbError) add('app', 2, 'vercelkey', '🔑', 'Vercel में database का password पुराना है', 'रिमाइंडर भेजने वाला Vercel database नहीं खोल पाता। हर बार सर्वर को जगाकर उसी से भिजवाता है, इसलिए रिमाइंडर देर से जाते हैं और सर्वर के मुफ़्त घंटे कटते हैं।', ['Render → vp-honda-backend → Environment खोलें। MONGODB_URI के आगे 👁 दबाकर पूरा मान copy करें।', 'Vercel → vp-honda-frontend → Settings → Environment Variables → MONGODB_URI → Edit। पुराना मिटाकर यही चिपकाएँ और Save करें।', 'Vercel → Deployments → सबसे ऊपर वाले के ⋯ → Redeploy।', 'यह मान किसी को न भेजें, chat में भी नहीं। अगला रिमाइंडर जाने के बाद यह सूचना अपने-आप हट जाएगी।']);
       // 🆕 📲 एक-एक रिमाइंडर जिनके फ़ोन पर जाने हैं, सुबह की PDF जिन्हें मिलनी है, और पुराने link वाले फ़ोन
-      const one = (s?.single || []).filter(x => !x.on), subs = await mongoose.connection.db.collection('pushsubscriptions').find({}).toArray().catch(() => []), has = new Set(subs.map(x => String(x.userId || ''))), no = B.staff.filter(x => !has.has(String(x.staffId ?? x._id))), old = subs.filter(x => x.old), step = ['उनके फ़ोन में Chrome से vp-honda-frontend.vercel.app खोलें और उनके अपने login से जाएँ।', 'रिमाइंडर पेज → "🔔 इस फ़ोन पर चालू करें" → Allow।'];
-      if (one.length && one.length === (s?.single || []).length) add('app', 1, 'single', '📲', `${one.map(x => x.name).join(', ')} के फ़ोन पर रिमाइंडर नहीं पहुँच रहे`, 'एक-एक ग्राहक वाले रिमाइंडर इन्हीं के फ़ोन पर जाते हैं, और इनके फ़ोन में सूचना चालू नहीं है। चालू होते ही रुके हुए भी जाने लगेंगे।', [...step, 'किसी और के फ़ोन पर चाहिए तो सेटिंग्स → "रिमाइंडर किसके फ़ोन पर" में बदलें।'], { to: '/reports?tab=set&open=remind', btn: 'सेटिंग खोलें' });
-      const rest = no.filter(x => !one.some(o => o.id === String(x.staffId ?? x._id))); if (rest.length) add('app', 2, 'nophone', '📄', `${rest.map(x => String(x.name).split(' ')[0]).join(', ')} को सुबह के काम की PDF नहीं मिल रही`, 'इनके फ़ोन में सूचना चालू नहीं है।', step, { to: '/reports?tab=set&open=remind', btn: 'किसका फ़ोन जुड़ा है, देखें' });
+      const one = (s?.single || []).filter(x => !x.on), subs = await mongoose.connection.db.collection('pushsubscriptions').find({}).toArray().catch(() => []), has = new Set(subs.map(x => String(x.userId || ''))), no = B.staff.filter(x => !has.has(String(x.staffId ?? x._id))), old = subs.filter(x => x.old), step = ['नीचे का WhatsApp बटन दबाएँ: link और तरीक़ा लिखा हुआ संदेश उन्हें चला जाएगा।', 'वे अपने फ़ोन में link खोलें, अपने login से जाएँ और ऊपर की पीली पट्टी में "🔔 सूचना चालू करें" → Allow दबाएँ।'];
+      const S0 = mongoose.models.Staff, ph = new Map((one.length || no.length) && S0 ? (await S0.find({}).select('staffId phone').lean()).map(x => [String(x.staffId ?? x._id), C.phone10(x.phone)]) : []), wa = l => l.map(([id, n]) => ({ n, p: ph.get(id) || '' })).filter(x => x.p.length === 10);      // 🆕 💬
+      if (one.length && one.length === (s?.single || []).length) add('app', 1, 'single', '📲', `${one.map(x => x.name).join(', ')} के फ़ोन पर रिमाइंडर नहीं पहुँच रहे`, 'एक-एक ग्राहक वाले रिमाइंडर इन्हीं के फ़ोन पर जाते हैं, और इनके फ़ोन में सूचना चालू नहीं है। चालू होते ही रुके हुए भी जाने लगेंगे।', [...step, 'किसी और के फ़ोन पर चाहिए तो सेटिंग्स → "रिमाइंडर किसके फ़ोन पर" में बदलें।'], { to: '/reports?tab=set&open=remind', btn: 'सेटिंग खोलें', wa: wa(one.map(x => [x.id, x.name])) });
+      const rest = no.filter(x => !one.some(o => o.id === String(x.staffId ?? x._id))); if (rest.length) add('app', 2, 'nophone', '📄', `${rest.map(x => String(x.name).split(' ')[0]).join(', ')} को सुबह के काम की PDF नहीं मिल रही`, 'इनके फ़ोन में सूचना चालू नहीं है।', step, { to: '/reports?tab=set&open=remind', btn: 'किसका फ़ोन जुड़ा है, देखें', wa: wa(rest.map(x => [String(x.staffId ?? x._id), x.name])) });
       if (old.length) add('app', 2, 'oldlink', '🏠', `${old.length} फ़ोन पुराने link पर चल रहे हैं${[...new Set(old.map(x => x.userName).filter(Boolean))].length ? `: ${[...new Set(old.map(x => x.userName).filter(Boolean))].join(', ')}` : ''}`, 'Vercel का हर upload अपना अलग link बनाता है। उस link पर हमेशा उसी दिन का पुराना ऐप दिखता है और सूचना दो-दो आती है।', ['उस फ़ोन में VP Honda का पुराना icon हटाएँ।', 'Chrome में vp-honda-frontend.vercel.app खोलें, login करें, ⋮ → "Add to Home screen"।', 'रिमाइंडर पेज पर 🔔 चालू करें।']);
     }
     const st = await A.mailState().catch(e => ({ ok: false, why: e.message }));
@@ -58,7 +61,7 @@ async function report(ver = '') {
     }
   });
 
-  await part('Excel और data', async () => {
+  part('Excel और data', async () => {
     const D = await require('./billDates').health(), imp = { to: '/data-import', btn: '📥 इंपोर्ट केंद्र खोलें' };
     if (!D.records) add('data', 1, 'records', '📗', 'सर्विस की असली तारीख़ें अभी नहीं आईं', 'Excel की Record sheet नहीं चढ़ी है। तब तक bill अपनी छपी तारीख़ में गिने जाते हैं, और 24-11 जैसे दिन पर 49 bill एक साथ दिखते हैं।', ['इंपोर्ट केंद्र में वही Excel चुनें।', '"📗 सर्विस का रिकॉर्ड" पर टिक रहने दें और import करें।'], imp);
     else {
@@ -85,21 +88,23 @@ async function report(ver = '') {
     else ok('data', `P&L ${hiMon(xl.sort().at(-1))} तक आ चुका है`);
   });
 
-  await part('bill', async () => {
+  part('bill', async () => {
     const { planDuplicates } = require('../routes/invoices'), Inv = mongoose.models.Invoice, all = await Inv.find({}).lean(), plan = planDuplicates(all), dup = { to: '/data-import', btn: '🧹 दोहरे bill देखें' };
     if (plan.drop.length) add('bill', 1, 'dup', '🧹', `${some(plan.drop.length, 'दोहरा bill', 'दोहरे bill')}`, 'एक ही bill दो बार गिना जा रहा है, इसलिए बिक्री और parts ज़्यादा दिख सकते हैं।', ['इंपोर्ट केंद्र में "🧹 दोहरे bill" खोलें।', 'सूची देखकर एक बार में हटाएँ। 60 दिन तक वापस ला सकते हैं।'], { ...dup, who: names(plan.drop, d => `#${d.number || '—'} ${d.customer || ''}`) }); else ok('bill', 'कोई दोहरा bill नहीं');
     if (plan.clash?.length) add('bill', 2, 'clash', '🔀', `${some(plan.clash.length, 'नंबर पर', 'नंबरों पर')} दो अलग bill हैं`, 'एक ही नंबर दो ग्राहकों पर है। ऐप ने कोई bill छोड़ा नहीं है।', ['इंपोर्ट केंद्र → "🧹 दोहरे bill" में "आप देखें" वाली सूची खोलें।', 'जिसका नंबर ग़लत है उसे खोलकर Edit करें।'], dup);
     const left = all.filter(i => !plan.drop.some(d => d.id === String(i._id))), veh = l => { const v = l.filter(i => K.typeOf(i) === 'vehicle').length; return [v && `गाड़ी के ${v}`, l.length - v && `पार्ट्स / सर्विस के ${l.length - v}`].filter(Boolean).join(', '); };
-    const heal = l => (l.some(i => K.typeOf(i) === 'vehicle' && K.isPdf(i) && !i.editedAt) ? { act: 'bills', btn: 'Excel की बिक्री से अपने-आप ठीक करें' } : { to: '/data-import', btn: '📥 इंपोर्ट केंद्र खोलें' }), first = l => (heal(l).act ? ['नीचे का बटन दबाएँ: चेसिस, फ़ोन या नाम से ग्राहक की बिक्री ढूँढकर नंबर और रक़म भर जाएगी।'] : []);      // 🆕
-    const junk = left.filter(K.isJunkNo); if (junk.length) add('bill', 2, 'junk', '🔢', `${some(junk.length, 'bill', 'bill')} का नंबर नहीं पढ़ा गया`, `${veh(junk)}। ये पुराने PDF import से हैं: तब नंबर साफ़ नहीं आया था, इसलिए ऐप ने अस्थायी नंबर दे दिया।`, [...first(junk), 'जो बच जाएँ उनकी PDF इंपोर्ट केंद्र में फिर से डालें। नया reader असली नंबर पढ़ लेता है और उसी bill को ठीक करता है, दोहरा नहीं बनाता।', 'एक-दो ही हों तो Invoice पेज पर bill खोलकर "✏️ Edit" से नंबर लिख दें।'], { ...heal(junk), who: names(junk, i => i.customerName) });
-    const nil = left.filter(i => K.amountOf(i) <= 0), free = nil.filter(i => K.typeOf(i) !== 'vehicle' && /free/i.test(i.serviceType || '')), zero = nil.filter(i => !free.includes(i)), both = zero.filter(K.isJunkNo).length;      // 🆕 free सर्विस ₹0 ही होती है — गड़बड़ नहीं
+    const able = l => l.filter(i => can?.has(String(i._id))).length, heal = l => (able(l) ? { act: 'bills', btn: `${able(l)} bill अपने-आप ठीक करें` } : { to: '/data-import', btn: '📥 इंपोर्ट केंद्र खोलें' }), first = l => { const n = able(l), v = l.filter(i => K.typeOf(i) === 'vehicle').length; return [n && `नीचे का बटन दबाएँ: ${n} bill की बिक्री Excel में मिल गई है, उनमें नंबर और रक़म भर जाएगी।`, v > n && `गाड़ी के ${v - n} bill की बिक्री Excel में नहीं मिली (चेसिस, फ़ोन, नाम तीनों से देखा)। इनकी PDF फिर से डालनी होगी।`].filter(Boolean); };      // 🆕
+    // 🆕 बटन दबाने से असल में कितने ठीक होंगे, पहले ही गिन लो: जो नहीं हो सकते उनके लिए बटन दिखाकर घुमाओ मत
+    const sickV = left.filter(i => K.typeOf(i) === 'vehicle' && K.isPdf(i) && !i.editedAt && (K.isJunkNo(i) || K.amountOf(i) <= 0)), can = sickV.length ? await require('./billImport').healable(sickV).catch(() => null) : null;
+    const junk = left.filter(K.isJunkNo), junk0 = junk.filter(i => K.amountOf(i) <= 0).length; if (junk.length) add('bill', 2, 'junk', '🔢', `${some(junk.length, 'bill', 'bill')} का नंबर नहीं पढ़ा गया`, `${veh(junk)}। ये पुराने PDF import से हैं: तब नंबर साफ़ नहीं आया था, इसलिए ऐप ने अस्थायी नंबर दे दिया।${junk0 ? ` इनमें से ${junk0} की रक़म भी ₹0 है, वह भी साथ ही ठीक होगी।` : ''}`, [...first(junk), 'जो बच जाएँ उनकी PDF इंपोर्ट केंद्र में फिर से डालें। नया reader असली नंबर पढ़ लेता है और उसी bill को ठीक करता है, दोहरा नहीं बनाता।', 'एक-दो ही हों तो Invoice पेज पर bill खोलकर "✏️ Edit" से नंबर लिख दें।'], { ...heal(junk), who: names(junk, i => i.customerName) });
+    const nil = left.filter(i => K.amountOf(i) <= 0), free = nil.filter(i => K.typeOf(i) !== 'vehicle' && /free/i.test(i.serviceType || '')), zero = nil.filter(i => !free.includes(i) && !K.isJunkNo(i));      // 🆕 जिनका नंबर भी नहीं पढ़ा गया वे ऊपर वाली पंक्ति में ही हैं, दो बार नहीं      // 🆕 free सर्विस ₹0 ही होती है — गड़बड़ नहीं
     if (free.length) ok('bill', `${free.length} free सर्विस ₹0 की हैं (यह ठीक है)`);
-    if (zero.length) add('bill', 2, 'zero', '0️⃣', `${some(zero.length, 'bill', 'bill')} ₹0 के हैं`, `${veh(zero)}। इनकी रक़म कमाई में नहीं जुड़ रही।${both ? ` इनमें से ${both} वही हैं जिनका नंबर भी नहीं पढ़ा गया।` : ''}`, [...first(zero), 'जो बच जाएँ उनकी PDF इंपोर्ट केंद्र में फिर से डालें। नया reader रक़म भी पढ़ लेता है और पुराने को ही ठीक करता है।', 'PDF न हो तो bill खोलकर "✏️ Edit" से parts और दाम भरें।'], { ...heal(zero), who: names(zero, i => `#${i.invoiceNumber || '—'} ${i.customerName || ''}`) });
+    if (zero.length) add('bill', 2, 'zero', '0️⃣', `${some(zero.length, 'bill', 'bill')} ₹0 के हैं`, `${veh(zero)}। इनकी रक़म कमाई में नहीं जुड़ रही।`, [...first(zero), 'जो बच जाएँ उनकी PDF इंपोर्ट केंद्र में फिर से डालें। नया reader रक़म भी पढ़ लेता है और पुराने को ही ठीक करता है।', 'PDF न हो तो bill खोलकर "✏️ Edit" से parts और दाम भरें।'], { ...heal(zero), who: names(zero, i => `#${i.invoiceNumber || '—'} ${i.customerName || ''}`) });
     const nodate = all.filter(i => !K.countDay(i)); if (nodate.length) add('bill', 2, 'nodate', '📆', `${some(nodate.length, 'bill', 'bill')} में तारीख़ नहीं`, 'ये किसी महीने में नहीं गिने जाते।', ['bill खोलकर तारीख़ भरें।'], { to: '/invoice-management', btn: 'Invoice पेज खोलें', who: names(nodate, i => `#${i.invoiceNumber || '—'} ${i.customerName || ''}`) });
     if (!junk.length && !zero.length && !nodate.length) ok('bill', 'हर bill में नंबर, तारीख़ और रक़म है');
   });
 
-  await part('ग्राहक', async () => {
+  part('ग्राहक', async () => {
     const nm = c => c.customerName || c.name || '—', full = await mongoose.models.Customer.find({}).select('customerName name phone mobileNo chassisNo registrationNo invoiceDate').lean(), go = { to: '/customers', btn: 'ग्राहक पेज खोलें' };
     const noPh = full.filter(c => C.phone10(c.phone || c.mobileNo).length !== 10); if (noPh.length) add('cust', 2, 'phone', '📵', `${some(noPh.length, 'ग्राहक', 'ग्राहकों')} का फ़ोन नंबर नहीं या ग़लत`, 'इन्हें सर्विस, बीमा या पैसे की याद नहीं दिलाई जा सकती।', ['ग्राहक खोलें → ✏️ → सही 10 अंक का नंबर भरें।'], { ...go, who: names(noPh, nm) }); else ok('cust', 'हर ग्राहक का फ़ोन नंबर है');
     const noDate = full.filter(c => C.parseD(c.invoiceDate) === null); if (noDate.length) add('cust', 2, 'saledate', '📆', `${some(noDate.length, 'ग्राहक', 'ग्राहकों')} की बिक्री की तारीख़ ख़ाली है`, 'ये बिक्री की गिनती में नहीं आते और इनकी पहली सर्विस की याद नहीं बनती।', ['Excel की Customer Detail (cost_detl) में तारीख़ भरकर दोबारा import करें, या ग्राहक खोलकर भरें।'], { ...go, who: names(noDate, nm) });
@@ -112,7 +117,7 @@ async function report(ver = '') {
       const typo = [...best.values()].filter(x => x.e?.st === 'typo'); if (typo.length) add('cust', 2, 'insyear', '📅', `${typo.length} काग़ज़ में बीमे का साल ग़लत लगता है`, 'policy गाड़ी बिकने से पहले या उसी समय ख़त्म दिख रही है।', ['Document Wallet में उस नाम पर "✅ … कर दें" दबाएँ।'], { to: '/documents?show=exp', btn: '📅 देखें', who: names(typo, x => x.d.customerName) }); }
   });
 
-  await part('गाड़ी और RTO', async () => {
+  part('गाड़ी और RTO', async () => {
     const st = B.stock, over = (st?.models || []).filter(m => m.over > 0), R = B.rto.rows;
     if (!st?.hasChallan) add('veh', 2, 'challan', '🚚', 'गाड़ियों का स्टॉक नहीं आया', 'चालान sheet import नहीं हुई, इसलिए कितनी गाड़ियाँ खड़ी हैं यह पता नहीं।', ['इंपोर्ट केंद्र से Excel की Challan sheet import करें।'], { to: '/data-import', btn: '📥 इंपोर्ट केंद्र खोलें' });
     else if (over.length) add('veh', 2, 'over', '🚚', `${some(over.length, 'मॉडल', 'मॉडल')} आए कम, बिके ज़्यादा दिखते हैं`, 'कोई चालान ऐप में नहीं चढ़ा, या बिक्री में मॉडल का नाम अलग लिखा है। स्टॉक की गिनती इनमें ग़लत होगी।', ['Excel की Challan sheet में छूटी गाड़ियाँ भरें और दोबारा import करें।', 'नाम अलग हो तो ग्राहक में मॉडल का नाम ठीक करें।'], { to: '/vehicle-stock', btn: 'गाड़ी स्टॉक खोलें', who: names(over, m => `${m.model}: ${m.over} ज़्यादा`) }); else ok('veh', 'गाड़ी स्टॉक और बिक्री आपस में मिलते हैं');
@@ -122,7 +127,7 @@ async function report(ver = '') {
     if (nod.length) add('veh', nod.some(x => x.sold > 3) ? 1 : 2, 'rtonod', '🛡️', `${nod.length} बिकी गाड़ी का बीमा नहीं हुआ`, 'Excel और ऐप, दोनों में बीमे की तारीख़ ख़ाली है। बीमे के बिना RTO नहीं हो सकता और गाड़ी सड़क पर नहीं चल सकती।', ['बीमा नहीं हुआ है तो आज कराएँ।', 'हो चुका है तो RTO पेज पर "🛡️ बीमा हो गया" दबाकर तारीख़ भरें। उसी दिन से RTO के 7 दिन गिने जाएँगे।'], { to: '/rto', btn: 'RTO पेज खोलें', who: names(nod, x => `${x.name}${x.sold !== null ? ` (बिके ${x.sold} दिन)` : ''}`) });
   });
 
-  await part('Parts', async () => {
+  part('Parts', async () => {
     const S = H.SEC.parts(B, P, me), goods = B.parts.filter(p => !isWork(V.codeOf(p), V.nameOf(p))), est = goods.filter(p => p.est && !p.stockSetAt), noP = goods.filter(p => !Number(p.mrp) && !Number(p.unitPrice)), tw = V.twins(B.parts), go = (tab, btn) => ({ to: `/parts?tab=${tab}`, btn });
     if (S.need.length) add('parts', 1, 'need', '🔧', `${some(S.need.length, 'part', 'parts')} आने वाली सर्विस में कम पड़ेंगे`, 'ग्राहक आएगा और part नहीं होगा।', ['ऊपर लिखे parts मँगा लें।', 'आते ही "＋ Parts" फ़ॉर्म से stock जोड़ें।'], { to: '/reminders?type=parts', btn: 'पूरी सूची देखें', who: names(S.need, p => `${p.name}: ${p.short} कम`) });
     if (S.order.length) add('parts', 2, 'order', '📦', `${some(S.order.length, 'चलने वाला part', 'चलने वाले parts')} ख़त्म या कम`, 'ये पिछले 90 दिन में लगे हैं।', ['Parts पेज के "🛒 क्या मँगाना है" से सूची copy करके मँगाएँ।'], { ...go('board', 'Parts पेज खोलें'), who: names(S.order, p => p.name) }); else ok('parts', 'जो parts चलते हैं वे सब दुकान में हैं');
@@ -131,7 +136,7 @@ async function report(ver = '') {
     if (noP.length) add('parts', 3, 'price', '💲', `${some(noP.length, 'part', 'parts')} का दाम नहीं`, 'इनसे bill बनाते समय दाम हाथ से भरना पड़ेगा।', ['Parts पेज पर part खोलकर MRP भरें।'], { ...go('list', 'stock सूची खोलें'), who: names(noP, V.nameOf) });
   });
 
-  await part('पैसा', async () => {
+  part('पैसा', async () => {
     if (B.sura) { const S = B.sura, go = { to: '/surana?tab=bad', btn: '🤝 सुराना पोर्टल खोलें' }, old = age(S.z);      // 🆕 🤝
       if (S.open) add('money', 1, 'suraopen', '📊', 'सुराना के Statement में Opening Balance ग़लत है', `पिछले साल के Closing से ${C.rs(S.openDiff)} का फ़र्क़ है।`, ['"सुराना को भेजें" से संदेश भेजकर नया Statement मँगाएँ।'], go);
       if (S.n - S.open > 0) add('money', 2, 'sura', '🤝', `सुराना के Statement और आपके Ledger में ${some(S.n - S.open, 'entry', 'entries')} अलग`, `कुल फ़र्क़ ${C.rs(Math.abs(S.diff))}।`, ['हर entry दबाकर देखें कि ग़लती किसकी है।', 'सुराना वाली उन्हें भेजें, अपनी Excel में ठीक करें।'], { ...go, who: S.top.map(x => x.t).slice(0, 5) }); else if (!S.open) ok('money', 'सुराना का Statement और आपका Ledger बराबर हैं');
@@ -142,7 +147,7 @@ async function report(ver = '') {
   });
 
   // 🆕 🧾 पक्के बिल, GST, ITR, बैंक, लोन: आपस में कहाँ नहीं मिलता (utils/ownerCheck.js). पूरी सूची: मेरा पूरा हिसाब → मिलान
-  await part('GST, ITR, बैंक', async () => {
+  part('GST, ITR, बैंक', async () => {
     const y = +T.slice(5, 7) >= 4 ? +T.slice(0, 4) : +T.slice(0, 4) - 1, L = (await require('./ownerCheck').run(y)).list.filter(x => x.g !== 'app' && x.k !== 'sur'), IC = { buy: '📸', gst: '🧾', itr: '📘', bank: '🏦', loan: '📉' }, bad = L.filter(x => x.lv === 'bad'), wait = L.filter(x => x.lv === 'wait');
     for (const x of bad.slice(0, 6)) add('book', 2, `book:${x.k}`, IC[x.g] || '🧾', x.t, x.n.map(v => v.join(': ')).join(' · ') || 'दो जगह की रक़म आपस में नहीं मिलती।', [x.x], { to: x.to || '/my-business?tab=match', btn: x.btn || '✅ मिलान खोलें' });
     if (bad.length > 6) add('book', 2, 'bookmore', '✅', `${bad.length - 6} और बातें नहीं मिलतीं`, 'पक्के बिल, Excel, GST, ITR, बैंक और लोन का आपसी मिलान।', ['"आपस में मिलान" में पूरी सूची है।'], { to: '/my-business?tab=match', btn: '✅ मिलान खोलें' });
@@ -151,7 +156,7 @@ async function report(ver = '') {
   });
 
   // 🆕 🛡️ EW: पैसा लिया पर policy नहीं, दोहरी policy, sheet में छूटी, नाम ख़ाली
-  await part('EW', async () => {
+  part('EW', async () => {
     const K = await require('./ewBook').load(), go = (tab, btn) => ({ to: `/ew?tab=${tab}`, btn }), inr = v => C.rs(v); if (!K.has) { add('data', 3, 'ew', '🛡️', 'EW की sheet अभी नहीं आई', 'Excel की "EW 25" sheet से पता चलता है कि किस ग्राहक की policy आई और किसकी नहीं।', ['इंपोर्ट केंद्र में Veh Details Excel चुनें।', '"🛡️ EW (EW 25)" पर टिक रखकर import करें।'], { to: '/data-import', btn: '📥 इंपोर्ट केंद्र खोलें' }); return; }
     const late = K.wait.filter(c => c.d && Date.parse(B.today) - Date.parse(c.d) > 10 * 864e5), noX = K.list.filter(p => p.cmp === 'noX'), noS = K.list.filter(p => p.cmp === 'noS'), dup = K.list.filter(p => p.err.length), blank = K.real.filter(p => p.st === 'sug' || p.st === 'none');
     if (late.length) add('money', 2, 'ewwait', '🛡️', `${some(late.length, 'ग्राहक', 'ग्राहकों')} से EW का पैसा लिया, policy नहीं आई`, 'गाड़ी बिके 10 दिन से ज़्यादा हो गए।', ['सुराना से इनकी EW बनवाएँ।', 'आ चुकी हो तो EW पेज पर उस policy के आगे ग्राहक चुनें।'], { ...go('wait', '🛡️ सूची खोलें'), who: names(late, c => c.n) });
@@ -160,7 +165,7 @@ async function report(ver = '') {
     if (blank.length) add('data', 3, 'ewname', '📝', `${blank.length} EW policy पर ग्राहक का नाम नहीं`, 'ऐप ने बिक्री की तारीख़ से सुझाव रखे हैं, देखकर पक्का करना है।', ['EW पेज पर "📝 नाम भरना है" खोलें।', 'दिन के हिसाब से देखकर "सब सही हैं" दबाएँ।'], go('fill', 'नाम भरें')); else ok('data', 'हर EW policy पर ग्राहक का नाम है');
   });
 
-  await part('स्टाफ़', async () => {
+  part('स्टाफ़', async () => {
     const S = mongoose.models.Staff, list = S ? await S.find({ active: { $ne: false } }).select('staffId name position phone email monthlySalary joinDate').lean() : [], sid = s => String(s.staffId ?? s._id), go = { to: '/staff-management', btn: 'स्टाफ़ पेज खोलें' };
     const miss1 = (k, lv, ic, l, t, why, fix) => { if (l.length) add('staff', lv, k, ic, t, why, fix, { ...go, who: names(l, s => s.name) }); };
     miss1('pos', 2, '🏷️', list.filter(s => !s.position), `${list.filter(s => !s.position).length} स्टाफ़ का पद नहीं लिखा`, 'पद से ही तय होता है कि popup और Dashboard में उन्हें क्या दिखे।', ['स्टाफ़ पेज → नाम → ✏️ → पद भरें।']);
@@ -177,15 +182,15 @@ async function report(ver = '') {
   });
 
   // 🆕 😴 किन पेजों में बहुत दिन से कुछ नया नहीं — कौन सा पेज रखना है, यह इसी से तय हो
-  await part('पेज', async () => {
+  part('पेज', async () => {
     const at = async (n, f = 'createdAt') => { const X = mongoose.models[n]; if (!X) return null; const d = (await X.find({}).sort({ [f]: -1 }).limit(1).select(f).lean())[0]; return d?.[f] ? Date.parse(d[f]) || 0 : 0; };
     const L = [['Visitors (इंक्वायरी)', 'Visitor', '/visitors'], ['Quotation', 'Quotation', '/quotation'], ['Pickup-Drop', 'PickupDrop', '/pickup-drop'], ['रसीदें', 'PaymentReceipt', '/received-payments'], ['Team Chat', 'Message', '/chat'], ['दैनिक रिपोर्ट (SOP)', 'SopEntry', '/sop'], ['Documents', 'VpDocument', '/documents']], out = [];
     for (const [l, n, to] of L) { const t = await at(n); if (t === null) continue; const days = t ? Math.floor((Date.now() - t) / 864e5) : null; if (days === null || days >= 60) out.push({ l, to, days }); }
-    if (out.length) add('app', 3, 'idle', '😴', `${some(out.length, 'पेज', 'पेजों')} में 60 दिन से कुछ नया नहीं`, 'या तो यह काम होता नहीं, या कहीं और लिखा जा रहा है।', ['काम का है तो स्टाफ़ से भरवाएँ।', 'काम का नहीं है तो Claude को पेज का नाम बता दें, वह हटा देगा। data फिर भी सुरक्षित रहेगा।'], { who: out.map(x => `${x.l}: ${x.days === null ? 'कभी नहीं भरा' : `${x.days} दिन पहले`}`) });
+    if (out.length) add('app', 3, 'idle', '😴', `${out.map(x => x.l).join(', ')}: 60 दिन से कुछ नया नहीं`, 'या तो यह काम होता नहीं, या कहीं और लिखा जा रहा है।', ['काम का है तो स्टाफ़ से भरवाएँ।', 'काम का नहीं है तो Claude को पेज का नाम बता दें, वह हटा देगा। data फिर भी सुरक्षित रहेगा।'], { who: out.map(x => `${x.l}: ${x.days === null ? 'कभी नहीं भरा' : `${x.days} दिन पहले`}`) });
     else ok('app', 'हर पेज पिछले 60 दिन में इस्तेमाल हुआ है');
   });
 
-  await part('सेटिंग्स', async () => {
+  part('सेटिंग्स', async () => {
     const s = B.shop || {}, stamp = await mongoose.models.ShopSettings.findOne({ key: 'stamp' }).select('stamp').lean(), go = sec => ({ to: `/reports?tab=set&open=${sec}`, btn: '⚙️ यहीं भरें' });
     if (!s.shopLat) add('set', 1, 'gps', '📍', 'शोरूम की GPS जगह नहीं भरी', 'बिना इसके फ़ोन से हाज़िरी की दूरी नहीं जाँची जा सकती।', ['शोरूम के दरवाज़े पर खड़े होकर सेटिंग्स → हाज़िरी में "📍 यही जगह लें" दबाएँ।'], go('att')); else ok('set', `हाज़िरी ${s.allowedRadius || 100} मीटर के अंदर लगती है`);
     if (!s.leaveManagerId) add('set', 2, 'mgr', '🌴', 'छुट्टी का मैनेजर नहीं चुना', 'ऐप पद देखकर अंदाज़ा लगा रहा है कि पहली मंज़ूरी कौन देगा।', ['सेटिंग्स → छुट्टी में मैनेजर चुनें।'], go('leave'));
@@ -193,7 +198,8 @@ async function report(ver = '') {
     if (!s.salesTarget) add('set', 3, 'goal', '🎯', 'महीने की बिक्री का लक्ष्य नहीं लिखा', 'लक्ष्य हो तो Dashboard और सेल्स के popup में रफ़्तार दिखती है।', ['सेटिंग्स → लक्ष्य में गाड़ियों की संख्या भरें।'], go('goal')); else ok('set', `लक्ष्य: महीने में ${s.salesTarget} गाड़ियाँ`);
     if (!stamp?.stamp) add('set', 3, 'stamp', '🔏', 'bill की मुहर और हस्ताक्षर नहीं डाले', 'गाड़ी का Tax Invoice बिना मुहर के छपेगा।', ['सेटिंग्स → मुहर में फ़ोटो डालें।'], go('stamp')); else ok('set', 'गाड़ी के bill पर मुहर छपती है');
   });
-  out.sort((x, y) => x.lv - y.lv);
-  return { at: Date.now(), today: T, areas: AREA, bad: out, good, ...(miss.length || B.miss.length ? { miss: [...new Set([...miss, ...B.miss])] } : {}) };
+  await Promise.all([1, 2, 3].map(async () => { for (let f; (f = jobs.shift());) await f(); }));
+  const rank = Object.keys(AREA), spot = x => rank.indexOf(x.a); out.sort((x, y) => x.lv - y.lv || spot(x) - spot(y)); good.sort((x, y) => spot(x) - spot(y));
+  return { at: Date.now(), took: Date.now() - t0, today: T, areas: AREA, bad: out, good, ...(miss.length || B.miss.length ? { miss: [...new Set([...miss, ...B.miss])] } : {}) };
 }
 module.exports = { report };

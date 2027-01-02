@@ -281,4 +281,15 @@ async function healVehicles(ctx) {
   return out;
 }
 
-module.exports = { cool, brief, score, ensureKeys, forgetKeys, importCtx, importOne, healVehicles, sameService };
+/** 🆕 इनमें से किन-किन को healVehicles सच में ठीक कर पाएगा (कुछ बदलता नहीं): Set(_id) */
+async function healable(list) {
+  const ctx = importCtx(), ok = new Set(); await ctx.load();
+  for (const i of list) {
+    const byName = !K.frameKey(i.frameNo), s = byName ? saleByPerson(ctx, i) : ctx.sale(i.frameNo); if (!s) continue;
+    const key = `vehicle:${K.noKey(s.sNo)}`, h = i.invKey === key ? null : ctx.holder(key, i), hs = h && ctx.sale(h.frameNo);
+    const room = !h || (byName && !K.isJunkNo(h) && K.sane(h)) || (!h.editedAt && h.grandTotal === undefined && ((hs && `vehicle:${K.noKey(hs.sNo)}` !== key) || isOld(h, { parserV: 99 })));
+    if (room && (K.isJunkNo(i) || Number(s.price) > 1000)) ok.add(String(i._id));
+  }
+  cool(); return ok;
+}
+module.exports = { healable, cool, brief, score, ensureKeys, forgetKeys, importCtx, importOne, healVehicles, sameService };

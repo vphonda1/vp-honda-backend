@@ -7,3 +7,8 @@ module.exports = {
   parts: { label: "पार्ट्स मैनेजर", checks: 6, items: [["received","प्राप्त पार्ट्स / स्टॉक एंट्री","num"],["issued","वर्कशॉप में जारी पार्ट्स (मात्रा)","num"],["retail_amount","रिटेल पार्ट्स बिक्री (₹)","money"],["retail_bills","रिटेल बिल संख्या","num"],["low_stock","कम स्टॉक आइटम संख्या","num"],["order_needed","ऑर्डर की जरूरत (हाँ/नहीं + डिटेल)","yn"],["faulty","खराब / वारंटी / रिटर्न पार्ट्स","num"],["entry_complete","पार्ट्स इश्यू/रिटर्न एंट्री पूरी","yn"],["pending_demand","लंबित पार्ट्स मांग","num"],["supply_status","सप्लाई की स्थिति","text"],["stock_diff","स्टॉक अंतर (यदि कोई)","text"],["tools_issue","टूल्स संबंधी समस्या","text"],["owner_help","मालिक से आवश्यक मदद","text"]] },
   mechanic: { label: "मैकेनिक", checks: 7, items: [["jobs_received","कुल जॉब कार्ड प्राप्त","num"],["jobs_done","आज पूरे किए गए जॉब","num"],["jobs_pending","लंबित जॉब एवं कारण","num"],["main_faults","जाँच में मिली मुख्य खराबी","text"],["parts_demand","पार्ट्स की मांग दी","text"],["parts_short","पार्ट्स की कमी (यदि कोई)","text"],["rework","रीवर्क / दोबारा शिकायत","num"],["qc_done","गुणवत्ता एवं सुरक्षा जाँच पूरी","yn"],["tools_issue","टूल्स / वर्कशॉप समस्या","text"],["tomorrow","अगले दिन की प्राथमिकता","text"]] },
 };
+// 🆕 "आज का दिन" के सवाल और जवाब (frontend: utils/sopData.js FEEL, YN). गिने न जाएँ, इसलिए enumerable नहीं
+Object.defineProperties(module.exports, {
+  YN: { value: { yes: 'हाँ', ok: 'ठीक-ठाक', no: 'नहीं' } },
+  FEEL: { value: { tasks: 'मालिक का दिया काम पूरा हुआ', cust: 'ग्राहक ख़ुश होकर गए', match: 'पैसे, बिल, सामान का मिलान हुआ', clean: 'अपनी जगह साफ़ छोड़ी', next: 'कल का काम तय किया' } },
+});

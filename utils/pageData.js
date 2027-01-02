@@ -119,7 +119,7 @@ async function customer(auth, id) {
   // "car-MP04AB1234" = ऐसी गाड़ी जिसका ग्राहक-record नहीं, सिर्फ़ सर्विस दर्ज है
   const carKey = /^car-(.+)$/.exec(String(id))?.[1] || '', only = carKey ? Object.values(B.remind?.map || {}).find(r => r.regNo === carKey) : null;
   if (!carKey && !mongoose.isValidObjectId(String(id))) return null;
-  let c = carKey ? only && { customerName: only.customerName, phone: only.phone, vehicleModel: only.vehicle, registrationNo: only.regNo } : await M('Customer').findById(id).lean(), kind = carKey ? 'service' : 'sale';
+  let c = carKey ? only && { customerName: only.customerName, phone: only.phone, vehicleModel: only.vehicle, registrationNo: only.regNo, ...(await require('./custApp').paperOf(only).catch(() => ({}))) } : await M('Customer').findById(id).lean(), kind = carKey ? 'service' : 'sale';
   if (!c && !carKey) { c = M('ServiceCustomer') ? await M('ServiceCustomer').findById(id).lean() : null; kind = 'service'; }
   if (!c) return null;
   const v = c.linkedVehicle || {}, name = c.customerName || c.name || '', phones = [...new Set((String(c.phone || c.mobileNo || '').match(/[6-9]\d{9}/g) || []))], chassis = c.chassisNo || v.chassisNo || v.frameNo || '', reg0 = regOf(c.registrationNo || c.regNo || v.regNo);

@@ -28,7 +28,7 @@ const all = () => keep('contacts', async () => {
     get('Customer', 'email nomineeName nomineePhone'), get('Staff', 'phone', { active: { $ne: false } }), get('Visitor', 'phone email party purpose'),
     get('Quotation', 'customerName mobile phone email model vehicleModel date createdAt status followupDate followUpDate'), get('ServiceCustomer', 'customerName phone email vehicleModel registrationNo createdAt'),
     get('PaymentTracker', 'customerName customerPhone altPhone vehicleModel regNo customerId pendingAmount entries.amount createdAt', { status: 'active' }), get('Appointment', 'customerName customerPhone email date'),
-    get('PickupDrop', 'customerName customerPhone vehicleModel scheduled'), get('OldBike', 'exchangeCustName exchangeCustMob exchangeDate buyerName buyerMob sellDate veh'), Info.find({}).lean().catch(() => []), conf(), get('CustAccount', 'p', { on: { $ne: false } }),
+    get('PickupDrop', 'customerName customerPhone vehicleModel scheduled'), get('OldBike', 'exchangeCustName exchangeCustMob exchangeDate buyerName buyerMob sellDate veh'), Info.find({}).lean().catch(() => []), conf(), get('CustAccount', 'p form', { on: { $ne: false } }),
   ]);
   const ours = new Set([...OWN, ...people.flatMap(s => mobs(s.phone))]), stop = stopSet(cfg), by = new Map(), bad = [], main = new Map();
   /** g: sale | svc | quote | visit | nom | due | etc ; d = उस जगह की ताज़ा तारीख़ */
@@ -62,6 +62,7 @@ const all = () => keep('contacts', async () => {
   for (const d of await get('PartDemand', 'name p model reg createdAt', { who: 'cust' })) put(d.p, d.name, 'etc', day(d.createdAt), { veh: d.model, reg: d.reg, to: '/parts?tab=demand' });      // 🆕 📝
   for (const a of pick) put(a.customerPhone, a.customerName, 'etc', day(a.scheduled), { veh: a.vehicleModel, to: '/pickup-drop' });
   for (const o of old) { put(o.exchangeCustMob, o.exchangeCustName, 'etc', day(o.exchangeDate), { veh: o.veh }); put(o.buyerMob, o.buyerName, 'etc', day(o.sellDate), { veh: o.veh }); }
+  for (const a of inApp) if (a.form?.at) put(a.p, a.form.name, a.form.want === 'new' ? 'visit' : 'etc', day(a.form.at), { veh: a.form.cars?.[0]?.model, reg: a.form.cars?.[0]?.reg, to: '/cust-app?tab=new' });      // 🆕 📱 ऐप में ख़ुद फ़ॉर्म भरा
   for (const i of info) { const x = by.get(i.p); if (!x) continue; if (mailOf(i.email)) x.e = mailOf(i.email); if (i.ok) x.ok = 1; if (i.who) Object.assign(x, { who: i.who, whoN: i.whoN || '', rel: i.rel || '', whoBy: i.whoBy || '' }); }
   for (const a of inApp) { const x = by.get(a.p); if (x) x.app = 1; }      // 📱 ग्राहक ऐप जुड़ा है
   // 🆕 दूसरा नंबर. वही नंबर किसी और नाम के record पर पहला नंबर है → वह अपने आप में एक आदमी है (also). नॉमिनी के मोबाइल से मिला → नॉमिनी का

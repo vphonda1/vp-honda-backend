@@ -54,12 +54,17 @@ function view(g, months) {
 function logOf(l, plan, { pay, own, all, taken, today, dayIn }) {
   const cur = today.slice(0, 7), out = []; for (const [m, x] of [...plan].sort((a, b) => (a[0] < b[0] ? -1 : 1))) {
     const due = n0(l.day) ? dayIn(m, l.day) : '', fits = (g, s) => g.tx.map((t, i) => ({ t, i, g })).filter(({ t, i }) => t.v * s > 0 && !taken.has(`${g.id}|${i}`) && (due ? days(due, t.d) >= -5 && days(due, t.d) <= 20 : t.d.slice(0, 7) === m) && (Math.abs(Math.abs(t.v) - n0(l.emi)) <= 1 || (t.k === 'l' && s < 0 && g === pay && Math.abs(Math.abs(t.v) - n0(l.emi)) <= n0(l.emi) * 0.03))).sort((p, q) => Math.abs(Math.abs(p.t.v) - l.emi) - Math.abs(Math.abs(q.t.v) - l.emi) || (due ? Math.abs(days(due, p.t.d)) - Math.abs(days(due, q.t.d)) : 0));
-    const hit = n0(l.emi) ? (own && fits(own, 1)[0]) || (pay ? fits(pay, -1)[0] : all.flatMap(g => fits(g, -1)).filter(h => h.t.k === 'l')[0]) : null; if (hit) taken.add(`${hit.g.id}|${hit.i}`);
+    const hit = n0(l.emi) ? (own && fits(own, 1)[0]) || (pay ? fits(pay, -1)[0] : null) || all.filter(g => g !== pay).flatMap(g => fits(g, -1)).filter(h => h.t.k === 'l' && Math.abs(Math.abs(h.t.v) - n0(l.emi)) <= 1)[0] : null;      // 🆕 बताए खाते में न मिले तो बाक़ी खातों में ठीक इतनी ही रक़म की किस्त if (hit) taken.add(`${hit.g.id}|${hit.i}`);
     const seen = g => !!g && covers(g, m) && (!due || g.to_ >= due), st = hit ? 'paid' : m > cur || (m === cur && (!due || due > today)) ? 'next' : seen(own) || seen(pay) ? 'miss' : 'none';
     out.push({ m, due, emi: r2(x.emi), int: r2(x.int), prin: r2(x.prin), left: x.left === null ? null : r2(x.left), st, d: hit?.t.d || '', v: hit ? r2(Math.abs(hit.t.v)) : null });
   }
   return out;
 }
+/** 🆕 साल में एक भी किस्त न दिखी: क्या किसी खाते से इससे मिलती-जुलती किस्त हर महीने कट रही है? { v, n, id } */
+function nearOf(l, all, taken) {
+  const by = new Map(); for (const g of all) g.tx.forEach((t, i) => { const a = Math.abs(t.v); if (t.v < 0 && t.k === 'l' && !taken.has(`${g.id}|${i}`) && Math.abs(a - n0(l.emi)) <= n0(l.emi) * 0.4) { const k = `${g.id}|${Math.round(a)}`, x = by.get(k) || { v: r2(a), id: g.to || g.id, m: new Set() }; x.m.add(t.d.slice(0, 7)); by.set(k, x); } });
+  const x = [...by.values()].filter(y => y.m.size >= 3).sort((p, q) => q.m.size - p.m.size || Math.abs(p.v - l.emi) - Math.abs(q.v - l.emi))[0]; return x ? { v: x.v, n: x.m.size, id: x.id } : null;
+}
 /** पेंशन कब-कब, किस खाते में आई */
 const pensOf = groups => groups.flatMap(g => g.tx.filter(t => t.k === 'p' && t.v > 0).map(t => ({ m: t.d.slice(0, 7), d: t.d, v: r2(t.v), id: g.to || g.id }))).sort((a, b) => (a.d < b.d ? -1 : 1));
-module.exports = { ACS, group, view, covers, at, logOf, pensOf, last4, idOf, ix, mon };
+module.exports = { nearOf, ACS, group, view, covers, at, logOf, pensOf, last4, idOf, ix, mon };

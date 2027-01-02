@@ -7,6 +7,7 @@
 // ════════════════════════════════════════════════════════════════════════════
 const mongoose = require('mongoose');
 const H = require('./homeData'), PD = require('./pageData'), RD = require('./reminderData'), C = require('./assistantCore'), CT = require('./contacts'), N = require('./notify'), R = require('./custRoute'), Shop = require('../models/ShopSettings'), { Acc, Thread, News } = require('../models/CustApp');
+const L = require('./custLink');      // 🆕 🔗 ग्राहक का भरा फ़ॉर्म ↔ दुकान का bill
 const M = n => mongoose.models[n], APP = 'https://vp-honda-frontend.vercel.app/my/', n0 = v => Number(v) || 0, r0 = v => Math.round(n0(v));
 
 /** ग्राहक क्या-क्या कर सकता है: चाबी → [निशान, नाम, दुकान में किस नाम से] */
@@ -38,7 +39,7 @@ const STD = {
   ],
   photos: [], review: '', route: {},
   why: ['Honda की अधिकृत dealership: असली गाड़ी, असली parts', 'नई गाड़ी, सर्विस, बीमा और RTO एक ही जगह', 'अगली सर्विस और बीमा की तारीख़ हम याद दिलाते हैं', 'आपकी गाड़ी का पूरा हिसाब इसी ऐप में', 'कोई भी शिकायत सीधे मालिक तक पहुँचती है'],
-  hours: '', address: 'नरसिंहगढ़ रोड, परवलिया सड़क, भोपाल', map: '', phones: [{ n: 'Showroom', p: '9713394738' }], group: '', price: false, off: [], hold: { on: true, reg: true, ins: true }, welcome: '',
+  hours: '', address: 'नरसिंहगढ़ रोड, परवलिया सड़क, भोपाल', map: '', phones: [{ n: 'Showroom', p: '9713394738' }], group: '', price: false, remind: true, off: [], hold: { on: true, reg: true, ins: true }, welcome: '',
 };
 const conf = () => RD.keep('custconf', async () => { const c = { ...((await Shop.findOne({ key: 'cust' }).select('cust').lean().catch(() => null))?.cust || {}) }; if (c.about === OLD_ABOUT) delete c.about;      // मालिक ने अपना नहीं लिखा था, तैयार वाला ही सेव हो गया था → नया तैयार वाला दिखे
   return { ...STD, ...c, cards: Array.isArray(c.cards) && c.cards.length ? c.cards : STD.cards, photos: Array.isArray(c.photos) ? c.photos : [], route: c.route && typeof c.route === 'object' ? c.route : {}, hold: { ...STD.hold, ...(c.hold || {}) }, phones: Array.isArray(c.phones) && c.phones.length ? c.phones : STD.phones, why: Array.isArray(c.why) ? c.why : STD.why, off: Array.isArray(c.off) ? c.off : [] }; });
@@ -58,9 +59,14 @@ async function prices() { const l = M('PriceList') ? await M('PriceList').findOn
 
 /** इस नंबर की गाड़ियाँ: पहला (मुख्य) नंबर यही हो, या दूसरा नंबर हो और दर्ज हो कि "ख़ुद का" है */
 async function carsOf(p) {
-  const B = await H.base(), self = await require('../models/ContactInfo').findOne({ p }).select('who').lean().catch(() => null), l = [];
-  for (const c of B.cust) { const ps = CT.mobs([c.phone, c.mobileNo].filter(Boolean).join('/ ')); if (ps[0] === p || (self?.who === 'self' && ps.includes(p))) l.push({ id: String(c._id), name: c.customerName || c.name || '', d: c._d || 0 }); }
-  const mine = new Set(l.map(x => x.id)); for (const r of Object.values(B.remind?.map || {})) if (!r.ours && !mine.has(String(r.customerId || '')) && CT.mobs(r.phone)[0] === p && /^[A-Z]{2}\d/.test(r.regNo || '')) l.push({ id: `car-${r.regNo}`, name: r.customerName || '', d: 0 });
+  const [B, self, acc] = await Promise.all([H.base(), require('../models/ContactInfo').findOne({ p }).select('who').lean().catch(() => null), Acc.findOne({ p }).select('form links').lean().catch(() => null)]), l = [], links = acc?.links || [];
+  for (const c of B.cust) { const ps = CT.mobs([c.phone, c.mobileNo].filter(Boolean).join('/ ')); if (ps[0] === p || (self?.who === 'self' && ps.includes(p))) l.push({ id: String(c._id), name: c.customerName || c.name || '', d: c._d || 0, k: { regNo: c.registrationNo, chassis: c.chassisNo, model: c.vehicleModel } }); }
+  const mine = new Set(l.map(x => x.id)); for (const r of Object.values(B.remind?.map || {})) {
+    const way = links.includes(L.regOf(r.regNo)), cid = String(r.customerId || ''); if (way && cid && !mine.has(cid)) { mine.add(cid); l.push({ id: cid, name: r.customerName || '', d: 0, k: r }); continue; }      // 🆕 स्टाफ़ ने जोड़ी
+    if (!r.ours && !mine.has(cid) && (way || CT.mobs(r.phone)[0] === p) && /^([A-Z]{2}\d|TEMP-\d)/.test(r.regNo || '')) l.push({ id: `car-${r.regNo}`, name: r.customerName || '', d: 0, k: r });
+  }
+  // 🆕 ग्राहक की अपनी लिखी गाड़ी, जिसका bill अभी नहीं आया. bill आते ही ऊपर वाली असली जानकारी इसकी जगह ले लेती है
+  for (const [i, c] of (acc?.form?.cars || []).entries()) { const same = l.find(x => x.k && L.sameCar(c, x.k)); if (same) same.own = same.own || c; else l.push({ id: `me-${i}`, name: acc.form.name || '', d: -1, own: c }); }
   return l.sort((a, b) => b.d - a.d).slice(0, 6);
 }
 /** 💳 इस ग्राहक का बाक़ी (EMI अलग: वह बैंक की किस्त है, उससे नंबर नहीं रुकता) */
@@ -71,27 +77,44 @@ async function dueOf(id, p) {
   return rows;
 }
 const HID = 'छिपा है';
+/** 🆕 इसी गाड़ी के सर्विस bill पर छपी बातें: इंजन, चेसिस, रंग, कब-कहाँ से ली, अगली सर्विस. ताज़ा bill पहले. रक़म यहाँ पढ़ते ही नहीं */
+async function fromBills(reg, ch, p) {
+  const or = [...(reg ? [{ regNo: reg }] : []), ...(ch ? [{ frameNo: new RegExp(`${ch}$`) }] : []), ...(p ? [{ customerPhone: p }] : [])], l = M('Invoice') && or.length ? await M('Invoice').find({ invoiceType: 'service', $or: or }).select('regNo frameNo engineNo color vehicle variant address saleDate soldBy nextFrom nextTo nextType serviceKm invoiceDate').lean().catch(() => []) : [], o = {};
+  const mine = l.filter(b => (reg && L.regOf(b.regNo) ? L.regOf(b.regNo) === reg : ch && L.tail(b.frameNo) === ch)).sort((a, b) => String(CT.day(b.invoiceDate)).localeCompare(String(CT.day(a.invoiceDate))));
+  for (const b of mine) for (const [k, v] of Object.entries(b)) if (!o[k] && v) o[k] = v; if (mine[0] && !mine[0].nextFrom) delete o.nextFrom; return { ...o, day: mine[0] ? CT.day(mine[0].invoiceDate) : '' };
+}
+/** 🆕 बाहर से ली गाड़ी: स्टाफ़ के ग्राहक वाले पन्ने पर भी bill वाली इंजन, चेसिस, रंग (utils/pageData.js) */
+const paperOf = async r => { const f = await fromBills(L.regOf(r.regNo), r.chassis || '', CT.mobs(r.phone)[0] || ''); return Object.fromEntries([['chassisNo', f.frameNo], ['engineNo', f.engineNo], ['vehicleColor', f.color], ['variant', f.variant], ['address', f.address]].filter(x => x[1])); };
+const WORK = /^(PAID|FREE|\d(ST|ND|RD|TH)( FREE| PAID)?)?\s*(SERVICE|LABOU?R)/i, KIND = { PAID: 'सर्विस', FREE: 'मुफ़्त सर्विस' };
+const blank = { father: '', nominee: '', variant: '', color: '', chassis: '', engine: '', key: '', battery: '', sold: '', fin: '', reg: '', regHid: false, ins: { end: '', left: null, co: '', no: '', hid: false }, rto: null, ew: null, next: null, svc: [], due: [], left: 0, hold: false, paid: [] };
+/** 🆕 ग्राहक की लिखी गाड़ी: सिर्फ़ उसी का लिखा हुआ */
+const selfOut = x => ({ ...blank, self: true, name: x.name, model: x.own.model, color: x.own.color, chassis: x.own.ch, engine: x.own.eng, reg: x.own.reg, km: x.own.km, bought: x.own.buy, from: x.own.from });
 /** ग्राहक को उसकी गाड़ी: सिर्फ़ ये खाने */
 async function carOut(x, p, cf) {
+  if (x.id.startsWith('me-')) return selfOut(x); const out = x.id.startsWith('car-');      // out = बाहर से ली गाड़ी, हमारे यहाँ सिर्फ़ सर्विस 🆕
   const [d, dues] = await Promise.all([PD.customer({ role: 'admin', staffId: '', name: '' }, x.id), dueOf(x.id, p)]); if (!d) return null;
   const left = dues.filter(t => !t.emi).reduce((s, t) => s + t.left, 0), hold = !!cf.hold.on && left > 0 && !x.id.startsWith('car-'), hr = hold && cf.hold.reg, hi = hold && cf.hold.ins, isDay = s => (/^\d{4}-\d\d-\d\d/.test(String(s || '')) ? String(s).slice(0, 10) : '');
   const own = M('Customer') && mongoose.isValidObjectId(x.id) ? await M('Customer').findById(x.id).select('insNo insCo').lean().catch(() => null) : null;
   const paid = M('PaymentReceipt') ? (await M('PaymentReceipt').find({ customerPhone: new RegExp(p) }).sort({ receiptDate: -1 }).limit(20).select('amount receiptDate receiptNumber paymentMethod').lean()).map(r => ({ d: CT.day(r.receiptDate), a: r0(r.amount), no: r.receiptNumber || '', m: String(r.paymentMethod || '') })) : [];
+  const o = x.own || {}, f = await fromBills(L.regOf(d.car.reg), L.tail(d.car.chassis || x.k?.chassis), p).catch(() => ({})), sold = isDay(d.car.sold);      // 🆕
   return {
+    out, km: n0(d.svc?.last?.km) || n0(f.serviceKm) || n0(o.km), bought: out ? sold || isDay(f.saleDate) || isDay(o.buy) : '', from: out ? CT.nice(f.soldBy || o.from || '') : '', addr: d.address || f.address || '', bill: f.nextFrom && f.day === d.svc?.last?.date ? { a: isDay(f.nextFrom), b: isDay(f.nextTo) } : null,
     name: d.name, father: d.father, nominee: require('./birthday').nominee(d.nominee)?.name || '',
-    model: d.car.model, variant: d.car.variant, color: d.car.color, chassis: d.car.chassis, engine: d.car.engine, key: d.car.key, battery: d.car.battery, sold: isDay(d.car.sold), fin: d.car.fin && !/^cash$/i.test(d.car.fin) ? d.car.fin : '',
+    model: d.car.model || o.model || '', variant: d.car.variant || (out && f.variant) || '', color: d.car.color || f.color || o.color || '', chassis: d.car.chassis || f.frameNo || o.ch || '', engine: d.car.engine || f.engineNo || o.eng || '', key: d.car.key, battery: d.car.battery, sold: out ? '' : sold, fin: d.car.fin && !/^cash$/i.test(d.car.fin) ? d.car.fin : '',
     reg: hr ? '' : d.car.reg, regHid: !!(hr && d.car.reg), ins: { end: isDay(d.ins?.end), left: d.ins?.left ?? null, co: own?.insCo || '', no: hi ? '' : own?.insNo || '', hid: !!(hi && own?.insNo) },
     rto: d.rto && !hold ? { done: !!d.rto.done, date: isDay(d.rto.date) } : null, ew: d.ew?.list?.[0] ? { no: String(d.ew.list[0].no || ''), end: isDay(d.ew.list[0].till) } : null,
-    next: d.svc?.next ? { d: isDay(d.svc.next.d), n: d.svc.next.n || 0, km: n0(d.svc.next.km), free: /free/i.test(d.svc.next.kind || '') } : null,
-    svc: (d.svc?.list || []).slice(0, 30).map(s => ({ d: isDay(s.d), n: s.n || 0, t: String(s.t || '').slice(0, 40), km: n0(s.km), no: s.no || '', amt: n0(s.amt), items: (s.items || []).slice(0, 25).map(i => ({ t: String(i.t).slice(0, 60), q: i.q })) })),
+    next: d.svc?.next ? { d: isDay(d.svc.next.d), n: out ? 0 : d.svc.next.n || 0, km: n0(d.svc.next.km), free: out ? /free/i.test(f.nextType || '') : /free/i.test(d.svc.next.kind || '') } : null,      // बाहर की गाड़ी की कौन-सी सर्विस है, यह पक्का पता नहीं: नंबर नहीं लिखते
+    svc: (d.svc?.list || []).slice(0, 30).map(s => ({ d: isDay(s.d), n: out ? 0 : s.n || 0, t: KIND[String(s.t || '').toUpperCase()] || String(s.t || '').slice(0, 40) || 'सर्विस', km: n0(s.km), no: s.no || '', items: (s.items || []).filter(i => !WORK.test(String(i.t).trim())).slice(0, 25).map(      // ⚠️ bill की रक़म ग्राहक को नहीं भेजते (मालिक का नियम)
+     i => ({ t: String(i.t).slice(0, 60), q: i.q })) })),
     due: dues.map(t => ({ ...t })), left, hold, paid,
   };
 }
 /** 📱 ग्राहक ऐप का पहला पन्ना */
 async function home(me) {
   const cf = await conf(), cars = await RD.keep(`mycars:${me.p}`, async () => (await Promise.all((await carsOf(me.p)).map(x => carOut(x, me.p, cf).catch(e => { console.error('[my] गाड़ी', e.message); return null; })))).filter(Boolean));
+  const acc = await Acc.findOne({ p: me.p }).select('form').lean().catch(() => null), form = acc?.form?.at ? acc.form : null;      // 🆕
   const [threads, news, info] = await Promise.all([Thread.find({ p: me.p }).select('newC').lean(), newsFor(me.p, cars.length > 0), require('../models/ContactInfo').findOne({ p: me.p }).lean().catch(() => null)]);
-  return { name: cars[0]?.name || me.name || '', p: me.p, kind: cars.length ? 'customer' : 'visitor', cars, unread: threads.reduce((s, t) => s + n0(t.newC), 0), news, email: info?.email || '', stop: CT.stopSet(await CT.conf()).has(me.p), shop: await shopOut(true), alt: cars.length ? await altOf(me.p) : [] };
+  return { name: cars[0]?.name || form?.name || me.name || '', form, ask: !form && !cars.length, p: me.p, kind: cars.length ? 'customer' : 'visitor', cars, unread: threads.reduce((s, t) => s + n0(t.newC), 0), news, email: info?.email || '', stop: CT.stopSet(await CT.conf()).has(me.p), shop: await shopOut(true), alt: cars.length ? await altOf(me.p) : [] };
 }
 const newsFor = async (p, cust) => (await News.find({}).sort({ createdAt: -1 }).limit(40).lean()).filter(n => n.to === 'all' || (n.to === 'sale' ? cust : n.to === 'visit' ? !cust : false)).slice(0, 15).map(n => ({ id: String(n._id), t: n.title, b: n.body, at: n.createdAt }));
 /** इसी ग्राहक के बिल पर लिखे दूसरे नंबर (आख़िरी 4 अंक), ताकि वह ख़ुद बता दे कि किसका है */
@@ -121,4 +144,4 @@ async function lockNote(p) { const k = (await CT.all().catch(() => null))?.list.
 /** Dashboard और popup: कितनों का जवाब बाक़ी */
 const brief = () => RD.keep('custbrief', async () => { const l = await Thread.find({ newS: { $gt: 0 } }).select('kind name last').sort({ last: -1 }).limit(100).lean(), codes = await require('../models/CustApp').Code.countDocuments({ why: 'login', used: 0, sent: '', exp: { $gt: new Date() } }); return { n: l.length, bad: l.filter(x => ['complaint', 'issue', 'video'].includes(x.kind)).length, codes, top: l.slice(0, 5).map(x => ({ name: x.name || 'ग्राहक', what: (KINDS[x.kind] || KINDS.chat)[2] })) }; });
 
-module.exports = { KINDS, STD, APP, HID, conf, saveConf, shopOut, prices, carsOf, dueOf, carOut, home, pushCust, pushShop, staffAll, lockNote, brief };
+module.exports = { paperOf, KINDS, STD, APP, HID, conf, saveConf, shopOut, prices, carsOf, dueOf, carOut, home, pushCust, pushShop, staffAll, lockNote, brief };

@@ -37,7 +37,7 @@ const need = async (req, res, next) => { try { req.cust = await who(req); } catc
 /** 6 अंक: record में नहीं लिखे जाते, record की _id से सर्वर ही बना सकता है */
 const digitsOf = c => String(100000 + (parseInt(mac('code', `${c._id}|${c.p}|${c.why}`).digest('hex').slice(0, 12), 16) % 900000));
 const LIFE = { login: 60 * 60000, link: 7 * C.DAY, visit: 2 * C.DAY };
-const newCode = (p, why, o = {}) => Code.create({ _id: crypto.randomBytes(why === 'link' ? 12 : 9).toString('base64url'), p, why, exp: new Date(Date.now() + LIFE[why]), name: o.name || '', by: o.by || '', tries: 0, used: 0, sent: '' }).then(d => (d.toObject ? d.toObject() : d));
+const newCode = (p, why, o = {}) => Code.create({ _id: o.id || crypto.randomBytes(why === 'link' ? 12 : 9).toString('base64url'), p, why, exp: new Date(Date.now() + LIFE[why]), name: o.name || '', by: o.by || '', tries: 0, used: 0, sent: '' }).then(d => (d.toObject ? d.toObject() : d));
 const live = (c, why) => !!c && c.why === why && +new Date(c.exp) > Date.now();
 /** code सही? सही हो तो record, नहीं तो null. हर ग़लत कोशिश गिनी जाती है */
 async function checkCode(id, code, why) {
